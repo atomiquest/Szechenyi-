@@ -1,0 +1,17 @@
+{
+  "name": "szechenyi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "First-person walk through the outdoor pools of the Széchenyi Bath at blue hour (three.js)",
+  "scripts": {
+    "start": "python3 tools/serve.py 8000",
+    "check": "python3 tools/check.py",
+    "verify": "python3 tools/verify.py"
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
+    "meshoptimizer": "^1.2.0",
+    "sharp": "^0.35.6",
+    "three": "^0.180.0"
+  }
+}

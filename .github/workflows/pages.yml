@@ -1,0 +1,56 @@
+# Publishes site/ with GitHub Pages: https://<owner>.github.io/<repository>/
+# Has to be switched on once: Settings > Pages > Build and deployment > Source: GitHub Actions.
+# Until then a run ends after the first job with a notice instead of an error.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Is Pages switched on?
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.ask.outputs.ready }}
+    steps:
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null) && [ "$source" = workflow ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            text="Nothing was published. Choose Settings > Pages > Source: GitHub Actions, then start this workflow again (Actions > Pages > Run workflow)."
+            echo "::notice title=GitHub Pages is not switched on::$text"
+            echo "$text" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  deploy:
+    name: Publish site/
+    needs: check
+    if: needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5

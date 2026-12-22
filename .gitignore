@@ -1,0 +1,46 @@
+# installed or downloaded
+node_modules/
+/ext/
+# private photographs that some texture scripts can use
+/photos/
+/ref/
+
+# made by the build scripts
+__pycache__/
+*.pyc
+*.log
+*.so
+*.npy
+*.npz
+*.pkl
+*.exr
+*.blend
+*.blend1
+build/**/cache/
+build/**/chk/
+build/arch/colliders.json
+build/arch/stats.json
+build/bake/*.glb
+build/props/props_info.json
+build/tex/prev/
+build/tex/win/
+build/tex/*_h.png
+build/tex/*_h.txt
+build/tex/bluenoise.raw
+build/tex/blue
+build/tex/vol
+
+# the page loads the packed .glb.json and .json files, not these
+site/assets/*.glb
+site/tex/*.bin
+# test pages
+site/_*
+site/test_*
+site/js/_*
+/site.new/
+
+# systems and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,17 @@
+* text=auto eol=lf
+
+*.jpg  binary
+*.png  binary
+*.webp binary
+*.glb  binary
+*.bin  binary
+
+# binary data packed as JSON: one endless line, so no differences and no merging
+*.glb.json               -text -diff -merge linguist-generated
+site/assets/*.json       -text -diff -merge linguist-generated
+site/tex/*.json          -text -diff -merge linguist-generated
+
+site/js/manifest.js      linguist-generated
+site/js/layout.js        linguist-generated
+site/js/lib/**           linguist-vendored
+package-lock.json        -diff linguist-generated
