@@ -73,8 +73,9 @@ and soft shadows of the near floodlights. Needs a strong graphics card and can b
 
 **Baked light.** Light that never changes is computed beforehand and stored in lightmaps for the ground and the walls.
 
-**Models and textures.** There are no hand-made files. Python scripts build the architecture and the props in Blender, and C
-and NumPy scripts compute the textures. See [build/README.md](build/README.md).
+**Models and textures.** Apart from the scanned statues, nothing was modelled or painted by hand. Python scripts build the
+architecture and the props in Blender, and scripts in C and NumPy compute the textures. See
+[build/README.md](build/README.md).
 
 ## What is where
 

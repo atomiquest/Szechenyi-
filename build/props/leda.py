@@ -1,4 +1,4 @@
-"""Leda (Szechenyi, thermal pool fountain) after the visitor's photos: standing nude seen from behind, left hand in her thick hair,
+"""Leda (Szechenyi, thermal pool fountain) after reference photos: standing nude seen from behind, left hand in her thick hair,
 right arm hanging, weight on the left leg, right knee bent, swan with folded wings against her legs, rough slab.
 Body = posed Nymph/Hermes scan volumes in one smooth-union field; hair, swan and slab are sculpted. Human space, facing +z, soles y=0."""
 from figure import *

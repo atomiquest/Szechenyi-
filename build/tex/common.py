@@ -1,10 +1,4 @@
 """shared weathering helpers"""
-import os, glob; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
-PHOTOS = os.environ.get('PHOTOS', ROOT + '/photos')      # private, not in the repository: see build/README.md
-def photo_file(name):
-    f = glob.glob(f'{PHOTOS}/{name}.*')
-    if not f: raise SystemExit(f'{name}: this step needs a photograph that is not in the repository, see build/README.md')
-    return f[0]
 from tl import *
 def walks(r,N,n,length,step,wander,r0,a0,dir0=None,taper=.7,persist=.9,bias=0.):
     """random-walk polylines as capsule arrays. dir0=None: any direction, bias pulls back to the start direction"""
@@ -31,20 +25,12 @@ def drips(N,r,n,lmin,lmax,wmin,wmax,amin=.2,amax=1.,wander=.02):
             for q,z in zip(A,(x,y,x+dx,y+st,g(f0),g(f1),a*e(f0),a*e(f1))): q.append(z)
             x+=dx;y+=st
     return capsules(out,*A,mode=1,pw=2.4)
-# --- detail taken from the visitor's daylight photos (overcast, shadowless). Only clean wall patches, no people.
-import glob
-def photo(k): return s2l(cv2.imread(photo_file(k))[...,::-1])
-def photo_detail(N,patches,scale,cells,seed,flat=26):
-    """by-example noise: random windows of flattened photo patches blended with variance-preserving weights on a wrapped grid.
-    patches = [(key,x0,y0,x1,y1)], scale = texture px per photo px. Returns the log-RGB residual (N,N,3), exp() of it multiplies an albedo."""
-    r=np.random.default_rng(seed); P_=[]
-    for k,x0,y0,x1,y1 in patches:
-        a=np.log(np.clip(photo(k)[y0:y1,x0:x1],.003,1)); a=a-cv2.GaussianBlur(a,(0,0),flat,borderType=cv2.BORDER_REFLECT)
-        P_.append(cv2.resize(a,None,fx=scale,fy=scale,interpolation=cv2.INTER_CUBIC))
-    c=N//cells; w=2*c; t=np.sin((np.arange(w)+.5)/w*np.pi)**2; W=(t[:,None]*t[None]).astype(np.float32); o=np.zeros((N,N,3),np.float32); q=np.zeros((N,N),np.float32)
-    for j in range(cells):
-        for i in range(cells):
-            p=P_[r.integers(len(P_))]; y=r.integers(p.shape[0]-w); x=r.integers(p.shape[1]-w); s=p[y:y+w,x:x+w]
-            if r.random()<.5: s=s[:,::-1]
-            ys=(np.arange(w)+j*c)%N; xs=(np.arange(w)+i*c)%N; o[np.ix_(ys,xs)]+=s*W[...,None]; q[np.ix_(ys,xs)]+=W*W
-    return o/np.sqrt(q)[...,None]
+# --- grain of weathered limestone: noise with the spectrum, the spread and the colour that were measured on a wall by daylight
+def stone_grain(N,seed,fine=False):
+    """log-RGB residual (N,N,3), tileable; exp() of it multiplies an albedo. fine: without the slow changes in brightness"""
+    k=[1,5,7,10,13,19,27,38,54,76,108,152,215,304,431,609,861,1500]                                   # cycles per tile, and their power in dB
+    p=[-14,-8.8,-8.3,-6.4,-3.5,-2.4,-1.6,-1,-.3,0,0,-.2,-1.3,-5.1,-15,-26,-40,-60] if fine else [-6,-.7,-1.9,-1.6,0,-3.3,-5.6,-7.5,-7.2,-7.5,-7.7,-7.8,-9.6,-14.8,-26.3,-37.3,-50.4,-70]
+    r=np.random.default_rng(seed); ky=np.fft.fftfreq(N,1/N)[:,None]; kx=np.fft.rfftfreq(N,1/N)[None]; K=np.maximum(np.hypot(kx*1.07,ky*.93),1)
+    A=10**(np.interp(np.log(K),np.log(k),p)/20); A[0,0]=0
+    def noise(): o=sf.irfft2((r.standard_normal(A.shape)+1j*r.standard_normal(A.shape))*A,s=(N,N),workers=2); return (o/o.std()).astype(np.float32)
+    o=np.sinh(.42*noise()); o/=o.std(); return np.stack([(o+.075*noise())*s for s in (.175,.194,.222)],-1)

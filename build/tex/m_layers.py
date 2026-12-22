@@ -4,7 +4,7 @@
 2 sandstone: R,G normal xy (OpenGL Y+), B albedo / cavity (0.5 = neutral). 0.25 m
 3 plaster  : same, 0.30 m      4 crystals (marble, granite): same, 0.20 m      5 paint on iron: same, 0.20 m      6 drops: normal, B = drop. 0.15 m"""
 from pack2 import *
-from common import drips, walks, photo_detail
+from common import drips, walks, stone_grain
 S=512; N=1024
 dn=lambda a:cv2.resize(a.astype(np.float32),(S,S),interpolation=cv2.INTER_AREA)
 u=lambda a,p=.4:norm(a.astype(np.float32),p)

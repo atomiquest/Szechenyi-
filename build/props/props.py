@@ -52,7 +52,7 @@ def group(name,sc,rk,box,h,rtris,stris,mat):
     r=ao(RV,vnormals(RV,RF),AV,AF,96,.7,True); cav=np.clip(r*1.08,.06,1)[:,None]*np.ones(3)
     emit(name,[(V,F,U,mat,c),(RV,RF,boxuv(RV,RF),'marble',cav)])
 def statues():
-    # Leda with the swan after the visitor's photos (sculpted, see leda.py)
+    # Leda with the swan after reference photos (sculpted, see leda.py)
     import leda; V,F,U=leda.final(decimate,OUT+'statues/'); g=ao(V,vnormals(V,F),V,F,48,.9,True)/np.maximum(ao(V,vnormals(V,F),V,F,48,.9,False),.15)
     emit('statue_thermal',[(V,F,U,'marble_leda',np.clip(g,.3,1)[:,None]*np.ones(3))])
     E=lambda c,r,R=None:(lambda P:ellipsoid(P,c,r,R))

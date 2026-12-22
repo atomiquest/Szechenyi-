@@ -1,4 +1,4 @@
-"""clouds.jpg: tileable plan view of the cloud layer, synthesised from the evening clouds in the visitor's own photographs.
+"""clouds.jpg: tileable plan view of the cloud layer, synthesised from the evening clouds in private photographs.
 R = brightness structure (log scale, 0.5 = mean), G = a second, independent piece, B = broad banks of cloud. One tile = 6.4 cloud heights."""
 import os, glob; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 PHOTOS = os.environ.get('PHOTOS', ROOT + '/photos')      # private, not in the repository: see build/README.md

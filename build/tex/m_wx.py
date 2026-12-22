@@ -3,7 +3,7 @@ R = cavity (soot and dirt collect: 0 open .. 1 deep corner), G = drip (1 just be
 B = kind of piece: 0-.55 single stone (tint, .275 = neutral), .70 long moulding (upright joints), .85 ashlar wall, 1.0 painted window frame."""
 import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 import sys,ctypes as C,numpy as np,cv2,os,subprocess
-sys.path.insert(0,ROOT+'/build/tex'); 
+sys.path.insert(0,ROOT+'/build/tex')
 from glb import load
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix

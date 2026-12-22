@@ -1,5 +1,5 @@
 # installed or downloaded
-node_modules/
+node_modules
 /ext/
 # private photographs that some texture scripts can use
 /photos/

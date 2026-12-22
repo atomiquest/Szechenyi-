@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXT = ('.js', '.mjs', '.py', '.sh', '.c', '.cpp', '.html', '.css', '.json', '.md', '.yml', '.txt', '.gitignore', '.gitattributes')
 IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.exr', '.hdr', '.tif', '.heic')
 PLACES = ('site/tex/', 'site/assets/statues/', 'docs/')                 # the only homes of pictures
-BLENDED = ('stone_light_', 'lime_', 'pave_', 'clouds')                  # textures with grain synthesised from private photographs
+BLENDED = ('clouds',)                                                   # synthesised from private photographs by build/tex/m_sky.py
 PATTERNS = {
     'e-mail address': r'[\w.+-]{1,64}@[\w-]{1,60}(?:\.[\w-]{1,60}){0,3}\.(?:com|org|net|edu|io|ai|dev|app|hu|ru|de|eu|uk|fr|at|ch|pl|info|me)\b',
     'private address': r'claude\.ai|/mnt/[u]ser-data|/[s]essions/|/[r]oot/',
@@ -27,7 +27,7 @@ def main():
     owner = re.search(r'[:/]([^/:]+)/[^/]+?$', git('remote', 'get-url', 'origin').strip() or '')
     patterns = {k: re.compile(v) for k, v in PATTERNS.items()}
     if owner:
-        patterns['account name'] = re.compile(re.escape(owner.group(1)), re.I)
+        patterns['account name'] = re.compile(re.escape(owner.group(1)) + r'(?!\.github\.io/)', re.I)          # the address of the published page may stay
     found = []
     for f in files:
         ext, size = os.path.splitext(f)[1] or os.path.basename(f), os.path.getsize(f'{ROOT}/{f}')
@@ -44,7 +44,7 @@ def main():
     print(f'{len(files)} files, {total / 1e6:.1f} MB, largest {largest} ({os.path.getsize(f"{ROOT}/{largest}") / 1e6:.1f} MB)')
     mixed = sorted({os.path.basename(f) for f in files if os.path.basename(f).startswith(BLENDED) and f.startswith('site/tex/')})
     if mixed:
-        print('note: contain grain synthesised from photographs that are not in the repository:', ' '.join(mixed))
+        print('note: synthesised from photographs that are not in the repository:', ' '.join(mixed))
     for x in found:
         print('CHECK', x)
     print('nothing private found' if not found else f'{len(found)} places to look at')

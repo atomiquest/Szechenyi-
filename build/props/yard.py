@@ -1,4 +1,4 @@
-"""Yard objects after the visitor's daylight photos: robes, towels, spruce with fairy lights, winter tree, wall lantern, pansies."""
+"""Yard objects after daylight reference photos: robes, towels, spruce with fairy lights, winter tree, wall lantern, pansies."""
 import numpy as np, math
 from hard import *
 from vol import rot, noise

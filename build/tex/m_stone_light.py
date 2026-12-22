@@ -30,8 +30,8 @@ ellipses(fl,r.random(m)*N,r.random(m)*N,R*1.3,R*r.uniform(.3,.9,m),r.random(m)*6
 h+=sh*.00022*(1-pore)+fl*.00010-pore*(.0012+.0010*vug)
 scar=np.clip(spec(N,2.4,12,300,seed=11)-1.15,0,1.2); h-=scar*.0007                                 # spalled skin
 # --- colour
-# colours measured in the visitor's photo (drum pedestal, cascade), white-balanced; stains are multipliers relative to the clean drum wall
-det=photo_detail(N,[('stone_1',352,2006,672,2196),('stone_2',350,1996,670,2186)],2.28,14,77); dl=det@np.array([.3,.5,.2],np.float32); dl/=dl.std(); print('photo grain std',det.std())
+# colours measured in a reference photo (drum pedestal, cascade), white-balanced; stains are multipliers relative to the clean drum wall
+det=stone_grain(N,77); dl=det@np.array([.3,.5,.2],np.float32); dl/=dl.std(); print('grain std',det.std())
 h+=np.clip(dl,-2.5,3)*.00022*(1-pore)                                                       # exposed sand grains stand proud
 base=rgb(.470,.385,.290); alb=np.broadcast_to(base,(N,N,3)).copy()
 c1=spec(N,2.3,3,300,seed=12); c2=spec(N,2.2,5,400,seed=13)

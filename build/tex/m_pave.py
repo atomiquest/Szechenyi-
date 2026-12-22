@@ -1,7 +1,7 @@
 """pave: small worn setts, 16 exactly level courses of 0.125 m in a 2 m tile (2048 px). The shader moves every course on its own, so nothing repeats.
 The course borders (v = k/16) always lie in the sand of a joint. All colours DRY: the shader adds water. pave_o.B = sand of the joints."""
 from pack2 import *
-from common import photo_detail
+from common import stone_grain
 N=2048;T=2.;mm=N/T/1000; r=np.random.default_rng(211); NC=16; ch=N/NC
 Q=[];rad=[]
 for j in range(NC):
@@ -20,7 +20,7 @@ d=-sd/mm/1000; stone=ss(-.0008,.0008,d); I=np.maximum(idx,0); pk=lambda a:np.asa
 R=pk(np.clip(r.normal(.0145,.0035,n),.008,.022)); q=np.clip(R-d,0,None)
 dome=-.55*(R-np.sqrt(np.clip(R*R-np.minimum(q,R)**2,0,None)))-pk(r.uniform(.0008,.0030,n))*np.clip((lu**2+lv**2)/1.5,0,1.4)
 top=pk(np.where(r.random(n)<.07,r.normal(-.0045,.0015,n),r.normal(0,.0014,n))); tx,ty=pk(r.normal(0,.0014,n)),pk(r.normal(0,.0014,n))
-grit=photo_detail(N,[('stone_1',352,2006,672,2196),('stone_2',350,1996,670,2186)],2.05,14,177,flat=9); gl=grit@np.array([.3,.5,.2],np.float32); gl/=gl.std()
+grit=stone_grain(N,177,True); gl=grit@np.array([.3,.5,.2],np.float32); gl/=gl.std()
 gr=pk(r.uniform(.45,1.35,n))                                                                # some stones are coarser than others
 hew=spec(N,2.5,34,700,seed=7); fine=spec(N,1.0,170,1000,seed=8); pit=ss(1.5,2.7,spec(N,1.1,130,700,seed=9)); scar=np.clip(spec(N,2.4,24,300,seed=10)-1.05,0,None)
 # grains 2-5 mm: rounded bumps in a softer matrix

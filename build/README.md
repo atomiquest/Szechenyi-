@@ -52,9 +52,6 @@ Every script finds the repository from its own place (`ROOT` in the first lines)
 
 ## Photographs
 
-A few textures take their finest grain from private photographs, which are not in this repository: `m_stone_light.py`,
-`m_lime.py` and `m_pave.py` from two pictures of a bare stone wall (`stone_1`, `stone_2`), `m_sky.py` from three pictures of
-evening clouds (`sky_1` to `sky_3`). The scripts cut small windows out of a flattened patch and blend them at random, so
-nothing of the pictures can be recognised in the result. To run these scripts, put pictures of your own with these names into
-`photos/` (or set `PHOTOS=/some/folder`) and adjust the rectangles in the scripts. All other scripts work without them, and the
-finished textures are in `site/tex`.
+`m_sky.py`, a script for the next version, makes its cloud layer from three private photographs of evening clouds, which are not
+in this repository. To run it, put pictures of your own into `photos/` as `sky_1.jpg` to `sky_3.jpg` (or set
+`PHOTOS=/some/folder`) and adjust the rectangles in the script. No other script reads a photograph.
