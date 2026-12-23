@@ -481,8 +481,10 @@ export class Fog {
     this.mesh = new THREE.Mesh(tri, this.march); this.mesh.frustumCulled = false; this.scene.add(this.mesh);
 
     this.globes = [];
-    for (const [x, z, r] of layout.lamps) for (const s of [-1, 1])
-      this.globes.push(new THREE.Vector3(x + Math.cos(r) * s * layout.lamp_globe_dx, layout.lamp_globe_y, z - Math.sin(r) * s * layout.lamp_globe_dx));
+    // Three of the twin lamps have a dead bulb (world.js stands lamp_half there, dark globe at -x of the lamp as it is turned): no halo around that one.
+    const dx = layout.lamp_globe_dx, dark = layout.walk ? [[12, -9, 0], [-12, -9, 0], [-28.75, -15.3, -Math.PI / 2]] : [];
+    const out = (x, z, gx, gz) => { const d = dark.find(d => Math.hypot(d[0] - x, d[1] - z) < 1); return !!d && Math.hypot(x - Math.cos(d[2]) * dx - gx, z + Math.sin(d[2]) * dx - gz) < 0.1; };
+    for (const [x, z, r] of layout.lamps) for (const s of [-1, 1]) { const gx = x + Math.cos(r) * s * dx, gz = z - Math.sin(r) * s * dx; if (!out(x, z, gx, gz)) this.globes.push(new THREE.Vector3(gx, layout.lamp_globe_y, gz)); }
     this.globeOrder = this.globes.map(g => ({ g, s: 0 }));
     this.wind = v2(); this.time = 0; this.frame = 0; this.fresh = true; this.stale = true; this.layer = 0;
     this.proj = m4(); this.view = m4(); this.w = 4; this.h = 4; this.scale = 0.4; this.steps = 32;
