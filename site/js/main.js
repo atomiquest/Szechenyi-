@@ -5,14 +5,19 @@ import { MANIFEST } from './manifest.js';
 import { Lighting, SPOT_N } from './lighting.js';
 import { Loader, buildWorld, buildSky } from './world.js';
 import { Fog, FOG_APPLY_GLSL } from './fog.js';
-import { Water, Fountains, LaneRopes, PlanarReflection, wetGround } from './water.js';
+import { Water, LaneRopes, PlanarReflection, wetGround } from './water.js';
+import { Fountains } from './fountains.js';
+import { setSurfaceQuality } from './surfaces.js';
 import { Post } from './post.js';
+import { FRAME } from './frame.js';
+import { drawPoolMap } from './poolmap.js';
 import { Walker } from './controls.js';
 import { Sound } from './audio.js';
 import { UI } from './ui.js';
 import { VIEWS, BATHERS, EXTRA, SCANS, LIGHTMAPS } from './scene_data.js';
+import { buildPeople } from './people.js';
 
-const Q = new URLSearchParams(location.search), TEST = Q.has('test');
+const Q = new URLSearchParams(location.search), TEST = Q.has('test') || !!globalThis.BATH_TEST;
 const canvas = document.getElementById('view');
 let renderer;
 try {
@@ -23,11 +28,11 @@ renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false;
 const coarse = matchMedia('(pointer: coarse)').matches;
 
 // ------------------------------------------------------------------ quality
-const LEVELS = {                                    // dpr: a phone packs three pixels into one CSS pixel, so it needs more than a laptop to look sharp
-  low: { dpr: coarse ? 1.25 : 0.75, msaa: 0, fog: 0.3, steps: 22, refl: 0.3, interior: 'simple', tile: 1024 },
-  medium: { dpr: coarse ? 1.5 : 1, msaa: 2, fog: 0.4, steps: 32, refl: 0.4, interior: 'full', tile: 2048 },
-  high: { dpr: coarse ? 1.75 : 1.5, msaa: 4, fog: 0.5, steps: 44, refl: 0.5, interior: 'full', tile: 2048 },
-  max: { dpr: 2, msaa: 4, fog: 0.5, steps: 56, refl: 0.7, interior: 'full', tile: 2048 },
+const LEVELS = {                                    // dpr: canvas pixels per CSS pixel at most; scale: share of them that is drawn, the rest comes from the pictures before (taa.js)
+  low: { dpr: coarse ? 1.5 : 1, scale: coarse ? 0.67 : 0.5, taps: 6, fog: 0.4, steps: 22, refl: 0.3, interior: 'simple', tile: 1024, stone: { relief: 0, detailRange: 2 } },
+  medium: { dpr: coarse ? 1.75 : 1.25, scale: 0.67, taps: 6, fog: 0.45, steps: 32, refl: 0.4, interior: 'full', tile: 2048, stone: { relief: 8 } },
+  high: { dpr: coarse ? 2 : 1.5, scale: 0.77, taps: 9, fog: 0.5, steps: 48, refl: 0.6, interior: 'full', tile: 2048, stone: { relief: 16, reliefRange: 9, detailRange: 7 } },
+  max: { dpr: 2, scale: 1, taps: 9, fog: 0.5, steps: 64, refl: 0.8, interior: 'full', tile: 2048, stone: { relief: 24, reliefRange: 12, detailRange: 9 } },
 };
 const gpu = (() => { try { const g = renderer.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'); return String(g.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : g.RENDERER)); } catch { return ''; } })();
 const strong = /RTX|GTX 1[06]|RX [6-9]\d{3}|Arc.*[AB][57]\d0|Apple M\d+ (Pro|Max|Ultra)|Apple M[3-9]/i.test(gpu);
@@ -47,64 +52,115 @@ const ui = new UI({
   onEnter: () => { sound?.start(); running = true; goTo(0, true); },
   onView: i => goTo(i),
   onParam: (name, value) => setParam(name, value),
+  onPhoto: () => togglePhoto(), onSave: () => savePhoto(),
 });
 
 function setParam(name, v) {
   const m = /^spot(\d)$/.exec(name);
-  if (m) { state.spots[+m[1]] = v; lighting.spots[+m[1]].on = v ? 1 : 0; lighting.updateSpots(); fog.reset(); return; }
-  state[name] = v;
+  if (m) { state.spots[+m[1]] = v; lighting.spots[+m[1]].on = v ? 1 : 0; lighting.updateSpots(); fog.reset(); post.touch(); return; }
+  state[name] = v; post?.touch();
   if (name === 'beams') { lighting.spots.forEach(s => { s.gain = v; }); lighting.updateSpots(); }
   if (name === 'quality') { autoLevel = false; scaleAuto = 1; Object.assign(meter, METER); applyQuality(); }
   if (name === 'showSources') markers.visible = v;
+  if (name === 'rays') setRays(v);
   if (name === 'sound') sound?.setMuted(!v);
   if (name === 'sensitivity' || name === 'invertY') { walker[name] = v; try { localStorage.setItem('bath-mouse', JSON.stringify({ sensitivity: state.sensitivity, invertY: state.invertY })); } catch { /* private window */ } }
 }
 
 function goTo(i, instant = false) {
-  const v = VIEWS[i]; walker.teleport({ pos: v.pos, look: v.look, water: v.water ?? false }); reflection.valid = false; fog.reset(); post.resetExposure(); ui.caption(v.text);
+  const v = VIEWS[i]; walker.teleport({ pos: v.pos, look: v.look, water: v.water ?? false }); reflection.valid = false; fog.reset(); post.resetHistory(); rt?.reset(); ui.caption(v.text);
 }
 
+const PEOPLE_NEAR = { low: 7, medium: 10, high: 15, max: 20 };      // metres within which people are drawn with every detail
+let folk = null;                                  // the people, see later()
 function applyQuality() {
+  if (folk) folk.near = PEOPLE_NEAR[state.quality];
   const L = LEVELS[state.quality];
-  post.setQuality({ msaa: L.msaa, bloom: true }); fog.setQuality({ scale: L.fog });
-  water.setQuality({ reflectionScale: L.refl, interior: L.interior }); resize();
+  post.setQuality({ taps: L.taps }); fog.setQuality({ scale: L.fog });
+  water.setQuality({ reflectionScale: L.refl, interior: L.interior }); fountains.setQuality(state.quality); setSurfaceQuality(L.stone); resize();
 }
 // The canvas keeps its size; only the picture inside is drawn smaller when the frame rate drops (the last pass enlarges and
 // sharpens it). Changing the canvas itself would clear it and flash.
 const seen = { w: 0, h: 0, d: 0, t: 0 };
 let fovBase = 62; const zoomed = () => fovBase * (1 - 0.6 * (walker?.zoom || 0));       // right mouse button: like stepping up to it
 function resize() {
-  const w = innerWidth, h = innerHeight, L = LEVELS[state.quality], dpr = Math.min(devicePixelRatio || 1, L.dpr);
+  const w = innerWidth, h = innerHeight, L = LEVELS[state.quality], dpr = Math.min(devicePixelRatio || 1, L.dpr), k = FRAME.photo ? 1 : Math.max(L.scale * scaleAuto, Math.min(L.scale, 0.5) * 0.84);
   Object.assign(seen, { w, h, d: devicePixelRatio, t: performance.now() }); if (!w || !h) return;
-  const cw = Math.max(2, Math.floor(w * dpr)), ch = Math.max(2, Math.floor(h * dpr)), W = Math.max(2, Math.floor(cw * scaleAuto)), H = Math.max(2, Math.floor(ch * scaleAuto));
+  const cw = Math.max(2, Math.floor(w * dpr)), ch = Math.max(2, Math.floor(h * dpr)), W = Math.max(2, Math.round(cw * k)), H = Math.max(2, Math.round(ch * k));
   if (canvas.width !== cw || canvas.height !== ch) renderer.setDrawingBufferSize(cw, ch, 1);
   fog.setQuality({ steps: L.steps * (0.4 + 0.6 * scaleAuto) });                         // 0.7 of the steps at half size
   reflection.every = state.quality === 'low' || scaleAuto < 0.8 ? 2 : 1;
   camera.aspect = w / h; fovBase = w < h ? 76 : 62; camera.fov = zoomed(); camera.updateProjectionMatrix();
-  post.setSize(W, H, cw, ch); fog.setSize(W, H); reflection.setSize(W, H);
+  post.setSize(W, H, cw, ch); fog.setSize(W, H); reflection.setSize(W, H); rt?.setSize(W, H);
 }
 
+// ------------------------------------------------------------------ ray tracing (js/rt): loaded and compiled in the background when it is first asked for
+let rt = null, photo = null, rtLoad = null, loader = null, blueNoise = null;
+function loadRT() {
+  return rtLoad ||= (async () => {
+    const [{ RayTracing }, { PhotoMode }] = await Promise.all([import('./rt/live.js'), import('./rt/photo.js')]);
+    const r = await RayTracing.create({ renderer, scene, camera, lighting, loader, layout, world, sky, water, target: post.sceneTarget, blueNoise, onState: s => ui.rays?.(null, s) });
+    r.setSize(post.w, post.h); rt = r; photo = new PhotoMode({ renderer, camera, rt, draw: photoDraw, onProgress: (p, n) => ui.photo?.(n, photo.target) }); photo.bind(walker);
+    ui.rays?.(null, null); if (window.APP) Object.assign(window.APP, { rt, photo }); return r;
+  })().catch(e => { rtLoad = null; ui.rays?.(null, 'fail'); throw e; });
+}
+// 'off' | 'reflections' | 'full'
+async function setRays(level) {
+  state.rays = level; ui.rays?.(level, rtLoad && !rt ? 'build' : null); if (level === 'off') { rt?.setQuality('off'); return; }
+  try { await loadRT(); if (state.rays === level) await rt.setQuality(level); } catch (e) { console.warn('ray tracing:', e); }
+}
+async function togglePhoto() {
+  if (photo?.active) { photo.stop(); return; } if (!running && !TEST) return;
+  try { await loadRT(); photo.start(); } catch (e) { console.warn('photo mode:', e); }
+}
+// The finished picture as a file: through the page host's own download function where there is one, else as an ordinary download.
+const host = window.claude?.use?.('downloads').catch(() => null);
+async function savePhoto() {
+  const blob = await photo?.savePNG(); if (!blob) return;
+  const filename = `szechenyi-${new Date().toLocaleString('sv').replace(/[ :]/g, '-')}.png`;
+  try {
+    const d = host && await Promise.race([host, new Promise(f => setTimeout(f, 3000, null))]);
+    if (d) await d.save({ filename, data: blob });
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 20000); }
+    ui.photoNote?.('photoSaved');
+  } catch { ui.photoNote?.('photoNoSave'); }
+}
+// The parts of a picture for photo mode, each drawn at the full size of the canvas while time stands still.
+let scaleLive = 1;
+const photoDraw = {
+  size: () => [post.w, post.h],
+  begin() { scaleLive = scaleAuto; scaleAuto = 1; resize(); walker.frozen = true; walker.disengage?.(); ui.photo?.(0, photo.target); },
+  end() { scaleAuto = scaleLive; stale = true; walker.frozen = false; walker.engage?.(); ui.photo?.(null); reflection.valid = false; fog.reset(); post.touch(); meter.n = meter.t = 0; meter.wait = 2; },
+  mirror() { reflection.valid = false; reflection.render(renderer, scene, camera, hidden, true); },
+  scene() { renderer.setRenderTarget(post.sceneTarget); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); },
+  fog() { fog.render(renderer, { depthTexture: post.sceneTarget.depthTexture, camera, time, dt: 0, density: state.density, wind: [-0.2 * state.wind, 0.1 * state.wind] }); },
+  post(resolve) { post.render(renderer, { fogTexture: fog.texture, fogAux: fog.auxTexture, fogApplyGLSL: FOG_APPLY_GLSL, camera, time, dt: 0, exposure: state.exposure, resolve }); },
+};
+addEventListener('keydown', e => { if (e.code === 'KeyP' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); togglePhoto(); } });
+
 // ------------------------------------------------------------------ boot
+const mark = n => performance.mark('bath:' + n);
 async function boot() {
-  const ld = new Loader(MANIFEST, (a, b) => ui.setProgress(a, b), coarse ? { maxSize: 1024, aniso: 4 } : {});   // phones: a quarter of the texture memory
-  const T = p => ld.tex('tex/' + p);
+  mark('boot');
+  const ld = new Loader(MANIFEST, (a, b) => ui.setProgress(a, b), coarse ? { maxSize: 1024, aniso: 4 } : Q.has('tex') ? { maxSize: +Q.get('tex'), aniso: 2 } : {});   // phones: a quarter of the texture memory
+  const T = p => ld.tex('tex/' + p); loader = ld;
   reflection = new PlanarReflection({ size: 960, scale: LEVELS[state.quality].refl });
   const [n3, nh, blue, wn, wn2, ca, pa, pn, po, ta, colliders] = await Promise.all([
     ld.volume('tex/noise3d.json', 64, 4), ld.volume('tex/noise3d_hi.json', 32, 1), ld.tex('tex/bluenoise.png', { mip: false, aniso: 1 }),
     T('water_n.jpg'), T('water_n2.jpg'), T('caustics.jpg'), ld.tex('tex/pool_tile_a.jpg', { srgb: true }), T('pool_tile_n.jpg'), T('pool_tile_orm.jpg'),
-    ld.tex('tex/tile_blue_a.jpg', { srgb: true }), fetch('assets/colliders.json').then(r => r.json()).catch(() => null)]);
-  blue.minFilter = blue.magFilter = THREE.NearestFilter;
+    ld.tex('tex/tile_blue_a.jpg', { srgb: true }), fetch(layout.files?.colliders || 'assets/colliders.json').then(r => r.json()).catch(() => null), lighting.loadVolume(ld, layout.files?.volume)]);
+  blue.minFilter = blue.magFilter = THREE.NearestFilter; blueNoise = blue; mark('textures');
+  poolMap();
   world = await buildWorld(ld, lighting, layout, { ground: name => wetGround({ reflection, mask: name === 'cobble' ? 'b' : name === 'tile_blue' ? 0.8 : 0.5 }), lightmaps: LIGHTMAPS, scans: SCANS, bathers: BATHERS, extra: EXTRA });
-  scene.add(world.root); sky = buildSky(); scene.add(sky);
+  mark('world'); scene.add(world.root); sky = buildSky(); scene.add(sky);
   world.root.traverse(o => { if (o.isInstancedMesh && o.userData.prop?.startsWith('bather')) bathers.push(o); });
   world.root.traverse(o => { if (o.isMesh && /glass_lamp|flood_lens/.test(o.material.name)) o.castShadow = false; });
-  water = new Water(lighting, layout, { waterN: wn, waterN2: wn2, poolTile: { a: pa, n: pn, orm: po }, tileBlue: ta, caustics: ca }, reflection);
-  fountains = new Fountains(lighting, layout); scene.add(water.object, fountains.object);
+  water = new Water(lighting, layout, { waterN: wn, waterN2: wn2, poolTile: { a: pa, n: pn, orm: po }, tileBlue: ta, caustics: ca }, reflection, { root: world.root });
+  fountains = new Fountains(lighting, layout); fountains.prepare(renderer); scene.add(water.object, fountains.object);
   ropes = new LaneRopes(lighting); scene.add(ropes.object);
   markers = buildMarkers(); scene.add(markers);
   fog = new Fog(renderer, lighting, layout, { noise3d: n3, noiseHi: nh, blueNoise: blue });
-  post = new Post(renderer, { blueNoise: blue }); Object.assign(post.look, { ev: 0.3, contrast: 1.44 });
-  water.setBodies?.(Object.values(BATHERS).flat().map(([x, z]) => [x, z, 0.2, 0.75]).slice(0, 24));
+  post = new Post(renderer, { blueNoise: blue });
   const people = Object.values(BATHERS).flat().map(([x, z]) => [x, z, 1.15]);     // one keeps a polite distance
   walker = new Walker(camera, canvas, layout, colliders && { ...colliders, circles: [...(colliders.circles || []), ...people] }); sound = new Sound(layout); ui.bindWalker(walker);
   walker.sensitivity = state.sensitivity; walker.invertY = state.invertY;
@@ -113,16 +169,32 @@ async function boot() {
   if (TEST) addEventListener('resize', resize);     // the live loop looks at the window size itself
   walker.teleport({ pos: VIEWS[0].pos, look: VIEWS[0].look, water: VIEWS[0].water });
   scene.updateMatrixWorld();
-  scene.traverse(o => { const far = o.userData.mirrorFar; if (far === undefined) return; if (!o.boundingSphere && !o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
-    small.push({ o, far, ball: (o.boundingSphere || o.geometry.boundingSphere).clone().applyMatrix4(o.matrixWorld) }); });
+  mirrorList(scene);
   const blank = blankEnvironment(); scene.environment = blank.texture; scene.environmentIntensity = 0.55;
-  await precompile().catch(e => console.warn(e)); blank.dispose();
-  bake();
+  mark('compile'); await precompile().catch(e => console.warn(e)); blank.dispose(); mark('compiled');
+  bake(); mark('baked');
   if (!TEST) {                                      // one hidden picture with everything in view: drivers finish pipelines and uploads at the first draw
     const all = []; scene.traverse(o => { if (o.isMesh && o.frustumCulled) { o.frustumCulled = false; all.push(o); } });
     frame(0.016); for (const o of all) o.frustumCulled = true;
   }
-  frame(0.016, true); ui.ready(); if (chip) ui.gpuNote(chip); setTimeout(() => sound.prepare(), 300);
+  frame(0.016, true); mark('ready'); ui.ready(); if (chip) ui.gpuNote(chip); setTimeout(() => sound.prepare(), 300);
+}
+
+// What the mirror image may leave out, see `small`.
+function mirrorList(root) {
+  root.traverse(o => { const far = o.userData.mirrorFar; if (far === undefined) return; if (!o.boundingSphere && !o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+    small.push({ o, far, ball: (o.boundingSphere || o.geometry.boundingSphere).clone().applyMatrix4(o.matrixWorld) }); });
+}
+// Things that arrive after the start: full pictures, fine ornaments.
+async function later() {
+  const add = async load => { const g = await load?.(); if (!g) return; mirrorList(g); lighting.renderShadows(renderer, scene); rt?.refresh(); fog.reset(); post.touch(); };
+  const guests = async () => {                     // the people: their shaders are compiled before anybody appears, so nothing stutters
+    const p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] });
+    p.update(camera, 0); p.group.updateMatrixWorld(true);
+    renderer.setRenderTarget(post.sceneTarget); const ready = renderer.compileAsync(p.group, camera, scene); renderer.setRenderTarget(null); await ready.catch(e => console.warn(e));
+    folk = p; scene.add(p.group); water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn])); return p.group;
+  };
+  await Promise.all([loader.fetchFull(), add(world.more), add(guests)]).catch(e => console.warn('later:', e)); window.SHARP = true;
 }
 
 // Compiles all shaders before the first picture, in parallel where the browser can. The render target matters: three.js builds
@@ -130,11 +202,13 @@ async function boot() {
 function precompile() {
   const jobs = [], add = (target, sc, cam) => { renderer.setRenderTarget(target); jobs.push(renderer.compileAsync(sc, cam)); };
   add(post.sceneTarget, scene, camera);
-  for (const m of [fog.march, fog.resolve]) { fog.mesh.material = m; add(fog.raw, fog.scene, fog.cam); }
+  jobs.push(...fog.precompile(renderer));
   add(water.sim.b, water.simScene, water.simCam);
   jobs.push(...post.precompile(renderer, FOG_APPLY_GLSL)); renderer.setRenderTarget(null);
   return Promise.all(jobs);
 }
+
+const poolMap = () => { if (layout.pools.swim.pts) drawPoolMap(renderer, layout); };      // where the water is, for the shaders of water and paving
 
 // Pictures that are drawn once: the floodlights' shadow maps, and the courtyard as mirror-like materials see it.
 let env = null;
@@ -162,25 +236,28 @@ function buildMarkers() {                          // thin cones that show where
 }
 
 // ------------------------------------------------------------------ frame
-const BODY = Object.values(BATHERS).flat();
+const BODY = Object.entries(BATHERS).filter(([n]) => !/^d\d/.test(n)).flatMap(([, l]) => l);     // who is in the water makes rings; d*: on the deck
 let rippleT = 0, running = false, time = 0, last = 0;
 const small = [], hidden = [];                     // small: { o, far, ball } things that the mirror image leaves out beyond far metres
 function frame(dt, force) {
   renderer.info.reset(); time += dt;
   walker.update(dt);
   if (!walker.frozen && Math.abs(camera.fov - zoomed()) > 0.01) { camera.fov = zoomed(); camera.updateProjectionMatrix(); }
-  lighting.setVisitor(camera.position, walker.yaw, { wave: walker.waving, time, floorY: walker.floorY ?? 0 });
+  folk?.update(camera, dt, FRAME.photo);                      // who is near gets all his triangles; breath and small movements
+  post.begin(camera, FRAME.index + 1, dt);                    // the camera is in place: subpixel shift, matrices for everything below
+  lighting.setVisitor(camera.position, walker.yaw, { wave: walker.waving, time, floorY: walker.floorY ?? 0, pitch: walker.pitch });
   sky.material.uniforms.uTime.value = time;
   rippleT += dt;
   if (rippleT > 0.16) { rippleT = 0;
     if (walker.inWater && walker.moving > 0.1) water.addRipple(camera.position.x, camera.position.z, 0.5);
     const all = BODY[(Math.random() * BODY.length) | 0]; water.addRipple(all[0], all[1], 0.12 + Math.random() * 0.15); }
-  water.update({ time, dt, camera }); fountains.update(time); ropes.update(time);
+  water.update({ time, dt, camera, steam: fog.fresh ? null : fog.texture }); fountains.update(time); ropes.update(time);
   hidden.length = 0; hidden.push(water.object, markers);
   for (const s of small) if (s.far === 0 || camera.position.distanceTo(s.ball.center) - s.ball.radius > s.far) hidden.push(s.o);
   const e = camera.matrixWorld.elements, below = -e[9] - Math.tan(camera.fov * Math.PI / 360) * e[5] < 0.03;   // does the lower edge of the picture look down?
-  reflection.render(renderer, scene, camera, hidden, below);
-  renderer.setRenderTarget(post.sceneTarget); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null);
+  if (rt?.wet) reflection.valid = false; else reflection.render(renderer, scene, camera, hidden, below);      // wet: the pools send rays of their own
+  rt?.render(renderer, { camera, dt });
+  renderer.setRenderTarget(post.sceneTarget); renderer.clear(); rt?.begin(); renderer.render(scene, camera); rt?.end(); renderer.setRenderTarget(null);
   fog.render(renderer, { depthTexture: post.sceneTarget.depthTexture, camera, time, dt, density: state.density, wind: [-0.2 * state.wind, 0.1 * state.wind] });
   post.render(renderer, { fogTexture: fog.texture, fogAux: fog.auxTexture, fogApplyGLSL: FOG_APPLY_GLSL, camera, time, dt, exposure: state.exposure });
   if (sound) { sound.steam = Math.min(1, state.density * 0.5); sound.wind = state.wind; sound.update(camera, walker); }
@@ -224,21 +301,27 @@ canvas.addEventListener('webglcontextlost', () => {
 });
 canvas.addEventListener('webglcontextrestored', () => {
   if (!lostTimer || !env) return;                  // the message is already up, or loading had not finished
-  clearTimeout(lostTimer); lostTimer = 0; lost = false; bake(); fog.reset(); post.snap = 2; meter.wait = 2;
+  clearTimeout(lostTimer); lostTimer = 0; lost = false; poolMap(); fog.restore(); bake(); fog.reset(); post.resetHistory(); post.snap = 2; meter.wait = 2;
+  if (rtLoad) { photo?.stop(); rt?.setQuality('off'); rt = photo = rtLoad = null; setRays(state.rays || 'off'); }     // its pictures were made on the lost card: load it afresh
 });
 
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = (now - last) / 1000; last = now;
   if (!running || lost || document.hidden) return;
+  if (photo?.active) { if (innerWidth === seen.w && innerHeight === seen.h) { photo.tick(); return; } photo.stop(); }
   if (stale || ((innerWidth !== seen.w || innerHeight !== seen.h || devicePixelRatio !== seen.d) && now - seen.t > 150)) { stale = false; resize(); }   // before drawing, so nothing flashes
-  frame(Math.min(dt, 0.1)); measure(dt);
+  frame(Math.min(dt, 0.1)); measure(dt); if (FRAME.index % 5 === 0) loader?.sharpen(renderer);
 }
 
 boot().then(() => {
   // test hook: render n frames from a given eye point without the live loop
   window.shot = (pos, look, n = 24, opt = {}) => { ui.hide?.(); if (opt.fov) { camera.fov = opt.fov; camera.updateProjectionMatrix(); } walker.frozen = true;
-    camera.position.set(...pos); camera.lookAt(...look); camera.updateMatrixWorld(); const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); walker.yaw = e.y; reflection.valid = false; fog.reset(); post.resetExposure(); for (let i = 0; i < n; i++) frame(1 / 30); return JSON.stringify(renderer.info.render); };
-  window.APP = { THREE, renderer, scene, camera, lighting, world, fog, water, post, walker, state, setParam, goTo, frame, ui };
+    camera.position.set(...pos); camera.lookAt(...look); camera.updateMatrixWorld(); const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); walker.yaw = e.y; reflection.valid = false; fog.reset(); post.resetHistory(); rt?.reset(); for (let i = 0; i < n; i++) frame(1 / 30); return JSON.stringify(renderer.info.render); };
+  window.APP = { rt, photo, reflection, layout, loader, setRays, togglePhoto, THREE, renderer, scene, camera, lighting, world, fog, water, post, walker, state, setParam, goTo, frame, ui };
+  // Ray tracing is on from the start where the card is made for it. ?rt=off|reflections|full|live|photo decides otherwise.
+  const wish = Q.get('rt'), able = /RTX [2-9]0|RTX [2-9]\d{3}|RX [67]\d{3}/.test(gpu) && /high|max/.test(state.quality); if (!coarse) ui.offerRays?.();
+  if (wish !== 'photo') setRays({ live: 'full', full: 'full', reflections: 'reflections', off: 'off' }[wish] || (able && !TEST ? 'full' : 'off'));
+  later();
   window.READY = true; if (!TEST) requestAnimationFrame(loop);
 }).catch(e => { console.error(e); ui.error?.(e); });

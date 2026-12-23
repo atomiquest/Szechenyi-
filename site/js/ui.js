@@ -4,7 +4,7 @@ import { T, lang, onLang, t, say, both, num } from './text.js';
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=Forum&family=Golos+Text:wght@400;500&display=swap';
 const TITLE_FONT = 'Forum, "Cormorant", "Palatino Linotype", Palatino, Georgia, serif';
-const QUALITY = ['low', 'medium', 'high', 'max'];
+const QUALITY = ['low', 'medium', 'high', 'max'], RAYS = ['off', 'reflections', 'full'];
 const mb = b => num(b / 1e6, b < 1e7 ? 1 : 0);
 
 function el(tag, props = {}, ...kids) {
@@ -15,8 +15,8 @@ function el(tag, props = {}, ...kids) {
 
 export class UI {
   // views: [{ name, text }] with { ru, en } or plain strings, spots: [id from layout.js, or a plain name], state: { quality, density, wind, beams, exposure, spots[], showSources, sound }
-  constructor({ onEnter, onView, onParam, views = [], spots = [], state = {}, root = document.body } = {}) {
-    Object.assign(this, { onEnter, onView, onParam, views, state });
+  constructor({ onEnter, onView, onParam, onPhoto, onSave, views = [], spots = [], state = {}, root = document.body } = {}) {
+    Object.assign(this, { onEnter, onView, onParam, onPhoto, onSave, views, state });
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches; this.coarse = matchMedia('(pointer: coarse)').matches;
     this.running = false; this.timers = {}; this.words = [];
     if (!document.querySelector('link[data-bath-fonts]')) document.head.append(el('link', { rel: 'stylesheet', href: FONTS, 'data-bath-fonts': '' }));
@@ -27,7 +27,13 @@ export class UI {
   }
   _word(f) { this.words.push(f); f(); }
   _t(node, key, prop = 'textContent', ...args) { this._word(() => { const v = t(key, ...args); if (prop in node) node[prop] = v; else node.setAttribute(prop, v); }); return node; }
-  _credit() { return el('p', { class: 'credit' }, this._t(el('span'), 'credit'), ' ', el('a', { href: 'https://threedscans.com/', target: '_blank', rel: 'noopener', lang: 'en', textContent: 'Three D Scans' })); }
+  // Where things come from. The licences of the scan of the bath (CC BY 4.0) and of the map (ODbL) ask for this line.
+  _credit() {
+    const a = (href, text) => el('a', { href, target: '_blank', rel: 'noopener', lang: 'en', textContent: text });
+    return el('p', { class: 'credit' },
+      this._t(el('span'), 'credit.bath'), ' ', a('https://sketchfab.com/3d-models/szechenyi-gyogyfurdo-f8d37d8b04ab47b49c9c52f71fff3d5b', 'Széchenyi Gyógyfürdő'), ' ', this._t(el('span'), 'credit.by'), ' ', a('https://sketchfab.com/szendefikft', 'szendefikft'), ' (', a('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0'), '), ',
+      a('https://www.openstreetmap.org/copyright', '© OpenStreetMap'), '. ', this._t(el('span'), 'credit.statues'), ' ', a('https://threedscans.com/', 'Three D Scans'));
+  }
   _later(name, ms, fn) { clearTimeout(this.timers[name]); this.timers[name] = setTimeout(fn, ms); }
 
   // ---------------------------------------------------------------- title screen
@@ -124,11 +130,18 @@ export class UI {
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) this.btnWave.addEventListener(t, () => wave(false));
     this.btnWave.addEventListener('keydown', e => { if (!e.repeat && (e.code === 'Space' || e.code === 'Enter')) wave(true); }); this.btnWave.addEventListener('keyup', () => wave(false)); this.btnWave.addEventListener('contextmenu', e => e.preventDefault());
 
+    // ray-traced photo: a button that starts it, and a strip that shows how far the picture has come
+    this.btnPhoto = el('button', { class: 'act', type: 'button', hidden: true, onclick: () => this.onPhoto?.() }, el('kbd', { textContent: 'P' }), this._t(el('span'), 'photo')); this._t(this.btnPhoto, 'photoTip', 'title');
+    this.photoCount = el('span', { class: 'count' }); this.photoBar = el('i');
+    this.photoSave = this._t(el('button', { type: 'button', hidden: !this.onSave, onclick: () => this.onSave?.() }), 'photoSave');
+    this.photoStrip = el('div', { class: 'photo plate', hidden: true, role: 'status' }, el('div', { class: 'photo-line', 'aria-hidden': 'true' }, this.photoBar), this._t(el('span', { class: 'name' }), 'photo'), this.photoCount, this.photoSave,
+      el('button', { type: 'button', onclick: () => this.onPhoto?.() }, this._t(el('span'), 'photoBack'), this.coarse ? null : el('kbd', { textContent: 'P' })));
+
     this.viewBtns = this.views.map((v, i) => { const b = el('button', { type: 'button', onclick: () => this.go(i) }); this._word(() => { b.textContent = say(v.name); }); return this.coarse ? b : this._t(b, 'placeKey', 'title', i + 1); });
     this.strip = el('div', { class: 'views-scroll' }, this.viewBtns); const strip = el('div', { class: 'views-strip' }, this.strip);
     this.places = this._t(el('button', { class: 'places', type: 'button', 'aria-expanded': 'true', onclick: () => { this._wake(9000); this.viewBtns[this.current || 0]?.focus({ preventScroll: true }); } }), 'places');
     this.viewsNav = this._t(el('nav', { class: 'views' }, strip, this.places), 'placesAll', 'aria-label');
-    this.dock = el('div', { class: 'dock' }, this.cap, el('div', { class: 'acts' }, this.btnWater, this.btnWave), this.viewsNav);
+    this.dock = el('div', { class: 'dock' }, this.cap, el('div', { class: 'acts' }, this.btnWater, this.btnWave, this.btnPhoto), this.viewsNav);
 
     // panel
     const slider = (name, min, max, step, fmt, { get = v => v, set = v => v } = {}) => {
@@ -143,6 +156,8 @@ export class UI {
     S.spots ||= spots.map(() => true);
     const lamps = spots.map((n, i) => { const c = layout.spots[i]?.color || [1, 0.8, 0.55]; return check(T.en.spot[n] ? 'spot.' + n : n, S.spots[i] !== false, v => { S.spots[i] = v; this.onParam?.('spot' + i, v); }, 'lamp', `--beam: rgb(${c.map(x => Math.round(255 * Math.pow(x, 0.6))).join(' ')})`); });
     const q = el('fieldset', { class: 'quality' }, this._t(el('legend'), 'quality'), el('div', { class: 'seg' }, QUALITY.map(id => el('label', {}, el('input', { type: 'radio', name: 'bath-quality', value: id, checked: S.quality === id, onchange: () => P('quality', id) }), this._t(el('span'), 'level.' + id)))));
+    this.rayNote = el('p', { class: 'note' }); this._word(() => this._rayWords());
+    this.rayBox = el('fieldset', { class: 'quality rays', hidden: true }, this._t(el('legend'), 'rays'), el('div', { class: 'seg' }, RAYS.map(id => el('label', {}, el('input', { type: 'radio', name: 'bath-rays', value: id, checked: (S.rays || 'off') === id, onchange: () => P('rays', id) }), this._t(el('span'), 'rayLevel.' + id)))), this.rayNote);
     this.fps = el('p', { class: 'fps' }); this._word(() => this._fpsWords());
     this.soundBox = check('sound', S.sound !== false, v => P('sound', v), 'plain');
     const full = document.fullscreenEnabled ? el('button', { class: 'text', type: 'button', onclick: () => this._fullscreen() }) : null; this.fullBtn = full;
@@ -152,12 +167,12 @@ export class UI {
       slider('density', 0, 2.5, 0.05, pct), slider('wind', 0, 3, 0.05, pct), slider('beams', 0, 2.5, 0.05, pct),
       slider('exposure', -2, 2, 0.1, ev, { get: v => Math.log2(v || 1), set: v => 2 ** v }),
       el('fieldset', { class: 'lamps' }, this._t(el('legend'), 'lamps'), el('div', { class: 'grid' }, lamps)),
-      check('sources', !!S.showSources, v => P('showSources', v), 'plain'), q,
+      check('sources', !!S.showSources, v => P('showSources', v), 'plain'), this.rayBox, q,
       this.coarse ? null : el('fieldset', { class: 'mouse' }, this._t(el('legend'), 'mouseLook'), slider('sensitivity', 0.3, 3, 0.05, pct), check('invertY', !!S.invertY, v => P('invertY', v), 'plain')), el('div', { class: 'row' }, this.soundBox, full), this.fps, this._credit());
     this._t(this.panel, 'panel', 'aria-label');
     this.panelBtn = el('button', { class: 'open-panel', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'bath-panel', onclick: () => this.togglePanel() }, this._t(el('span'), 'panel'), this.coarse ? null : el('kbd', { textContent: 'L' }));
     this.stickEl = el('div', { class: 'stick', hidden: true, 'aria-hidden': 'true' }, el('i'));
-    this.hud = el('div', { class: 'hud', hidden: true }, this.stickEl, this.hints, this.relook, this.dock, this.panelBtn, this.panel); this.root.append(this.veil, this.hud); this.root.append(this.title);
+    this.hud = el('div', { class: 'hud', hidden: true }, this.stickEl, this.hints, this.relook, this.photoStrip, this.dock, this.panelBtn, this.panel); this.root.append(this.veil, this.hud); this.root.append(this.title);
     // the row of places comes back when the pointer nears the bottom edge
     addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && !e.buttons && e.clientY > innerHeight * 0.74) this._wake(5000); }, { passive: true });
     this.dock.addEventListener('focusin', () => this._wake(9000));
@@ -165,7 +180,7 @@ export class UI {
   _hintText() {                                    // E and F are named on their own buttons
     const K = k => el('kbd', { textContent: k }), row = (k, ...t) => el('li', {}, el('span', { class: 'k' }, k.map(K)), el('span', {}, t));
     this.hints.replaceChildren(this.coarse ? el('ul', { class: 'touch' }, el('li', { textContent: t('touchWalk') }), el('li', { textContent: t('touchLook') }))
-      : el('ul', {}, row(['W', 'A', 'S', 'D'], t('hintWalk')), row([t('mouse')], t('hintLook')), row([t('right')], t('hintZoom')), row([`1–${this.views.length || 6}`], t('hintPlaces')), row(['L'], t('hintPanel')), row(['Esc'], t('hintFree')), row(['H'], t('hintHelp') + ' ', K('M'), ' ' + t('hintSound'))));
+      : el('ul', {}, row(['W', 'A', 'S', 'D'], t('hintWalk')), row([t('mouse')], t('hintLook')), row([t('right')], t('hintZoom')), row([`1–${this.views.length || 6}`], t('hintPlaces')), row(['L'], t('hintPanel')), this.hasRays ? row(['P'], t('hintPhoto')) : null, row(['Esc'], t('hintFree')), row(['H'], t('hintHelp') + ' ', K('M'), ' ' + t('hintSound'))));
   }
   _keys() {
     addEventListener('keydown', e => {
@@ -189,9 +204,20 @@ export class UI {
   // While the mouse steers the head, the buttons at the edges step back. When it is free, a note says how to take it again.
   _steer() {
     const w = this.walker, on = !!w?.steering; this.root.classList.toggle('is-steering', on && !this.coarse);
-    this.relook.hidden = this.coarse || !this.running || on || !this.panel.hidden || !w;
+    this.relook.hidden = this.coarse || !this.running || on || !this.panel.hidden || !w || this.inPhoto;
     if (!on && this.running && !this.coarse) this._wake(60000);
   }
+  // Ray tracing is offered once the main module says that this browser can do it.
+  offerRays() { this.hasRays = true; this.rayBox.hidden = false; this.btnPhoto.hidden = this.coarse; this._hintText(); }
+  // state: a number 0..1 while it loads, 'build', 'fail' or null
+  rays(level, state = null) { if (level) { this.state.rays = level; const r = this.rayBox.querySelector(`input[value="${level}"]`); if (r) r.checked = true; } this._ray = state; this._rayWords(); }
+  _rayWords() { const s = this._ray; this.rayNote.textContent = typeof s === 'number' ? t('raysLoading', Math.round(s * 100)) : s === 'build' ? t('raysBuild') : s === 'fail' ? t('raysFail') : t('raysNote'); }
+  // n: finished passes of the photo, m: how many make a clean picture; null when photo mode ends
+  photo(n, m = 256) {
+    const on = n != null; if (on !== !!this.inPhoto) { this.inPhoto = on; this.photoStrip.hidden = !on; this.root.classList.toggle('in-photo', on); if (on) { this.hideHints(); this.cap.classList.remove('is-on'); } this._steer(); }
+    if (on) { if (!this._note) this.photoCount.textContent = t('photoPass', n, m); this.photoBar.style.transform = `scaleX(${Math.min(1, n / m)})`; }
+  }
+  photoNote(key) { this._note = true; this.photoCount.textContent = t(key); this._later('note', 2600, () => { this._note = false; }); }
   // name: the graphics chip as the driver calls it
   gpuNote(name) {
     const make = () => el('div', { class: 'gpu-note' }, el('b', { textContent: t('gpuTitle', name) }), el('p', { textContent: t('gpuNote') }));

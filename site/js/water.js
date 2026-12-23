@@ -1,30 +1,117 @@
-// Water of the three outdoor pools, wet paving, and the falling water of the fountains.
+// Water of the three outdoor pools, wet paving and the lane ropes. (The falling water of the fountains is in fountains.js.)
 //
+//   Waves             small tiles of moving water, added up from travelling waves on the graphics card every picture
 //   PlanarReflection  mirrored view of the courtyard in the water plane, shared by water and wet ground
-//   Water             pool surfaces: ripples, Fresnel mix of the mirror image and a raytraced pool interior
+//   Water             pool surfaces: waves, mirror image, glitter of every lamp, and the body of the water below
 //   wetGround()       hooks for patchMaterial() that put the same mirror image into damp and puddled paving
-//   Fountains         spray fans of the two end statues and the three cascades of the Venus parapet
 //   LaneRopes         red, white and green floats of the swim pool
 //
-// All output is linear HDR. Units: metres, seconds.
+// All output is linear HDR. Units: metres, seconds. "Slope" is the steepness of the water surface (rise over run); the smaller
+// waves inside one pixel are kept as a slope variance, so nothing sparkles below the size of a pixel.
 import * as THREE from 'three';
 import LAYOUT from './layout.js';
 import { LIGHT_GLSL, SPOT_N, patchMaterial } from './lighting.js';
+import { FRAME } from './frame.js';
+import { localLights } from './local_lights.js';
+import { POOL_GLSL as MAP_GLSL, POOL_UNIFORMS, drawPoolMap, insideOf } from './poolmap.js';
+import { FAN, fans, fanReach } from './fountains.js';
 
 const G = 9.81;
 const f = x => { const s = String(+(+x).toFixed(5)); return /[.e]/.test(s) ? s : s + '.0'; };   // number -> GLSL float
+const NOISE_GLSL = /* glsl */`
+#ifndef BATH_WNOISE
+#define BATH_WNOISE
+float wHash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+float wNoise(vec2 p){ vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 * q);
+  return mix(mix(wHash(i), wHash(i + vec2(1, 0)), q.x), mix(wHash(i + vec2(0, 1)), wHash(i + vec2(1, 1)), q.x), q.y); }
+#endif
+`;
+
+// ================================================================== waves
+
+// Tile A holds ripples of 5 cm to 1.3 m, tile B undulations of 1 to 6 m, tile C (strong cards) the finest ones, 3 to 13 cm.
+// Each wave runs at the speed that real water gives its length (gravity plus surface tension). Texel: slope x, slope z, squared
+// slope, height. The mipmaps of the squared slope tell the shader how much steepness a pixel has averaged away (LEAN mapping).
+// Slopes are scaled to rms 1.
+// From tile A follows the net of light on the floor of the swim pool: every patch of the surface throws its light to one side,
+// a mesh carries the light along, and where the mesh folds the light adds up.
+const WAVE_N = 64, TILE_A = 4.6, TILE_B = 19.3, TILE_C = 1.63;
+function waveSet(tile, l0, l1, n, seed) {
+  let s = seed; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, out = [], seen = new Set();
+  for (let i = 0; i < n; i++) for (let t = 0; t < 30; t++) {
+    const l = l0 * Math.pow(l1 / l0, (i + rnd()) / n), a = rnd() * 2 * Math.PI, x = Math.round(Math.cos(a) * tile / l), y = Math.round(Math.sin(a) * tile / l), key = x + ',' + y;
+    if ((!x && !y) || seen.has(key) || seen.has(-x + ',' + -y)) continue;
+    seen.add(key); const k = 2 * Math.PI * Math.hypot(x, y) / tile;
+    out.push({ x, y, k, w: Math.sqrt(G * k + 7.3e-5 * k ** 3), p: rnd() * 2 * Math.PI, a: 0.5 + 0.5 * Math.min(1, Math.log2(l / l0) / 1.2) }); break;
+  }
+  const r = Math.sqrt(out.reduce((q, w) => q + w.a * w.a / 2, 0)); for (const w of out) w.a /= r;
+  return { waves: out, height: Math.sqrt(out.reduce((q, w) => q + (w.a / w.k) ** 2 / 2, 0)) };
+}
+
+export class Waves {
+  // uniforms: uWaves, a texture array with the tiles A, B and (fine) C in layers 0, 1, 2; uCaustics, the net of light
+  constructor() {
+    this.mat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: FULL_VERT, fragmentShader: /* glsl */`
+      uniform vec4 uW[${WAVE_N}]; uniform vec2 uInv;      // waves per tile (x, z), slope / |waves|, phase;  1 / texels, metres / rms height
+      void main(){ vec2 u = gl_FragCoord.xy * uInv.x, s = vec2(0.0); float h = 0.0;
+        for (int i = 0; i < ${WAVE_N}; i++){ vec4 w = uW[i]; if (w.z == 0.0) break; float a = 6.2831853 * fract(dot(u, w.xy)) + w.w; s += w.xy * (w.z * cos(a)); h += w.z * sin(a); }
+        gl_FragColor = vec4(s, dot(s, s), h * uInv.y); }`,
+      uniforms: { uW: { value: Array.from({ length: WAVE_N }, () => new THREE.Vector4()) }, uInv: { value: new THREE.Vector2() } } });
+    this.netMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquation: THREE.AddEquation,
+      uniforms: { uWaves: { value: null }, uBend: { value: 0.0060 }, uLevel: { value: 1 }, uArea: { value: 1 } },
+      vertexShader: 'uniform highp sampler2DArray uWaves; uniform float uBend, uLevel; varying vec2 o; void main(){ o = position.xy; vec2 q = o - textureLod(uWaves, vec3(o, 0.0), uLevel).xy * uBend; gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0); }',
+      fragmentShader: 'varying vec2 o; uniform float uArea; void main(){ vec2 a = dFdx(o), b = dFdy(o); gl_FragColor = vec4(min(abs(a.x * b.y - a.y * b.x) * uArea, 14.0)); }' });
+    this.scene = fullScreen(this.mat); this.cam = new THREE.Camera(); this.time = 0; this.drawn = NaN; this.net = new THREE.Scene();
+    this.uniforms = { uWaves: { value: null }, uWaveTime: { value: 0 }, uCaustics: { value: null } };
+    this.setQuality(false);
+  }
+  // fine: twice the resolution, more and shorter waves, tile C
+  setQuality(fine) {
+    if (this.fine === fine) return; this.fine = fine; this.drawn = NaN; this.tiles?.dispose(); this.light?.dispose();
+    const n = fine ? 512 : 256, m = fine ? 200 : 110, how = { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping };
+    this.sets = [fine ? waveSet(TILE_A, 0.048, 1.3, 64, 11) : waveSet(TILE_A, 0.075, 1.3, 44, 11), waveSet(TILE_B, 1.1, 6.5, 22, 5)]; if (fine) this.sets.push(waveSet(TILE_C, 0.028, 0.13, 60, 23));
+    this.tiles = new THREE.WebGLArrayRenderTarget(n, n, this.sets.length, { ...how, format: THREE.RGBAFormat }); this.tiles.texture.anisotropy = fine ? 16 : 8;
+    this.light = new THREE.WebGLRenderTarget(n, n, { ...how, format: THREE.RedFormat }); this.light.texture.anisotropy = fine ? 8 : 4;
+    this.uniforms.uWaves.value = this.netMat.uniforms.uWaves.value = this.tiles.texture; this.uniforms.uCaustics.value = this.light.texture;
+    this.netMat.uniforms.uLevel.value = fine ? 2 : 1; this.netMat.uniforms.uArea.value = n * n;
+    this.net.children[0]?.geometry.dispose(); this.net.clear();
+    const g = new THREE.PlaneGeometry(1.12, 1.12, m, m); g.translate(0.5, 0.5, 0); const o = new THREE.Mesh(g, this.netMat); o.frustumCulled = false; this.net.add(o);      // a margin around the tile: light also comes in from the neighbours
+  }
+  render(renderer) {
+    if (this.drawn === this.time) return; this.drawn = this.time;
+    const rt0 = renderer.getRenderTarget(), auto = renderer.autoClear, u = this.mat.uniforms, c0 = renderer.getClearColor(_c), a0 = renderer.getClearAlpha(); renderer.autoClear = false;
+    this.sets.forEach((set, k) => {
+      u.uW.value.forEach((v, j) => { const w = set.waves[j]; if (w) v.set(w.x, w.y, w.a / Math.hypot(w.x, w.y), (w.p - w.w * this.time) % (2 * Math.PI)); else v.set(0, 0, 0, 0); });
+      u.uInv.value.set(1 / this.tiles.width, [TILE_A, TILE_B, TILE_C][k] / (2 * Math.PI * set.height)); this.mat.uniformsNeedUpdate = true;
+      this.tiles.texture.generateMipmaps = k === this.sets.length - 1;                 // once, when all layers are drawn
+      renderer.setRenderTarget(this.tiles, k); renderer.render(this.scene, this.cam);
+    });
+    renderer.setRenderTarget(this.light); renderer.setClearColor(0, 0); renderer.clear(true, false, false); renderer.render(this.net, this.cam); renderer.setClearColor(c0, a0);
+    renderer.setRenderTarget(rt0); renderer.autoClear = auto; this.uniforms.uWaveTime.value = this.time % 1000;
+  }
+  dispose() { this.tiles.dispose(); this.light.dispose(); this.mat.dispose(); this.netMat.dispose(); }
+}
+const _c = new THREE.Color();
+const FULL_VERT = 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }';
+function fullScreen(mat) {
+  const s = new THREE.Scene(), g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  const m = new THREE.Mesh(g, mat); m.frustumCulled = false; s.add(m); return s;
+}
 
 // ================================================================== planar reflection
 
 export class PlanarReflection {
   // size: first target size in pixels (number = width at 16:9, or [w, h]); afterwards use setSize().
-  // scale: target size relative to the drawing buffer given to setSize(). overscan: margin for distorted lookups.
-  constructor({ size = 960, scale = 0.5, y = LAYOUT.water_y, overscan = 1.12, samples = 0, clipBias = 0.004 } = {}) {
+  // scale: target size relative to the drawing buffer given to setSize(). overscan: margin for distorted lookups and for turning
+  // the head while the image is reused.
+  constructor({ size = 640, scale = 0.33, y = LAYOUT.water_y, overscan = 1.2, samples = 0, clipBias = 0.004 } = {}) {
     const [w, h] = Array.isArray(size) ? size : [size, Math.round(size * 9 / 16)];
     this.scale = scale; this.y = y; this.overscan = overscan; this.clipBias = clipBias;
     this.enabled = true;
-    this.every = 1; this.valid = false; this._tick = 0;   // every: draw the mirror image every n-th frame. Set valid = false after a cut to another place.
-    this.prePasses = [];                       // callbacks(renderer) that run before the mirror image (ripple simulation)
+    // The image is drawn again after at most `every` + 1 pictures, sooner when the view turns or moves. Set valid = false after a cut.
+    this.every = 1; this.valid = false; this.age = 0; this.eye = new THREE.Vector3(); this.dir = new THREE.Vector3();
+    this.waves = new Waves();
+    this.prePasses = [r => this.waves.render(r)];        // callbacks(renderer) that run before the mirror image (waves, ripple simulation)
     this.rt = new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType, samples, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter,
     });
@@ -35,10 +122,14 @@ export class PlanarReflection {
       uReflTex: { value: this.black },
       uReflMat: { value: new THREE.Matrix4() },          // world -> mirror image uv (before the w divide)
       uReflInfo: { value: new THREE.Vector4(w, h, 500, 0) }, // width, height, focal length in texels, 1 = image is valid
+      ...this.waves.uniforms,
     };
     this.matrix = this.uniforms.uReflMat;
+    this.lods = []; this.fine = false;         // { mesh, high, low }: simplified shapes that stand in during the mirror pass
   }
   get texture() { return this.rt.texture; }
+  // fine: shapes keep a third of their triangles instead of a tenth
+  setDetail(fine) { if (fine === this.fine) return; this.fine = fine; for (const l of this.lods) l.low.dispose(); this.lods = []; this.lodJob = null; }
 
   // w, h: drawing buffer size of the main view
   setSize(w, h) {
@@ -47,19 +138,27 @@ export class PlanarReflection {
     if (a !== this.rt.width || b !== this.rt.height) { this.rt.setSize(a, b); this.valid = false; }
   }
 
+  // Is the last image still good enough? It keeps its own matrix, so whatever it shows still lands in the right place.
+  fresh(camera) {
+    const e = camera.matrixWorld.elements, margin = 0.45 * (Math.atan(this.overscan / camera.projectionMatrix.elements[5]) - Math.atan(1 / camera.projectionMatrix.elements[5]));
+    const turned = Math.acos(Math.min(1, -(e[8] * this.dir.x + e[9] * this.dir.y + e[10] * this.dir.z)));
+    const moved = Math.hypot(e[12] - this.eye.x, e[13] - this.eye.y, e[14] - this.eye.z);
+    return this.valid && !FRAME.photo && turned < margin && moved < 0.25 && ++this.age <= this.every;
+  }
+
   // Call once per frame before the main pass. hideList: objects to leave out (always include water.object).
   // needed: false when neither water nor paving is in view.
   render(renderer, scene, camera, hideList = [], needed = true) {
     for (const p of this.prePasses) p(renderer);
     const u = this.uniforms;
     if (!this.enabled) { u.uReflInfo.value.w = 0; u.uReflTex.value = this.black; this.valid = false; return; }
-    if (!needed || (this.valid && ++this._tick % this.every)) return;   // the old image keeps its own matrix, so lookups still land in the right place
-    this.valid = true;
+    if (!needed) { this.valid = false; return; }
     camera.updateMatrixWorld();
+    if (this.fresh(camera)) return;
     const v = this.camera, y0 = this.y;
-
     // Mirrored camera. The x axis is negated so that the basis stays right-handed and culling still works.
     const e = camera.matrixWorld.elements, m = v.matrix.elements;
+    this.valid = true; this.age = 0; this.eye.set(e[12], e[13], e[14]); this.dir.set(-e[8], -e[9], -e[10]);
     for (const c of [0, 4, 8]) { const s = c === 0 ? -1 : 1; m[c] = s * e[c]; m[c + 1] = -s * e[c + 1]; m[c + 2] = s * e[c + 2]; m[c + 3] = 0; }
     m[12] = e[12]; m[13] = 2 * y0 - e[13]; m[14] = e[14]; m[15] = 1;
     v.updateMatrixWorld(true);
@@ -79,540 +178,693 @@ export class PlanarReflection {
     // While we draw into the target nobody may sample it.
     u.uReflTex.value = this.black; u.uReflInfo.value.set(this.rt.width, this.rt.height, 0.5 * this.rt.height * p[5], 0);
 
+    if (!this.lodJob) this.lodJob = this.simplify(scene).catch(err => console.warn('mirror shapes:', err));
     const shown = hideList.map(o => o.visible); hideList.forEach(o => { o.visible = false; });
+    for (const l of this.lods) if (l.mesh.geometry === l.high) l.mesh.geometry = l.low;
     const rt0 = renderer.getRenderTarget(), auto = renderer.autoClear;
     renderer.autoClear = true; renderer.setRenderTarget(this.rt); renderer.render(scene, v);
     renderer.setRenderTarget(rt0); renderer.autoClear = auto;
+    for (const l of this.lods) if (l.mesh.geometry === l.low) l.mesh.geometry = l.high;
     hideList.forEach((o, i) => { o.visible = shown[i]; });
     u.uReflTex.value = this.rt.texture; u.uReflInfo.value.w = 1;
   }
-  dispose() { this.rt.dispose(); this.black.dispose(); }
+
+  // The mirror image is small and wavy, so fewer triangles will do. Works in the background after the first picture: each shape
+  // gets a second, shorter triangle list over the same vertices (quadric error metric, meshoptimizer).
+  async simplify(scene) {
+    const { MeshoptSimplifier: S } = await import('./lib/meshopt_simplifier.js'); await S.ready;
+    const list = [], done = new Map(), fine = this.fine, lods = this.lods, rest = () => new Promise(r => setTimeout(r, 0));
+    scene.traverse(o => { if (o.isMesh && o.geometry.index && o.geometry.index.count > 1500 && o.userData.mirrorFar !== 0 && !o.isSkinnedMesh) list.push(o); });
+    for (const o of list) {
+      const g = o.geometry;
+      if (!done.has(g)) { await rest(); done.set(g, shorter(S, g, !!o.userData.arch, fine, o.isInstancedMesh ? null : o.matrixWorld)); }
+      const low = done.get(g); if (low && o.geometry === g) lods.push({ mesh: o, high: g, low });
+    }
+  }
+  dispose() { this.rt.dispose(); this.black.dispose(); this.waves.dispose(); }
 }
 const _plane = new THREE.Plane(), _v4 = new THREE.Vector4(), _q4 = new THREE.Vector4();
 
-// Lookup in the mirror image. A reflected ray P + R*dist is projected with the mirror camera: exact for a
-// calm surface at any distance, right for ripples when dist is about the distance of the reflected object.
-// A rough surface is integrated with a few taps along the plane of incidence, which draws lamps out into the
-// long vertical streaks known from wet ground and night water; the mip level covers the sideways blur.
+function shorter(S, g, building, fine, matrix) {
+  const ix = g.index.array, P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv1 || g.attributes.uv, map = new Map(), idx = new Uint32Array(ix.length), old = [], v = new THREE.Vector3();
+  for (let i = 0; i < ix.length; i++) { let k = map.get(ix[i]); if (k === undefined) { k = old.length; map.set(ix[i], k); old.push(ix[i]); } idx[i] = k; }
+  const pos = new Float32Array(old.length * 3), look = building && N && U ? new Float32Array(old.length * 5) : null, target = part => Math.min(ix.length, Math.max(240, Math.floor(ix.length * part / 3) * 3));
+  old.forEach((q, i) => { v.fromBufferAttribute(P, q); if (matrix) v.applyMatrix4(matrix); v.toArray(pos, i * 3); if (look) { look[i * 5] = N.getX(q); look[i * 5 + 1] = N.getY(q); look[i * 5 + 2] = N.getZ(q); look[i * 5 + 3] = U.getX(q); look[i * 5 + 4] = U.getY(q); } });
+  // errors are metres; on buildings normals and texture coordinates count too, or the baked light would be smeared over large triangles
+  const n = fine ? 0.35 : 0.25, t = fine ? 15 : 12, [low] = look ? S.simplifyWithAttributes(idx, pos, 3, look, 5, [n, n, n, t, t], null, target(fine ? 0.35 : 0.2), fine ? 0.04 : 0.10, ['Prune', 'ErrorAbsolute'])
+    : S.simplify(idx, pos, 3, target(fine ? 0.15 : 0.05), fine ? 0.02 : 0.04, ['Prune', 'ErrorAbsolute', 'Permissive']);
+  if (!low.length || low.length > ix.length * 0.7) return null;
+  const out = new ix.constructor(low.length); for (let i = 0; i < low.length; i++) out[i] = old[low[i]];
+  const r = new THREE.BufferGeometry(); for (const k in g.attributes) r.setAttribute(k, g.attributes[k]);
+  r.setIndex(new THREE.BufferAttribute(out, 1)); if (!g.boundingSphere) g.computeBoundingSphere(); r.boundingBox = g.boundingBox; r.boundingSphere = g.boundingSphere; return r;
+}
+
+// Lookup in the mirror image. A reflected ray p + r * dist is projected with the mirror camera: exact for a calm surface at any
+// distance, right for waves when dist is about the distance of the reflected object. Tilting the surface along the plane of
+// incidence moves the lookup along a straight line in the image; a few taps on that line draw everything out into the soft
+// vertical columns known from water, and the mip level covers the much smaller sideways blur.
 export const REFLECTION_GLSL = /* glsl */`
 #ifndef BATH_REFLECTION
 #define BATH_REFLECTION
 #ifndef REFLECTION_TAPS
-#define REFLECTION_TAPS 6
+#define REFLECTION_TAPS 5
 #endif
 uniform sampler2D uReflTex;
 uniform mat4 uReflMat;
 uniform vec4 uReflInfo;
-vec3 reflTap(vec3 q, float lod){
-  vec4 c = uReflMat * vec4(q, 1.0);
-  vec2 uv = c.xy / max(c.w, 1e-3), o = abs(uv - 0.5) * 2.0;
-  lod += clamp((max(o.x, o.y) - 0.97) * 30.0, 0.0, 5.0);            // soft fallback beyond the edge of the image
-  return min(textureLod(uReflTex, clamp(uv, 0.003, 0.997), lod).rgb, vec3(24.0));
-}
-// sigma: rms slope of the unresolved waviness
-vec3 sampleReflectionSlope(vec3 p, vec3 n, float sigma, float dist){
+// sigma: rms slope (per axis) of the waviness inside the pixel, top: brightest value taken from the image
+vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
   if (uReflInfo.w < 0.5) return vec3(0.0);
   vec3 I = p - cameraPosition; float D = length(I); I /= D;
   vec3 h = vec3(I.x, 0.0, I.z); h /= max(length(h), 1e-3);
-  float cosI = max(-dot(I, n), 0.06), k = uReflInfo.z * dist / (D + dist); // texels per radian of the reflected ray
-  float side = 2.0 * sigma * cosI * k, st = 3.4 / float(REFLECTION_TAPS);
-  float lod = log2(max(max(side, sigma * st * k), 1.0)) + 0.25;
-  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-  vec3 sum = vec3(0.0); float w = 0.0;
+  vec3 m0 = normalize(n - h * (1.7 * sigma)), m1 = normalize(n + h * (1.7 * sigma)), r0 = reflect(I, m0), r1 = reflect(I, m1);
+  r0.y = max(r0.y, 0.004); r1.y = max(r1.y, 0.004);
+  vec4 c0 = uReflMat * vec4(p + r0 * dist, 1.0), c1 = uReflMat * vec4(p + r1 * dist, 1.0);
+  vec2 a = c0.xy / max(c0.w, 1e-3), b = c1.xy / max(c1.w, 1e-3);
+  float k = uReflInfo.z * dist / (D + dist), side = 2.0 * sigma * max(-dot(I, n), 0.06) * k;        // texels
+  float lod = log2(max(max(side, length((b - a) * uReflInfo.xy) * 1.15 / float(REFLECTION_TAPS)), 1.0));
+  float w0 = max(-dot(I, m0), 0.0) + 0.003, w1 = max(-dot(I, m1), 0.0) + 0.003, w = 0.0; vec3 sum = vec3(0.0);
   for (int i = 0; i < REFLECTION_TAPS; i++){
-    float x = (float(i) + 0.5 + j * 0.8) * st - 1.7, g = exp(-0.5 * x * x);
-    vec3 m = normalize(n + h * (x * sigma)), r = reflect(I, m);
-    g *= max(-dot(I, m), 0.0) + 0.002;
-    r.y = abs(r.y) + 0.002;
-    sum += g * reflTap(p + r * dist, lod); w += g;
-    if (sigma < 0.004) break;
+    float t = (float(i) + 0.5) / float(REFLECTION_TAPS), x = (t * 2.0 - 1.0) * 1.7, g = exp(-0.5 * x * x) * mix(w0, w1, t);
+    vec2 uv = mix(a, b, t), o = abs(uv - 0.5) * 2.0;
+    float l = lod + clamp((max(o.x, o.y) - 0.97) * 30.0, 0.0, 5.0);                                 // soft beyond the edge of the image
+    sum += g * min(textureLod(uReflTex, clamp(uv, 0.004, 0.996), l).rgb, vec3(top)); w += g;
   }
-  return sum / max(w, 1e-4);
+  return sum / w;
 }
 vec3 sampleReflection(vec3 worldPos, vec3 n, float roughness){
-  return sampleReflectionSlope(worldPos, n, 0.7 * roughness * roughness, 11.0);
+  return mirrorSmear(worldPos, n, 0.7 * roughness * roughness, 11.0, 24.0);
 }
 #endif
 `;
+// ================================================================== the pools: shape, light, optical properties
 
-// ================================================================== pool geometry shared by GLSL and JS
-
-const POOL_GLSL = L => { const { swim: s, thermal: t, leisure: l } = L.pools; return /* glsl */`
-#ifndef BATH_POOLS
-#define BATH_POOLS
-// Distance to the nearest pool edge in plan, negative inside the water.
-float poolEdge(vec2 p){
-  vec2 q = abs(p - vec2(${f((s.x0 + s.x1) / 2)}, ${f((s.z0 + s.z1) / 2)})) - vec2(${f((s.x1 - s.x0) / 2)}, ${f((s.z1 - s.z0) / 2)});
-  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-  vec2 a = p - vec2(${f(t.cx)}, ${f(t.cz)}), b = p - vec2(${f(l.cx)}, ${f(l.cz)});
-  d = min(d, max(length(a) - ${f(t.r)}, -a.x * ${f(t.side)}));
-  return min(d, max(length(b) - ${f(l.r)}, -b.x * ${f(l.side)}));
-}
-float wHash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
-float wNoise(vec2 p){ vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 * q);
-  return mix(mix(wHash(i), wHash(i + vec2(1, 0)), q.x), mix(wHash(i + vec2(0, 1)), wHash(i + vec2(1, 1)), q.x), q.y); }
-#endif
-`; };
-
-const FAN_RIM = 1.5, FAN_ELEV = 0.07;       // the water leaves the drum pedestal under its lip, 1.5 m from the axis
-// Spray fans of the end statues (origin, direction, fan half angle, speed range) and the parapet cascades.
-function fountainPlan(L) {
-  const fans = L.statues.filter(s => /thermal|leisure/.test(s.node)).map(s => ({ x: s.x, y: 1.2, z: s.z, side: Math.sign(s.x), half: 1.05, v0: 5.0, v1: 9.0, elev: FAN_ELEV }));   // x, z: axis of the drum
-  const falls = [].map(x => ({ x, y: 0.62, z: -9.5, w: x === 0 ? 1.15 : 0.8, v: 1.75 }));
-  const land = (y, v, el) => { const vy = v * Math.sin(el), t = (vy + Math.sqrt(vy * vy + 2 * G * (y - L.water_y))) / G; return v * Math.cos(el) * t; };
-  for (const a of fans) { a.r0 = FAN_RIM + land(a.y, a.v0, a.elev); a.r1 = FAN_RIM + land(a.y, a.v1, a.elev); }
-  for (const a of falls) a.zl = a.z + land(a.y, a.v, 0);
-  return { fans, falls };
-}
-// How churned the surface is at p: 1 where falling water lands, fading around it.
-const FOAM_GLSL = L => { const { fans, falls } = fountainPlan(L); return /* glsl */`
-float fountainZone(vec2 p){
-  float z = 0.0;
-  ${fans.map(a => `{ vec2 q = p - vec2(${f(a.x)}, ${f(a.z)}); q.x *= ${f(a.side)}; float r = length(q), an = abs(atan(q.y, q.x));
-    float c = 0.5 * (${f(a.r0)} + ${f(a.r1)}), w = 0.5 * (${f(a.r1)} - ${f(a.r0)});
-    z = max(z, exp(-pow(max(abs(r - c) - w * 0.7, 0.0) / 0.9, 2.0)) * (1.0 - smoothstep(${f(a.half * 0.75)}, ${f(a.half * 1.2)}, an))); }`).join('\n  ')}
-  ${falls.map(a => `{ vec2 q = vec2(max(abs(p.x - ${f(a.x)}) - ${f(a.w * 0.8)}, 0.0), p.y - ${f(a.zl)}); q.y *= q.y > 0.0 ? 0.55 : 1.3; z = max(z, exp(-dot(q, q) * 7.0)); }`).join('\n  ')}
-  return z;
-}`; };
-
-// Underwater lights: every 10 m along the walls, 0.7 m below the surface.
-const FIX_STEP = 10, FIX_DEPTH = 0.7;
-const BENCH = { w: 0.45, depth: 0.5 };      // seat along the curved walls; the fixtures sit in its riser
-function fixtures(P) {
-  const out = [];
-  if (P.type === 'rect') {
-    const n = Math.round((P.x1 - P.x0) / FIX_STEP), m = Math.floor((P.z1 - P.z0) / 2 / FIX_STEP);
-    for (let i = 0; i < n; i++) for (const s of [-1, 1]) out.push([P.x0 + (i + 0.5) * FIX_STEP, s < 0 ? P.z0 : P.z1, 0, -s]);
-    for (let k = -m; k <= m; k++) for (const s of [-1, 1]) out.push([s < 0 ? P.x0 : P.x1, k * FIX_STEP, -s, 0]);
-  } else {
-    const n = Math.round(Math.PI * P.r / FIX_STEP), m = Math.floor((P.r - 3) / FIX_STEP), r = P.r - BENCH.w;
-    for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + Math.PI * (i + 0.5) / n, c = Math.cos(a) * P.side, s = Math.sin(a); out.push([P.cx + c * r, P.cz + s * r, -c, -s]); }
-    for (let k = -m; k <= m; k++) out.push([P.cx, P.cz + k * FIX_STEP, P.side, 0]);
+// Outlines of the water: corner points [x, z, kind of the edge that starts there: 0 upright wall, 1 steps under water], see poolmap.js.
+// The first plan of the courtyard knew only a rectangle and half discs; they are turned into outlines here.
+function outlines(L) {
+  const out = {};
+  for (const [name, P] of Object.entries(L.pools)) {
+    if (P.pts) { out[name] = P; continue; }
+    const pts = [];
+    if (P.type === 'rect') {
+      pts.push([P.x1, P.z1, 0], [P.x0, P.z1, 0], [P.x0, P.z0, 0]);
+      for (const [c, w, front, back] of [[-7.6, 1.76, -8.668, -8.852], [0, 1.99, -8.568, -8.854], [7.6, 1.76, -8.668, -8.852]]) {      // round plinths of the parapet that stands in the water
+        pts.push([c - w, P.z0, 0]); for (let i = -4; i <= 4; i++) { const x = i / 4; pts.push([c + x * w, back + (front - back) * Math.max(1 - Math.abs(x) ** 2.8, 0) ** 0.357, 0]); } pts.push([c + w, P.z0, 0]); }
+      pts.push([P.x1, P.z0, 0]);
+    } else for (let i = 0; i <= 72; i++) { const a = (i / 72 - 0.5) * Math.PI; pts.push([P.cx + P.side * Math.cos(a) * P.r, P.cz + Math.sin(a) * P.r, 0]); }
+    out[name] = { ...P, pts };
   }
   return out;
 }
-const inside = (P, x, z) => P.type === 'rect' ? x > P.x0 && x < P.x1 && z > P.z0 && z < P.z1 : (x - P.cx) * P.side > 0 && Math.hypot(x - P.cx, z - P.cz) < P.r;
 
-// Optical properties per metre. fill: daylight, floodlit walls and countless reflections add up to an even glow in the
-// water at the blue hour; milk: colour of the haze; light: strength of the few small bluish underwater lights.
+// Optical properties. Swim pool: clear, tiled, short of red. Thermal pools: mineral water full of fine particles; light wanders
+// about in it and comes back as a luminous mint turquoise, bodies fade out within an arm's length, tiles show on the upper steps.
+//   absorb, haze  per metre   milk   share of the light that the water body returns   sky   light of the evening sky and of the
+//   bright walls around   wash   power of the floodlights on the roof opposite   flood   share of the other floodlight that enters   slope   rms slope of ripples, of undulations, near walls   fine   of the finest ripples
+//   lights   underwater lamps: distance along the wall, depth, colour, power
 const MEDIA = {
-  swim: { absorb: [0.30, 0.055, 0.012], scatter: 0.22, milk: [0.36, 0.64, 0.88], fill: [0.27, 0.49, 0.88], light: 0.95, caustics: 0.26, boil: 0 },
-  thermal: { absorb: [0.16, 0.06, 0.09], scatter: 2.9, milk: [0.50, 0.63, 0.58], fill: [0.32, 0.42, 0.42], light: 0.18, caustics: 0.2, boil: 1 },
-  leisure: { absorb: [0.20, 0.06, 0.06], scatter: 1.5, milk: [0.46, 0.63, 0.66], fill: [0.32, 0.45, 0.52], light: 0.25, caustics: 0.2, boil: 0.6 },
+  swim: { absorb: [0.26, 0.062, 0.022], haze: 0.15, milk: [0.14, 0.40, 0.62], sky: [0.36, 0.57, 1.04], wash: 350, flood: 0.24, caustics: 0.20, slope: [0.046, 0.014, 0.8, 0], fine: 0.066,
+    lights: { step: 5, depth: 0.42, color: [0.15, 0.55, 1.0], power: 7.5 } },
+  thermal: { absorb: [0.60, 0.12, 0.16], haze: 1.05, milk: [0.36, 0.70, 0.65], sky: [1.22, 1.34, 1.52], flood: 0.80, caustics: 0.30, slope: [0.072, 0.020, 0.7, 1], fine: 0.036,
+    lights: { step: 3.6, depth: 0.45, color: [0.84, 1.0, 0.92], power: 1.7 } },
+  leisure: { absorb: [0.62, 0.11, 0.06], haze: 0.90, milk: [0.23, 0.63, 0.76], sky: [0.92, 1.18, 1.42], flood: 0.80, caustics: 0.30, slope: [0.064, 0.018, 0.7, 0.7], fine: 0.034,
+    lights: { step: 3.6, depth: 0.45, color: [0.56, 0.96, 1.06], power: 1.7 } },
 };
-const BODY_N = 24;
-const LAMP_POWER = 3.6, LAMP_WHITE = [0.10, 0.42, 1.0];
 
-// Light of the underwater fixtures, baked once: lower half = irradiance on the floor (a: share that came by way of
-// total reflection at the rippled surface, which carries the caustics), upper half = mean fluence in the water column.
-const BAKE = { x0: -52, z0: -22, w: 104, d: 44, step: 0.25 };
-function bakePoolLight(L) {
-  const nx = BAKE.w / BAKE.step, nz = BAKE.d / BAKE.step, data = new Uint16Array(nx * nz * 2 * 4), H = THREE.DataUtils.toHalfFloat;
-  const pools = Object.entries(L.pools).map(([k, P]) => ({ P, med: MEDIA[k], fix: fixtures(P) }));
-  const acc = new Float32Array(3), dir = new Float32Array(3);
-  const add = (out, F, x, y, z, yl, med, floor, gain) => {     // y, yl: heights below the surface, positive down; yl < 0 = mirrored lamp
-    const dx = x - F[0], dz = z - F[1], dy = y - yl, d2 = dx * dx + dy * dy + dz * dz, d = Math.sqrt(d2) + 1e-3;
-    const c = (dx * F[2] + dz * F[3]) / d; if (c <= 0) return;
-    const e = gain * LAMP_POWER * med.light * Math.pow(c, 1.3) / (d2 + 0.12) * (floor ? Math.abs(dy) / d : 1), s = med.scatter * 0.45;
-    for (let i = 0; i < 3; i++) out[i] += e * LAMP_WHITE[i] * Math.exp(-(med.absorb[i] + s) * d);
-  };
-  for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
-    const x = BAKE.x0 + (i + 0.5) * BAKE.step, z = BAKE.z0 + (k + 0.5) * BAKE.step;
-    const q = pools.find(p => inside(p.P, x, z) || inside(p.P, x + 0.5, z) || inside(p.P, x - 0.5, z) || inside(p.P, x, z + 0.5) || inside(p.P, x, z - 0.5));
-    if (!q) continue;
-    const D = q.P.depth;
-    acc.fill(0); dir.fill(0);
-    for (const F of q.fix) if ((F[0] - x) ** 2 + (F[1] - z) ** 2 < 500) { add(dir, F, x, D, z, FIX_DEPTH, q.med, true, 1); add(acc, F, x, D, z, -FIX_DEPTH, q.med, true, 0.9); }
-    let o = (k * nx + i) * 4; const s0 = dir[1], s1 = acc[1];
-    for (let j = 0; j < 3; j++) data[o + j] = H(dir[j] + acc[j]);
-    data[o + 3] = H(s1 / (s0 + s1 + 1e-5));
-    acc.fill(0);
-    for (const F of q.fix) if ((F[0] - x) ** 2 + (F[1] - z) ** 2 < 500) for (const y of [0.3, 0.9]) { add(acc, F, x, y, z, FIX_DEPTH, q.med, false, 0.5); add(acc, F, x, y, z, -FIX_DEPTH, q.med, false, 0.4); }
-    o += nx * nz * 4; for (let j = 0; j < 3; j++) data[o + j] = H(acc[j]); data[o + 3] = H(1);
+// Underwater lamps: [x, z, direction into the water x, z, depth, share of the power]. They sit in the upright walls, a few also at the foot
+// of the steps of the round pools; the cascade has none.
+function fixtures(P, S, swim) {
+  const out = [], runs = [], n = P.pts.length; let run = null, last = null;
+  for (let i = 0; i < n; i++) {
+    const a = P.pts[i], b = P.pts[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 1e-6) continue; const t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l], kind = swim && a[1] < 0 && Math.abs(a[0] + b[0]) < 24.4 && l < 8 ? 2 : a[2] || 0;
+    if (!run || kind !== run.kind || t[0] * last[0] + t[1] * last[1] < 0.70) runs.push(run = { kind, len: 0, parts: [] });
+    run.parts.push({ a, t, l, at: run.len }); run.len += l; last = t;
   }
-  const t = new THREE.DataTexture(data, nx, nz * 2, THREE.RGBAFormat, THREE.HalfFloatType);
+  for (const r of runs) {
+    if (r.kind === 2 || (r.kind === 1 && swim) || r.len < 2.4) continue; const step = r.kind ? S.step * 2 : S.step, m = Math.max(1, Math.round(r.len / step));
+    for (let k = 0; k < m; k++) {
+      const s = (k + 0.5) / m * r.len, q = r.parts.find(p => s <= p.at + p.l) || r.parts.at(-1), x = q.a[0] + q.t[0] * (s - q.at), z = q.a[1] + q.t[1] * (s - q.at); let nx = -q.t[1], nz = q.t[0];
+      if (!insideOf(P.pts, x + nx * 0.05, z + nz * 0.05)) { nx = -nx; nz = -nz; }
+      const off = r.kind ? (P.step_n || 0) * (P.step_w || 0) : 0; out.push([x + nx * off, z + nz * off, nx, nz, r.kind ? P.depth * 0.8 : S.depth, r.kind ? 0.6 : 1]);
+    }
+  }
+  return out.slice(0, FIX_N);
+}
+const FIX_N = 24;
+
+// Every small warm lamp of the courtyard that one can see: { pos, color (x intensity), r }. root: the finished world, whose lamps are looked up.
+const lampList = (L, root) => localLights(L, root).filter(l => l.kind === 'lamp' || l.kind === 'lantern');
+
+// Light that never changes, baked once per 25 cm of water. Thermal pools: light arriving at the water body (from the lamps above
+// and, by diffusion, from the lights below). Swim pool: light arriving at the floor, alpha: the part that comes from the lights below.
+const SPREAD = [1.35, 0.46, 0.54];         // per metre: how fast a lamp's glow dies away in the mineral water
+const BAKE = { x0: -52, z0: -22, w: 104, d: 44, step: 0.25 };
+function bakePoolLight(L, pools, lamps) {
+  const nx = BAKE.w / BAKE.step, nz = BAKE.d / BAKE.step, data = new Uint16Array(nx * nz * 4), H = THREE.DataUtils.toHalfFloat, list = Object.entries(pools).map(([k, P]) => ({ P, med: MEDIA[k], swim: k === 'swim', fix: P.lamps }));
+  const near = (P, x, z) => insideOf(P.pts, x, z) || insideOf(P.pts, x + 0.5, z) || insideOf(P.pts, x - 0.5, z) || insideOf(P.pts, x, z + 0.5) || insideOf(P.pts, x, z - 0.5);
+  for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+    const x = BAKE.x0 + (i + 0.5) * BAKE.step, z = BAKE.z0 + (k + 0.5) * BAKE.step, q = list[Math.abs(x) < 27.4 ? 0 : x > 0 ? 1 : 2]; if (!near(q.P, x, z)) continue;
+    const c = [0, 0, 0], S = q.med.lights;
+    for (const l of lamps) { const h = l.pos[1] - L.water_y, d2 = (l.pos[0] - x) ** 2 + (l.pos[2] - z) ** 2 + h * h, w = h / (d2 * Math.sqrt(d2)); for (let j = 0; j < 3; j++) c[j] += l.color[j] * w; }
+    let g = 0;
+    for (const [fx, fz, nx_, nz_, deep, part] of q.fix) {
+      const dx = x - fx, dz = z - fz, r2 = dx * dx + dz * dz; if (r2 > 260) continue;
+      const depth = q.swim ? q.P.depth - deep : deep, d = Math.sqrt(r2 + depth * depth), front = (dx * nx_ + dz * nz_) / (Math.sqrt(r2) + 0.25);
+      for (let j = 0; j < 3; j++) {
+        const e = S.power * part * (q.swim ? Math.max(front, 0) ** 1.2 * (0.9 / (r2 + 0.7) + 0.30 / (1 + d)) * Math.exp(-(q.med.absorb[j] + 0.16) * d)
+          : (0.45 + 0.55 * Math.max(front, 0)) * Math.exp(-SPREAD[j] * d) / (d + 0.12));
+        c[j] += e * S.color[j]; if (j === 1) g += e * S.color[1];
+      }
+    }
+    const o = (k * nx + i) * 4; for (let j = 0; j < 3; j++) data[o + j] = H(c[j]); data[o + 3] = H(g);
+  }
+  const t = new THREE.DataTexture(data, nx, nz, THREE.RGBAFormat, THREE.HalfFloatType);
   t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
 }
 
-// ------------------------------------------------------------------ texture statistics
-// Ripple maps from any source are brought to a known slope, caustics to a known mean.
-function pixels(tex, n = 128) {
-  const im = tex.image;
-  if (im.data && im.width) return { d: im.data, w: im.width, h: im.height, c: im.data.length / (im.width * im.height), s: im.data instanceof Uint8Array || im.data instanceof Uint8ClampedArray ? 255 : 1 };
-  const cv = document.createElement('canvas'); cv.width = cv.height = n;
-  const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, n, n);
-  return { d: g.getImageData(0, 0, n, n).data, w: n, h: n, c: 4, s: 255 };
-}
-// rms slope, and the footprint (in tiles) at which averaging has removed half of the slope variance.
-function rippleStats(tex) {
-  const { d, w, h, c, s } = pixels(tex); let n = Math.min(w, h), a = new Float32Array(n * n * 2), half = 0.1, prev = 1, v0 = 0, mx = 0, my = 0;
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const i = (y * w + x) * c, o = (y * n + x) * 2, z = Math.max(d[i + 2] / s * 2 - 1, 0.2); mx += a[o] = (d[i] / s * 2 - 1) / z; my += a[o + 1] = (d[i + 1] / s * 2 - 1) / z; }
-  mx /= n * n; my /= n * n;
-  for (let foot = 1 / n; n >= 4; foot *= 2) {
-    let v = 0; for (let o = 0; o < a.length; o += 2) v += (a[o] - mx) ** 2 + (a[o + 1] - my) ** 2; v /= n * n;
-    if (!v0) v0 = v; const q = v / v0;
-    if (q < 0.5) { half = foot * Math.pow(2, -(0.5 - q) / (prev - q)); break; }
-    prev = q; const m = n / 2, b = new Float32Array(m * m * 2);
-    for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) for (const k of [0, 1]) b[(y * m + x) * 2 + k] = (a[(2 * y * n + 2 * x) * 2 + k] + a[(2 * y * n + 2 * x + 1) * 2 + k] + a[((2 * y + 1) * n + 2 * x) * 2 + k] + a[((2 * y + 1) * n + 2 * x + 1) * 2 + k]) / 4;
-    a = b; n = m;
+// ================================================================== glitter: which lamps can a piece of water throw at the eye?
+
+// A lamp glitters only in a narrow strip of water between it and the visitor. The water around the visitor is divided into 128
+// directions and 10 distances; every cell lists the four lamps that matter there. The list depends on the visitor's position only.
+// Ten rows of the table: lamp numbers per cell (-1: none), then a row of positions and radii, then one of colour x intensity.
+const DIRS = 128, RINGS = 10, RING0 = 1.5, BODY_X = 208, BODY_Z = 88;      // the lists share one table with the map of the bathers
+class LampGrid {
+  constructor(L, lamps) {
+    this.lamps = lamps.map(l => ({ x: l.pos[0], y: l.pos[1], z: l.pos[2], r: l.r, color: l.color, I: Math.max(...l.color), seen: 1 })).slice(0, BODY_X); this.y0 = L.water_y; 
+    // round things that hide the mirror image of a lamp: x, z, radius, height
+    const A = L.court?.apse; this.blocks = [A ? [...A.slice(0, 2), A[2] + 0.4, 30] : [0, -30, 15.2, 30], ...L.statues.filter(s => /thermal|leisure/.test(s.node)).map(s => [s.x, s.z, L.platform ? L.platform.drum[2] : 1.35, s.pedestal_h])]; this.old = !A;
+    this.data = new Float32Array(BODY_X * (BODY_Z + RINGS + 2) * 4); this.weight = new Float32Array(BODY_X * RINGS * 4); this.eye = new THREE.Vector3(NaN, 0, 0);
+    this.texture = new THREE.DataTexture(this.data, BODY_X, BODY_Z + RINGS + 2, THREE.RGBAFormat, THREE.FloatType); this.texture.minFilter = this.texture.magFilter = THREE.NearestFilter;
+    this.lamps.forEach((l, i) => this.data.set([l.x, l.y, l.z, l.r], ((BODY_Z + RINGS) * BODY_X + i) * 4));
   }
-  return { rms: Math.sqrt(v0) + 1e-4, half, size: tex.image.width };
-}
-// Mean of min(a, b) for two independent samples of the caustic map.
-function meanOfMin(tex) {
-  const { d, w, h, c, s } = pixels(tex, 512), H = new Float64Array(256), N = w * h; let above = N, m = 0;
-  for (let i = 0; i < N; i++) H[Math.min(255, Math.round(d[i * c] / s * 255))]++;
-  for (let v = 0; v < 256; v++) { above -= H[v]; m += (above / N) ** 2 / 255; }
-  return Math.max(m, 0.02);
+  static around(x, z) { const m = Math.abs(x) + Math.abs(z) + 1e-9; return z >= 0 ? 1 - x / m : 3 + x / m; }   // 0..4 once around, no trigonometry
+  // Does the mirror image of the lamp show, or is the apse, the loggia or a pedestal in the way?
+  visible(l, eye) {
+    const y = 2 * this.y0 - eye.y, dx = l.x - eye.x, dz = l.z - eye.z, a = dx * dx + dz * dz;
+    const hit = (cx, cz, r, top) => { const t = Math.min(1, Math.max(0, ((cx - eye.x) * dx + (cz - eye.z) * dz) / a)), ox = eye.x + dx * t - cx, oz = eye.z + dz * t - cz, s = r * r - ox * ox - oz * oz;
+      return s > 0 && t < 1 && y + (l.y - y) * Math.min(1, t + Math.sqrt(s / a)) < top; };
+    if (this.blocks.some(b => hit(...b))) return 0;
+    if (this.old && dz > 0 && eye.z < 21.5 && l.z > 21.5) { const t = (21.5 - eye.z) / dz, x = eye.x + dx * t; if (Math.abs(x) < 11) return 0; }
+    return 1;
+  }
+  update(eye, dt) {
+    let ease = false; const k = Math.min(1, dt * 6);
+    for (const l of this.lamps) { const v = this.visible(l, eye); if (Math.abs(v - l.seen) > 0.004) { l.seen += (v - l.seen) * (Number.isNaN(this.eye.x) ? 1 : k); ease = true; } else l.seen = v; }
+    if (!ease && this.eye.distanceToSquared(eye) < 0.0016) return;
+    this.eye.copy(eye); const D = this.data, W = this.weight, base = BODY_Z * BODY_X * 4, h = Math.max(eye.y - this.y0, 0.05); D.fill(-1, base, base + BODY_X * RINGS * 4); W.fill(0);
+    this.lamps.forEach((l, i) => {
+      const I = l.I * l.seen; D.set([...l.color.map(c => c * l.seen), l.seen], ((BODY_Z + RINGS + 1) * BODY_X + i) * 4); if (I < 0.02) return;
+      const x = l.x - eye.x, z = l.z - eye.z, R = Math.hypot(x, z) + 1e-3, zl = l.y - this.y0, a = Math.atan2(z, x);
+      for (let r = 0; r < RINGS; r++) {
+        const d0 = r ? RING0 * 2 ** (r / 2) : 0.2, d1 = RING0 * 2 ** ((r + 1) / 2); let spread = 0, w = 0;
+        for (const d of [d0, (d0 + d1) / 2, d1]) {
+          const g = R - d, ev = Math.hypot(d, h), el = Math.hypot(g, zl), sy = h / ev + zl / el, s = Math.abs((d / ev - g / el) / sy); if (s > 0.34) continue;
+          spread = Math.max(spread, Math.sqrt(1 - (s / 0.36) ** 2) * 0.27 * sy * el / R + l.r / R); w = Math.max(w, I / (el * el) * Math.exp(-s * s / 0.012));
+        }
+        if (!w) continue;
+        const cell = v => Math.floor(LampGrid.around(Math.cos(v), Math.sin(v)) * DIRS / 4), all = spread > 2.6, c0 = all ? 0 : cell(a - Math.min(spread, 2.6)), n = all ? DIRS : ((cell(a + spread) - c0 + DIRS) % DIRS) + 1;
+        for (let q = 0; q < n; q++) {
+          const o = (r * BODY_X + (c0 + q) % DIRS) * 4; let v = w, id = i;
+          for (let j = 0; j < 4; j++) if (v > W[o + j]) { const tv = W[o + j], ti = D[base + o + j]; W[o + j] = v; D[base + o + j] = id; v = tv; id = ti; if (v === 0) break; }
+        }
+      }
+    });
+    this.texture.needsUpdate = true;
+  }
 }
 
-// ================================================================== water
+// ================================================================== water surface
 
 const WATER_VERT = /* glsl */`varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
 
+const ring = (W, k, top) => W && [k === 0 ? W.inner_ring : W.outer_wall].map(r => `vec4(${[r.r_in, r.r_out, ...r.gap_deg.map(a => a * Math.PI / 180)].map(f)}), ${f(top)}`)[0];
+const ROOF = L => ['roof_r', 'roof_l'].map((id, i) => `vec3(${(L.spots.find(s => s.id === id)?.pos || [i ? -13.2 : 13.2, 12.4, 21.2]).map(f)})`);
 const WATER_FRAG = L => /* glsl */`
 varying vec3 vW;
-uniform float uTime, uDepth, uScatter, uGlow, uCausMean, uFixStep, uFixN, uCausAmp, uBoil, uDay;
-uniform vec3 uAbsorb, uMilk, uFill;
-uniform vec4 uShape;                 // rect: x0,x1,z0,z1   half disc: cx,cz,r,side
-uniform sampler2D uWaterN, uWaterN2, uCaustics, uTileA, uTileN, uTileBlue, uBake, uSim;
-uniform vec4 uLayer[4];              // per ripple layer: cos, sin (both / tile size in m), scroll offset
-uniform vec4 uLayerS[4];             // slope gain, footprint in m at which half the variance is lost, rms slope, size in m of the finest detail kept
-uniform vec4 uSimWin;                // origin x,z, 1/size, on
-uniform vec4 uCausS;                 // scroll of the two caustic layers
-uniform vec4 uBody[${BODY_N}];         // bathers under water: x, z, radius, depth of the body
-uniform int uBodyN;
-uniform vec2 uTileScale;             // repeats per metre: pool tile, blue tile
+uniform vec4 uSlope;                 // rms slope of ripples, of undulations, share left near the walls, welling up of warm water
+uniform vec4 uStep;                  // steps under water: how many, width and height of one; depth of the floor
+uniform vec4 uRound;                 // half pools: centre x, z and radius of the round side; +1 thermal pool, -1 leisure pool
+uniform vec3 uAbsorb, uMilk, uSky, uGlowCol;
+uniform float uDepth, uHaze, uFlood, uWash, uCausAmp, uDay, uTime, uFocal;
+uniform vec4 uFix[${FIX_N}]; uniform int uFixN;     // underwater lamps: x, z, depth
+uniform vec4 uSimWin;                // simulated patch: origin x, z, 1 / size, on
+uniform highp sampler2DArray uWaves;  // layers: ripples, undulations, finest ripples
+uniform sampler2D uSim, uBake, uCaustics;
+uniform float uFineSlope;            // rms slope of the ripples under 13 cm
+uniform sampler2D uSteam; uniform mat4 uSteamMat; uniform float uSteamOn;      // steam of the picture before: light, share that passes; world -> its place
+uniform highp sampler2D uTable;      // rows 0..87: nearest bather per half metre of water, then the lamp lists of LampGrid
 ${LIGHT_GLSL}
 ${REFLECTION_GLSL}
-${POOL_GLSL(L)}
-${FOAM_GLSL(L)}
+${MAP_GLSL}
+${NOISE_GLSL}
 const float PI = 3.14159265;
 const float WY = ${f(L.water_y)};
+vec4 here = vec4(0.0);                         // poolMap() at this pixel
 
 float fresnel(float c){              // unpolarised, air to water (n = 1.33)
   float g = sqrt(0.7769 + c * c), a = (g - c) / (g + c), b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
   return min(0.5 * a * a * (1.0 + b * b), 1.0);
 }
 
-// One ripple layer. Mipmaps average away what is smaller than the pixel; that part goes into the variance.
-// Very close up the bias keeps the finest scratches out, so the surface stays glassy.
-void ripple(sampler2D map, vec4 l, vec4 s, vec2 p, float foot, float amp, inout vec2 slope, inout float var){
-  vec2 uv = vec2(l.x * p.x + l.y * p.y, -l.y * p.x + l.x * p.y) + l.zw;
-  vec3 n = texture2D(map, uv, clamp(log2(s.w / foot), 0.0, 3.0)).xyz * 2.0 - 1.0;
-  vec2 q = n.xy / max(n.z, 0.2) * s.x * amp;
-  slope += vec2(l.x * q.x - l.y * q.y, l.y * q.x + l.x * q.y) / length(l.xy);
-  float r = s.z * amp, k = foot / s.y; var += r * r * k * k / (1.0 + k * k);
+// Light that reaches the surface point p from the unit direction dir (upwards). n: wave normal, rough: rms slope per axis of the
+// waves inside the pixel. This is the only place where the water looks at its surroundings; lamps are added by lampGlitter().
+vec3 waterReflection(vec3 p, vec3 dir, vec3 n, float rough){
+  // Distance to what is mirrored: the coping when the ray leaves the pool low, else something farther away.
+  float hl = max(length(dir.xz), 1e-3), a = max(-here.x, 0.0) + 0.05; vec2 h = dir.xz / hl;
+  float d1 = max(-poolMap(p.xz + h * a).x, 0.0), b = a + d1 + 0.05, d2 = max(-poolMap(p.xz + h * b).x, 0.0), te = b + d2 * (b - a) / max(d1 - d2, 0.25 * (b - a)), lift = te * dir.y / hl;
+  vec3 c = mirrorSmear(p, n, rough, min(te, 14.0) + 0.1 + 9.0 * smoothstep(0.12, 0.7, lift), 2.2);
+  // Steam is laid over the finished picture, so the mirror image has none. What one sees at the same height above the horizon serves instead.
+  if (uSteamOn > 0.5){
+    vec4 q = uSteamMat * vec4(p + dir * 20.0, 1.0); vec2 uv = q.xy / max(q.w, 0.1) * 0.5 + 0.5, o = abs(uv - 0.5) * 2.0;
+    vec4 s = textureLod(uSteam, clamp(uv, 0.005, 0.995), 0.0); float k = step(0.1, q.w) * step(1e-5, s.r + s.a) * (1.0 - smoothstep(0.80, 1.25, max(o.x, o.y)));
+    c = mix(c, c * s.a + max(s.rgb, 0.0), 0.9 * k);
+  }
+  return c;
 }
 
-// Slope of a layer averaged over 'width' metres: only the broad waves, for the look through the surface.
-vec2 broadSlope(sampler2D map, vec4 l, vec4 s, vec2 p, float width, float amp){
-  vec2 uv = vec2(l.x * p.x + l.y * p.y, -l.y * p.x + l.x * p.y) + l.zw;
-  vec3 n = textureLod(map, uv, log2(max(width * 8.0 / s.w, 1.0))).xyz * 2.0 - 1.0; vec2 q = n.xy / max(n.z, 0.2) * s.x * amp;
-  return vec2(l.x * q.x - l.y * q.y, l.y * q.x + l.x * q.y) / length(l.xy);
+// Radiance towards V per unit of light from direction L that arrives on a plane facing it. The waves in the pixel have mean slope s
+// and slope variance v per axis (Gaussian). nv: cosine of V to the calm surface.
+float waveLobe(vec3 V, vec3 L, vec2 s, float v, float nv){
+  vec3 H = V + L; float hy = max(H.y, 0.02), h2 = dot(H, H), c2 = hy * hy / h2; vec2 q = H.xz / hy + s;
+  return exp(-0.5 * dot(q, q) / v) / (6.2832 * v) * fresnel(clamp(dot(V, H) * inversesqrt(h2), 0.0, 1.0)) / (4.0 * nv * c2 * c2);
+}
+
+// The same for a round lamp of radius R (in slopes): its mirror image in the waves is a disc with a clear edge.
+float discLobe(vec3 V, vec3 L, vec2 s, float v, float R, float nv){
+  vec3 H = V + L; float hy = max(H.y, 0.02), h2 = dot(H, H), c2 = hy * hy / h2, q = max(length(H.xz / hy + s) - R, 0.0);
+  return exp(-0.5 * q * q / (v + 0.01 * R * R)) / (PI * (R * R + 2.5 * R * sqrt(v) + 2.0 * v)) * fresnel(clamp(dot(V, H) * inversesqrt(h2), 0.0, 1.0)) / (4.0 * nv * c2 * c2);
+}
+
+vec3 hash3(vec2 p){ vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
+
+// Farther away a pixel holds several facets of the waves. Whether one of them happens to face the lamp changes from moment to
+// moment: small dashes that light up and die away. They have a fixed size of some pixels and live in directions as seen from the
+// eye, so they neither crawl when the head turns nor fall below the size of a pixel. The mean is 1. n: facets expected per dash.
+float twinkle(vec2 q, float n){
+  q.x += 7.31 * fract(sin(floor(q.y) * 12.9898) * 437.585);                       // no columns
+  vec2 c = floor(q); vec3 h = hash3(c); vec2 d = q - c - 0.5 - (h.xy - 0.5) * vec2(0.56, 0.40);
+  float t = fract(h.z * 7.31 + uTime * (1.5 + 2.2 * h.x)), life = 4.0 * t * (1.0 - t), on = clamp(n, 0.12, 1.0);
+  float g = step(h.z, on) / on * life * life * 11.5 * exp(-dot(d * d, vec2(22.0, 16.0)));
+  return mix(g, 1.0, smoothstep(1.0, 9.0, n));
+}
+
+vec3 lampGlitter(vec3 P, vec3 V, vec2 s, float v, float vAll, float nv, float footS, float footL){
+  vec2 rel = P.xz - cameraPosition.xz; float d = length(rel), m = abs(rel.x) + abs(rel.y) + 1e-5, q = rel.y >= 0.0 ? 1.0 - rel.x / m : 3.0 + rel.x / m;
+  vec4 list = texelFetch(uTable, ivec2(int(q * ${f(DIRS / 4)}) & ${DIRS - 1}, ${BODY_Z} + clamp(int(2.0 * log2(max(d, ${f(RING0)}) / ${f(RING0)})), 0, ${RINGS - 1})), 0);
+  if (list.x < 0.0) return vec3(0.0);
+  vec3 sum = vec3(0.0); float cell = 9.0 * footS * footL / 0.0030, un = clamp(1.6 * v / vAll - 0.35, 0.0, 1.0);
+  for (int k = 0; k < 4; k++){
+    float id = k == 0 ? list.x : k == 1 ? list.y : k == 2 ? list.z : list.w;
+    if (id < 0.0) break;
+    vec4 a = texelFetch(uTable, ivec2(int(id), ${BODY_Z + RINGS}), 0), c = texelFetch(uTable, ivec2(int(id), ${BODY_Z + RINGS + 1}), 0);
+    vec3 L = a.xyz - P; float d2 = dot(L, L); L *= inversesqrt(d2);
+    float g = discLobe(V, L, s, v, a.w * inversesqrt(d2) / max(V.y + L.y, 0.10), nv);
+    if (un > 0.0){
+      vec2 to = normalize(a.xz - cameraPosition.xz); vec3 H = V + L; vec2 h = H.xz / max(H.y, 0.02);
+      float n = cell * exp(-0.5 * dot(h, h) / vAll);
+      g *= mix(1.0, twinkle(vec2((rel.x * to.y - rel.y * to.x) / d * uFocal / 5.0 + id * 17.0, V.y * uFocal / 1.8), n), un);
+    }
+    sum += c.rgb * vec3(2.2, 2.4, 2.5) * (g / d2);
+  }
+  return sum;
 }
 
 float caustic(vec2 p, vec2 gx, vec2 gy){
-  float a = textureGrad(uCaustics, p * 0.196 + uCausS.xy, gx * 0.196, gy * 0.196).r;
-  float b = textureGrad(uCaustics, vec2(0.78 * p.x + 0.62 * p.y, -0.62 * p.x + 0.78 * p.y) * 0.263 + uCausS.zw, gx * 0.263, gy * 0.263).r;
-  return min(a, b) / uCausMean;
+  // the net of the wave tile, laid two ways that take turns in patches: no repetition shows. Mean 1.
+  const float k = ${f(1 / TILE_A)}; const mat2 r = mat2(0.74, -0.48, 0.48, 0.74);
+  float a = textureGrad(uCaustics, p * k, gx * k, gy * k).r, b = textureGrad(uCaustics, r * p * k + 0.4, r * gx * k, r * gy * k).r;
+  return mix(a, b, smoothstep(0.38, 0.62, wNoise(p * 0.45)));
 }
 
-vec3 bake(vec2 p, float layer){      // 0 = floor irradiance, 1 = fluence in the water
-  vec2 uv = (p - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(BAKE.d)});
-  return textureLod(uBake, vec2(uv.x, uv.y * 0.5 + 0.5 * layer), 0.0).rgb;
+// ---- below the surface
+struct Hit { float t, kind, s; };    // length of the way through the water; 0 floor or tread, 1 front of a step, 2 wall; metres to the stepped edge
+
+// Where does the refracted ray d from the surface point p end? Over the short way that one sees into the water the distances to the
+// walls and to the stepped edges change evenly, so two looks at the map are enough; the rest is arithmetic.
+Hit under(vec3 p, vec3 d){
+  float hl = max(length(d.xz), 1e-3), dn = -d.y, l = clamp(hl / dn * uStep.w, 0.2, 1.2), d0 = max(-here.x, 0.0);
+  vec4 q = poolMap(p.xz + d.xz / hl * l);
+  float v = ((q.x > 0.0 && abs(q.w - q.x) < 0.05 ? -q.w : q.w) - here.w) / l * hl, a = (-q.x - d0) / l * hl, i = clamp(floor(here.w / uStep.y), 0.0, uStep.x);
+  Hit h = Hit(uStep.w / dn, 0.0, 99.0);
+  for (int k = 0; k < 6; k++){
+    float y = i < uStep.x ? (i + 1.0) * uStep.z : uStep.w, te = 1e5;
+    if (v > 1e-3 && i < uStep.x) te = max(((i + 1.0) * uStep.y - here.w) / v, 0.0); else if (v < -1e-3 && i > 0.0) te = max((i * uStep.y - here.w) / v, 0.0);
+    if (y / dn <= te){ h.t = y / dn; break; }
+    if (v < 0.0){ i -= 1.0; if (te * dn > (i + 1.0) * uStep.z){ h.t = te; h.kind = 1.0; break; } } else i += 1.0;
+  }
+  if (a < -1e-3 && d0 < -a * h.t){ h.t = d0 / -a; h.kind = 2.0; }
+  h.s = here.w + v * h.t; return h;
+}
+vec2 wallNormal(vec2 x){             // of the nearest wall, out of the water
+  const vec2 e = vec2(0.08, 0.0); vec2 g = vec2(poolMap(x + e.xy).x - poolMap(x - e.xy).x, poolMap(x + e.yx).x - poolMap(x - e.yx).x); return g / max(length(g), 1e-4);
+}
+// Share of a pixel of size aa that is covered by a line of half width g at distance d.
+float stripe(float d, float g, float aa){ return clamp(min(d + 0.5 * aa, g) - max(d - 0.5 * aa, -g), 0.0, aa) / aa; }
+
+// How dark is the strip along the edge of a step? c: metres from its inner end, w: width of the step, u: metres along the edge.
+float nosing(float c, float w, float u, float aa){ return stripe(w - c, 0.020, aa) * (0.55 + 0.45 * smoothstep(0.30, 0.55, wNoise(vec2(u * 3.1, 7.0)))); }
+// Cream tiles, 24 x 12 cm, laid like bricks. aa: size of the pixel.
+vec3 tiles(vec2 u, float aa){
+  const vec2 c = vec2(0.24, 0.12); u.x += 0.5 * c.x * mod(floor(u.y / c.y), 2.0); vec2 i = floor(u / c), e = 0.5 * c - abs(u - (i + 0.5) * c);
+  float joint = max(stripe(e.x, 0.0045, aa), stripe(e.y, 0.0045, aa)), tone = mix(wHash(mod(i, 511.0) + 3.7), 0.5, smoothstep(0.05, 0.22, aa));
+  return mix(vec3(0.86, 0.775, 0.61) * (0.84 + 0.30 * tone), vec3(0.36, 0.35, 0.29), joint * 0.85);
 }
 
-// Pool interior seen along d from the surface point p. foot: pixel footprint, surf: light that enters from above.
-vec3 poolInterior(vec3 p, vec3 d, float foot, vec2 gx, vec2 gy, vec3 surf, vec3 amb){
-  float t = uDepth / -d.y, floorT = t, along = 0.0, du = 99.0;
-  vec3 n = vec3(0.0, 1.0, 0.0), c = p; vec2 uv;
-  float wall = 0.0;
+#ifdef POOL_RECT
+// Light blue tiles of 10 cm on the floor and the walls of the swim pool.
+vec3 mosaic(vec2 u, float aa){
+  vec2 i = floor(u * 10.0), e = 0.05 - abs(u - (i + 0.5) * 0.1); float joint = max(stripe(e.x, 0.002, aa), stripe(e.y, 0.002, aa)), tone = mix(wHash(mod(i, 511.0) + 1.3), 0.5, smoothstep(0.03, 0.12, aa));
+  return mix(vec3(0.33, 0.64, 0.75) * (0.90 + 0.20 * tone), vec3(0.40, 0.58, 0.62), joint * 0.6);
+}
+// Metres from the point x to the middle of the nearest rope; the ropes wander a little, see LaneRopes.
+float ropeAt(vec2 x){ float z = clamp(floor((x.y - ${f(ROPE_Z[0])}) / ${f(ROPE_Z[1] - ROPE_Z[0])} + 0.5), 0.0, 3.0) * ${f(ROPE_Z[1] - ROPE_Z[0])} + ${f(ROPE_Z[0])}; return abs(x.x) < ${f(ROPE_X)} ? abs(x.y - z - ROPE_WANDER(x.x, z)) : 9.0; }
+// Light from direction L on its way to the floor at x, "down" metres below the surface: did it have to pass a rope? 1 = no.
+float ropeShade(vec2 x, float down, vec3 L){ float si = 0.7519 * sqrt(max(1.0 - L.y * L.y, 0.0)); return 0.22 + 0.78 * smoothstep(0.010, 0.185, ropeAt(x + normalize(L.xz) * (down * si / sqrt(1.0 - si * si)))); }
+// The tiled basin seen along d from the surface point p. q: where that ends, E: light from above that has entered the water, foot: size of the pixel.
+vec3 basin(vec3 p, vec3 d, Hit q, vec3 E, float foot, vec2 gx, vec2 gy){
+  vec3 h = vec3(p.x, WY, p.z) + d * q.t; float down = WY - h.y;
+  vec4 fl = textureLod(uBake, (h.xz - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(BAKE.d)}), 0.0);
+  vec2 uv = h.xz, g1 = gx, g2 = gy; vec3 lit;
+  if (q.kind > 0.5){ vec2 n = wallNormal(h.xz); uv = vec2(abs(n.x) > 0.7 ? h.z : h.x, down); g1 = vec2(foot * 0.7, 0.0); g2 = g1.yx; }
+  float ca = mix(1.0, caustic(uv, g1 + sign(g1) * 0.03, g2 + sign(g2) * 0.03), uCausAmp);
+  vec3 alb = mosaic(uv, foot);
+  lit = E * exp(-uAbsorb * down * 1.12) * ca + fl.rgb * mix(1.0, ca, 0.6);
 #ifdef INTERIOR_FULL
-  #ifdef POOL_RECT
-    c.xz = clamp(c.xz, uShape.xz + 0.002, uShape.yw - 0.002);
-    float tx = (d.x > 0.0 ? uShape.y - c.x : c.x - uShape.x) / max(abs(d.x), 1e-4);
-    float tz = (d.z > 0.0 ? uShape.w - c.z : c.z - uShape.z) / max(abs(d.z), 1e-4);
-    if (tx < t){ t = tx; n = vec3(-sign(d.x), 0.0, 0.0); wall = 1.0; }
-    if (tz < t){ t = tz; n = vec3(0.0, 0.0, -sign(d.z)); wall = 1.0; }
-    vec3 h = c + d * t;
-    if (wall > 0.5){
-      if (abs(n.x) > 0.5){ along = h.z; du = along - clamp(floor(along / uFixStep + 0.5), -floor(uShape.w / uFixStep), floor(uShape.w / uFixStep)) * uFixStep; }
-      else { along = h.x; du = along - (clamp(floor((along - uShape.x) / uFixStep), 0.0, uFixN - 1.0) + 0.5) * uFixStep - uShape.x; }
-    }
-  #else
-    vec2 q = c.xz - uShape.xy; q.x = uShape.w * max(q.x * uShape.w, 0.002);
-    float ql = length(q); if (ql > uShape.z - 0.002) q *= (uShape.z - 0.002) / ql;
-    c.xz = uShape.xy + q;
-    // Above the seat the wall is the outer cylinder, below it the riser of the seat.
-    float tb = ${f(BENCH.depth)} / -d.y, rr = uShape.z, r1 = uShape.z - ${f(BENCH.w)};
-    bool seat = length(q + d.xz * tb) > r1;
-    if (seat) { t = tb; floorT = tb; } else rr = r1;
-    float a = max(dot(d.xz, d.xz), 1e-6), b = dot(q, d.xz), tc = (-b + sqrt(max(b * b - a * (dot(q, q) - rr * rr), 0.0))) / a;
-    float tp = d.x * uShape.w < 0.0 ? -q.x / d.x : 1e3;
-    if (tc < t){ t = tc; wall = 1.0; }
-    if (tp < t){ t = tp; wall = 2.0; }
-    vec3 h = c + d * t; vec2 e = h.xz - uShape.xy;
-    if (wall > 1.5){ n = vec3(uShape.w, 0.0, 0.0); along = h.z; du = e.y - clamp(floor(e.y / uFixStep + 0.5), -floor((uShape.z - 3.0) / uFixStep), floor((uShape.z - 3.0) / uFixStep)) * uFixStep; }
-    else if (wall > 0.5){ n = vec3(-e.x, 0.0, -e.y) / rr; float an = atan(e.y, e.x * uShape.w), st = PI / uFixN; along = an * uShape.z;
-      if (!seat) du = (an + 0.5 * PI - (clamp(floor((an + 0.5 * PI) / st), 0.0, uFixN - 1.0) + 0.5) * st) * rr; }
-  #endif
-#else
-  vec3 h = c + d * t;
+  float w = uStep.y, n = uStep.x * w; bool ends = abs(h.x) > 20.0;
+  if (q.kind < 1.5 && q.s < n + 0.01){                                       // steps are cream like those of the thermal pool, with a dark strip along the edge
+    float c = fract(q.s / w) * w; vec2 u = q.kind < 0.5 ? (ends ? h.zx : h.xz) : vec2(ends ? h.z : h.x, down);
+    alb = tiles(u, foot); if (q.kind < 0.5) alb *= 1.0 - 0.25 * exp(-9.0 * c); else lit *= 0.7;
+    if (q.kind < 0.5) alb = mix(alb, vec3(0.08, 0.14, 0.17), 0.8 * nosing(c, w, u.x, foot));
+  } else if (q.kind > 1.5){
+    alb = mix(vec3(0.10, 0.26, 0.42), alb, smoothstep(0.24 - foot, 0.24 + foot, down)) * (0.75 + 0.25 * smoothstep(0.0, 0.012 + foot, abs(fract(uv.x / 0.15) - 0.5) * 0.15));
+    float r2 = 1e3; for (int i = 0; i < ${FIX_N}; i++){ if (i >= uFixN) break; vec2 o = h.xz - uFix[i].xy; r2 = min(r2, dot(o, o) + (down - uFix[i].z) * (down - uFix[i].z)); }
+    float r = sqrt(r2), aa = foot * 0.7 + 0.004;
+    lit = lit * 0.8 + uGlowCol * exp(-uAbsorb * r) * (0.55 / (r2 + 0.10) * exp(-r * 0.9));
+    float lens = (1.0 - smoothstep(0.08 - aa, 0.08 + aa, r)) * min(1.0, 0.011 / (aa * aa + 0.011));
+    alb = mix(alb, vec3(0.35), lens); lit += lens * (uGlowCol + vec3(0.35, 1.6, 1.0)) * 55.0;
+  }
 #endif
-  float down = WY - h.y;                                  // depth of the hit point
-  vec3 alb; vec3 E; float ca = 1.0;
-  vec3 flu = bake(h.xz + n.xz * 0.45, 1.0), fill = uFill * uDay * (0.86 + 0.28 * wNoise(c.xz * 0.11 + 3.0));
-  if (wall < 0.5){
-    uv = h.xz;
-    alb = textureGrad(uTileA, uv * uTileScale.x, gx * uTileScale.x, gy * uTileScale.x).rgb;
-    vec4 fl = textureLod(uBake, (uv - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(2 * BAKE.d)}), 0.0);
-    ca = caustic(uv, gx, gy);
-    ca = mix(1.0, ca, uCausAmp);
-    E = fl.rgb * mix(1.0, ca, 0.35 + 0.5 * fl.a) + (surf + fill) * ca + amb;
-  #ifdef POOL_RECT
-    // dark lane lines with a cross bar 2 m before the end walls
-    float lz = abs(mod(uv.y + 1.8, 3.6) - 1.8), ex = uShape.y - abs(uv.x), aa = foot * 0.6 + 0.004;
-    float line = (1.0 - smoothstep(0.125 - aa, 0.125 + aa, lz)) * smoothstep(2.0 - aa, 2.0 + aa, ex);
-    line = max(line, (1.0 - smoothstep(0.125 - aa, 0.125 + aa, abs(ex - 2.0))) * (1.0 - smoothstep(0.5 - aa, 0.5 + aa, lz)));
-    alb = mix(alb, vec3(0.012, 0.095, 0.33) * (0.5 + alb), line * 0.92 * (1.0 - 0.85 * smoothstep(5.0, 17.0, length(cameraPosition - p))));   // the haze swallows it farther off
-  #endif
-  #ifdef INTERIOR_FULL
-    vec3 tn = textureGrad(uTileN, uv * uTileScale.x, gx * uTileScale.x, gy * uTileScale.x).xyz * 2.0 - 1.0;
-    E *= 1.0 + 0.8 * dot(tn.xy, normalize(vec2(0.6, 0.8)));
-    float cor = max(-poolEdge(uv), 0.0);                    // the corner between floor and wall
-    #ifndef POOL_RECT
-      vec2 rv = uv - uShape.xy; float rl = length(rv), rs = uShape.z - ${f(BENCH.w)} - rl;
-      if (down > ${f(BENCH.depth + 0.05)}) cor = min(cor, abs(rs));
-      else {                                                // top of the seat, lit by what the water scatters back; dark nosing strip
-        E = bake(uv - rv / max(rl, 1.0) * 0.8, 1.0) * (0.35 + 0.45 * ca) + (surf + fill) * ca + amb;
-        alb *= 1.0 - 0.5 * (1.0 - smoothstep(0.015, 0.02 + foot, abs(rs + 0.045)));
-      }
-    #endif
-    E *= 1.0 - 0.4 * exp(-cor * 5.0);
-  #endif
-  } else {
-    uv = vec2(along, down); vec2 g1 = vec2(foot * 0.7, 0.0), g2 = g1.yx;
-    alb = textureGrad(uTileA, uv * uTileScale.x, g1 * uTileScale.x, g2 * uTileScale.x).rgb;
-    vec3 blue = textureGrad(uTileBlue, uv * uTileScale.y, g1 * uTileScale.y, g2 * uTileScale.y).rgb;
-    alb = mix(blue, alb, smoothstep(0.30 - foot, 0.30 + foot, down));     // blue band along the waterline
-    ca = mix(1.0, caustic(vec2(along, down * 1.4), g1, g2), uCausAmp);
-    float v = down - ${f(FIX_DEPTH)}, r2 = du * du + v * v, r = sqrt(r2);
-    vec3 far = exp(-uAbsorb * (0.6 + 1.2 * r));
-    // wall wash of its own fixture, light from the rest of the pool, ripples of light thrown up from the surface
-    E = vec3(${LAMP_WHITE.map(f)}) * far * uGlow * (0.9 / (r2 + 0.10) * exp(-r * 0.9) + 0.25 / (0.5 + r2)) + flu * (0.35 + 0.5 * ca) + amb + (surf * 0.3 + fill * 0.8) * ca;
-    E *= 1.0 - 0.35 * exp(-(uDepth - down) * 5.0);
-    // the fixture itself: steel ring, bright lens
-    float aa = foot * 0.7 + 0.004, lens = 1.0 - smoothstep(0.085 - aa, 0.085 + aa, r), ring = 1.0 - smoothstep(0.125 - aa, 0.125 + aa, r);
-    alb = mix(alb, vec3(0.35), ring);
-    E += lens * vec3(${LAMP_WHITE.map(f)}) * uGlow * 90.0 * min(1.0, 0.012 / (aa * aa + 0.012));
+  vec3 k = exp(-(uAbsorb + uHaze) * q.t);
+  return alb * lit / PI * k + uMilk * (E + fl.rgb * 0.7) / PI * (1.0 - exp(-uHaze * q.t));
+}
+#endif
+
+#ifdef POOL_HALF
+float alongEdge(vec2 x){             // metres along the nearest edge of the pool
+  vec2 q = vec2((x.x - uRound.x) * uRound.w, x.y - uRound.y);
+  if (q.x > 0.0) return atan(q.y, q.x) * uRound.z;
+  ${L.platform ? `vec2 b = vec2(abs(x.x) - ${f(L.platform.cx)}, x.y); if (dot(b, b) < ${f((L.platform.r + 0.5) ** 2)}) return atan(b.y, b.x) * ${f(L.platform.r)};` : ''}
+  return uRound.z - abs(q.y) < abs(x.x) - ${f(L.platform ? 29.4 : 30)} ? x.x : x.y;
+}
+#ifdef POOL_WHIRL
+const vec2 WC = vec2(${L.whirl ? `${f(L.whirl.cx)}, ${f(L.whirl.cz)}` : '0.0, 0.0'});
+// A ring of masonry that stands in the pool, open on one side. a: inner and outer radius, opening from .. to (radians), top: metres below the surface.
+void ringHit(vec2 p, vec3 d, vec4 a, float top, inout Hit h, inout vec2 uv){
+  float tt = top / -d.y; vec2 q = p - WC, e = q + d.xz * tt; float r = length(e), g = atan(e.y, e.x); g += g < 0.0 ? 6.2831853 : 0.0;
+  if (tt < h.t && r > a.x && r < a.y && !(g > a.z && g < a.w)){ h = Hit(tt, 3.0, r - a.x); uv = vec2(g * a.y, r); return; }
+  // its upright faces: the outer one from outside, the inner one from inside
+  float A = max(dot(d.xz, d.xz), 1e-5), b = dot(q, d.xz), l = length(q), R = l > a.y ? a.y : a.x, D = b * b - A * (l * l - R * R); if (D <= 0.0 || (l < a.y && l > a.x)) return;
+  float t = (l > a.y ? -b - sqrt(D) : -b + sqrt(D)) / A; if (t <= tt || t >= h.t) return;
+  e = q + d.xz * t; g = atan(e.y, e.x); g += g < 0.0 ? 6.2831853 : 0.0; if (g > a.z && g < a.w) return;
+  h = Hit(t, 4.0, 99.0); uv = vec2(g * R, -d.y * t);
+}
+#endif
+
+// The mineral water seen along d from the surface point p: the glow of the water itself, and through it what is near: steps, walls,
+// floor, and the bather B (bl, bAx: place and half axes in his own frame). E: light on the water, net: how sharply the waves focus it.
+vec3 mineral(vec3 p, vec3 d, vec3 E, float net, float foot, vec2 gx, vec2 gy, vec4 B, vec2 bl, vec2 bAx){
+  Hit h = under(p, d); vec2 uv = vec2(0.0);
+#ifdef POOL_WHIRL
+  if (dot(p.xz - WC, p.xz - WC) < 42.0){ ringHit(p.xz, d, ${ring(L.whirl, 0, 0.42) || 'vec4(1.0), 9.0'}, h, uv); ringHit(p.xz, d, ${ring(L.whirl, 1, 0.10) || 'vec4(1.0), 9.0'}, h, uv); }
+#endif
+  float t = h.t, down = -d.y; vec3 ext = uAbsorb + uHaze, light = E * uMilk / PI * (1.0 + 0.30 * (net - 1.0)), col = light;
+  if (ext.g * t < 4.5){
+    vec3 x = p + d * t; float deep = WY - x.y, w = uStep.y, steps = uStep.x * w, shade = 1.0, lit = 1.0, c = fract(h.s / w) * w;
+    if (h.kind < 0.5){                                                       // treads and floor
+      bool tread = h.s < steps; uv = tread ? vec2(alongEdge(x.xz), h.s) : x.xz; shade = 1.0 - 0.34 * exp(-9.0 * (tread ? c : h.s - steps));
+      lit = mix(1.0, caustic(x.xz, gx, gy), 0.8 * uCausAmp);
+    } else if (h.kind < 2.5){ uv = vec2(alongEdge(x.xz), deep); lit = 0.62; shade = 1.0 - 0.30 * exp(-8.0 * max(uDepth - deep, 0.0)); }
+    else if (h.kind > 3.5) lit = 0.62;
+    vec3 alb = tiles(uv, foot);
+    if (h.kind < 0.5 && h.s < steps) alb = mix(alb, vec3(0.09, 0.15, 0.15), 0.85 * nosing(c, w, uv.x, foot));       // dark strip along the edge of each step
+    if (h.kind > 1.5 && h.kind < 2.5) alb = mix(vec3(0.16, 0.24, 0.24), alb, 0.45 + 0.55 * smoothstep(0.02, 0.10, deep));          // dirt and lime at the water line
+    col = mix(light, alb * E * (exp(-0.42 * deep) * shade * lit) / PI, exp(-ext * t));
   }
-  // Bathers continue below the surface: a soft-shaded ellipsoid each, and its shade on the floor.
-  for (int i = 0; i < uBodyN; i++){
-    vec4 B = uBody[i]; vec3 k = 1.0 / vec3(B.z, B.w, B.z), o = (c - vec3(B.x, WY - B.w * 0.55, B.y)) * k, e = d * k;
-    if (dot(o.xz, o.xz) > 170.0) continue;
-    float a = dot(e, e), b = dot(o, e), q = b * b - a * (dot(o, o) - 1.0);
-    if (q > 0.0){
-      float th = max((-b - sqrt(q)) / a, 0.0);
-      if (th < t && (-b + sqrt(q)) > 0.0){ t = th; vec3 m = normalize((o + e * th) * k); h = c + d * t;
-        vec3 fb = bake(h.xz + m.xz * 0.3, 1.0);
-        alb = vec3(0.50, 0.33, 0.25); E = fb * (0.55 + 0.35 * dot(m, vec3(0.0, -0.4, 0.0)) + 0.25 * ca) + (amb + surf + fill * 0.8) * (0.5 + 0.5 * max(m.y, 0.0)); wall = 0.0; }
+  if (B.w > 0.0){
+    // the bather goes on below the surface: chest, hips and legs, broken up by the waves
+    float s = sin(B.z), k = cos(B.z); vec3 o = vec3(bl.x, 0.0, bl.y), e = vec3(k * d.x - s * d.z, d.y, s * d.x + k * d.z);
+    for (int i = 0; i < 2; i++){
+      vec3 ax = i == 0 ? vec3(bAx.x, 0.46, bAx.y) : vec3(bAx.x * 0.80, 0.62, bAx.y * 0.95), q = (o + vec3(0.0, i == 0 ? 0.26 : 0.84, i == 0 ? 0.0 : -0.05)) / ax, u = e / ax;
+      float A = dot(u, u), b = dot(q, u), D = b * b - A * (dot(q, q) - 1.0); if (D <= 0.0) continue;
+      float th = max((-b - sqrt(D)) / A, 0.0); if (-b + sqrt(D) <= 0.0 || th >= t) continue;
+      vec3 n = normalize((q + u * th) / ax); float pants = smoothstep(0.62, 0.70, th * down);
+      vec3 skin = mix(vec3(0.58, 0.36, 0.27), vec3(0.05, 0.06, 0.09), pants * step(0.35, fract(B.x * 7.3)));
+      col = mix(light, skin * E * (exp(-0.42 * th * down) * (0.55 + 0.45 * n.y)) / PI, exp(-ext * th) * smoothstep(0.0, 0.12, D)); t = th;
     }
-    vec2 u = h.xz - B.xy; if (wall < 0.5) E *= 1.0 - 0.45 * exp(-dot(u, u) / (B.z * B.z * 2.2)) * step(B.w, WY - h.y + 0.35);
   }
-  vec3 ext = uAbsorb + uScatter;
-  vec3 col = alb * E / PI * exp(-ext * t);
-  // haze of the water body: pale in the swim pool, opaque within half a metre in the thermal water
-  vec2 mid = c.xz + d.xz * min(t * 0.5, 0.5 / uScatter);
-  col += uMilk * (fill + surf * 0.8 + amb * 1.2 + bake(mid, 1.0) * 0.6) / PI * (1.0 - exp(-ext * t));
   return col;
 }
+#endif
 
 void main(){
-  vec3 P = vec3(vW.x, WY, vW.z), V = cameraPosition - P; float D = length(V); V /= D;
-  vec2 p = P.xz, gx = dFdx(p), gy = dFdy(p);
-  float foot = sqrt(max(length(gx), length(gy)) * min(length(gx), length(gy)) + 1e-8), footL = max(length(gx), length(gy));
-
-  // ---- surface shape
-  float zone = fountainZone(p);
-  float calm = 0.62 + 0.76 * wNoise(p * 0.17 + uTime * 0.03) + 1.6 * zone;
-  { float b = wNoise(p * 0.8 + vec2(uTime * 0.22, -uTime * 0.17)) * wNoise(p.yx * 1.7 - uTime * 0.31); calm += uBoil * (0.15 + 3.2 * b * b); }   // warm water welling up   // drifting ruffled and smooth patches
-  vec2 s = vec2(0.0); float var = 0.0;
-  float fm = mix(foot, footL, 0.35);
-  ripple(uWaterN, uLayer[0], uLayerS[0], p, fm, calm, s, var);
-  ripple(uWaterN, uLayer[1], uLayerS[1], p, fm, calm, s, var);
-  ripple(uWaterN2, uLayer[2], uLayerS[2], p, fm, calm, s, var);
-  ripple(uWaterN, uLayer[3], uLayerS[3], p, fm, 1.0, s, var);
-  // What lies below is seen through the broad waves only; small ripples would shred every edge down there.
-  vec2 sr = broadSlope(uWaterN, uLayer[0], uLayerS[0], p, max(0.16, 3.0 * footL), calm) + broadSlope(uWaterN, uLayer[3], uLayerS[3], p, max(0.25, 3.0 * footL), 1.0);
-  if (uSimWin.w > 0.5){
-    vec2 q = (p - uSimWin.xy) * uSimWin.z, b = smoothstep(vec2(0.0), vec2(0.12), q) * (1.0 - smoothstep(vec2(0.88), vec2(1.0), q));
-    vec2 w = clamp(textureLod(uSim, q, 0.0).zw, -0.6, 0.6) * b.x * b.y;
-    float a = exp(-12.0 * fm * fm / 0.09);
-    s += w * a; sr += w * a * 0.6 * exp(-60.0 * fm * fm / 0.09); var += dot(w, w) * (1.0 - a * a) * 0.5;
-  }
-  float edge = max(-poolEdge(p), 0.0);
-  vec3 N = normalize(vec3(-s.x, 1.0, -s.y));
-  float sigma = sqrt(0.5 * var + 1e-6);
-
-  // ---- mirror image
-  float c0 = dot(N, V), c = sqrt(max(c0, 0.0) * max(c0, 0.0) + 0.7 * sigma * sigma + 1e-5);
-  float F = fresnel(min(c, 1.0));
-  vec3 R = reflect(-V, N); R.y = abs(R.y);
-  // distance to what is mirrored: the coping when the ray leaves the pool low, else something farther away
-  vec2 rh = R.xz / max(length(R.xz), 1e-3); float te;
+  vec3 P = vec3(vW.x, WY, vW.z), V = cameraPosition - P; float D = length(V); V /= D; here = poolMap(P.xz);
+  vec2 p = P.xz, gx = dFdx(p), gy = dFdy(p); float lx = dot(gx, gx), ly = dot(gy, gy), footL = sqrt(max(lx, ly)), footS = sqrt(min(lx, ly)) + 1e-5, nv = max(V.y, 0.035);
+  float edge = max(-here.x, 0.0), touch = edge, foam = 0.0, churn = 0.0; vec2 go = vec2(0.0); float fa = 0.0, fr = 0.0;
 #ifdef POOL_RECT
-  vec2 wq = (mix(uShape.xz, uShape.yw, step(0.0, rh)) - p) / (rh + vec2(equal(rh, vec2(0.0))) * 1e-4); te = max(min(wq.x, wq.y), 0.0);
+  touch = min(edge, ropeAt(p) - 0.066);
 #else
-  { vec2 q = p - uShape.xy; float b = dot(q, rh); te = -b + sqrt(max(b * b - dot(q, q) + uShape.z * uShape.z, 0.0));
-    if (rh.x * uShape.w < 0.0) te = min(te, -q.x / rh.x); te = max(te, 0.0); }
+  // where the fountain comes down: fq = metres from the middle of the fan, straight out and sideways
+  vec2 fq = vec2(p.x * uRound.w - ${f(Math.abs(fans(L)[0].x))}, p.y); fr = length(fq); fa = fq.y / max(fr, 0.01); go = vec2(0.42 * uRound.w, 0.10) * uTime;
+  if (fr < 10.0){
+    float within = 1.0 - smoothstep(${f(FAN.half * 0.9)}, ${f(FAN.half * 1.15)}, acos(clamp(fq.x / max(fr, 0.01), -1.0, 1.0)));
+    churn = within * smoothstep(${f(fanReach(L)[0] - 2)}, ${f(fanReach(L)[0])}, fr) * (1.0 - smoothstep(${f(fanReach(L)[1])}, 9.9, fr));                    // its white foam comes with the fountain (fountains.js)
+  }
+#ifdef POOL_WHIRL
+  { // the whirl circle: air bubbles up over the ring of seats, and the water runs round between the two walls
+    vec2 q = p - WC; float r = length(q);
+    if (r < 5.4){
+      float bub = smoothstep(1.05, 1.35, r) * (1.0 - smoothstep(2.0, 2.7, r)), run = smoothstep(2.0, 2.6, r) * (1.0 - smoothstep(4.0, 4.7, r)), a = atan(q.y, q.x);
+      foam = max(foam, 0.62 * bub); churn = max(churn, max(0.8 * bub, 0.45 * run)); go = p - vec2(a * 3.2 - uTime * 0.24, r * 1.6); fr = r; fa = a * 0.5;
+    }
+  }
 #endif
-  float lift = te * R.y / max(length(R.xz), 1e-3);
-  float dist = min(te, 14.0) + 0.1 + 9.0 * smoothstep(0.12, 0.7, lift);
-  vec3 refl = sampleReflectionSlope(P, N, sigma, dist);
+#endif
+  // nearest bather: x, z, heading, size (0 = nobody within reach)
+  float hard = 1.0;                                       // stone, tiles and plastic get the full contact line, skin only its dark side
+  vec4 B = texelFetch(uTable, clamp(ivec2((p - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) * 2.0), ivec2(0), ivec2(${BODY_X - 1}, ${BODY_Z - 1})), 0);
+  vec2 bl = vec2(9.0), bAx = vec2(0.20, 0.12), rings = vec2(0.0);
+  if (B.w > 0.0){
+    vec2 b = p - B.xy; float c = cos(B.z), s = sin(B.z), bd; bl = vec2(c * b.x - s * b.y, s * b.x + c * b.y); bAx *= B.w;
+    vec2 e = bl / bAx; float k = length(e) + 1e-4; bd = (k - 1.0) * k / length(e / bAx); hard = smoothstep(0.0, 0.05, bd - touch); touch = min(touch, bd);
+    // small rings: nobody stands quite still
+    float r = max(bd, 0.0), a = 0.075 * exp(-r * 1.7) * (0.35 + 0.65 * max(sin(uTime * 0.83 + B.x * 7.0), 0.0)) * exp(-footL * footL * 260.0);
+    rings = b / (length(b) + 1e-3) * a * cos(r * 38.0 - uTime * 20.0);
+  }
 
-  // ---- floodlights: glints on the surface, and the light that goes in
-  vec3 spec = vec3(0.0), surf = vec3(0.0), onTop = vec3(0.0);
-  float al = 2.0 * sigma * sigma + 0.0009, a2 = al;                       // alpha squared of the unresolved waves
+  // ---- shape of the surface: mean slope of the pixel, and variance of the waves inside it
+  vec4 wb = texture(uWaves, vec3(p * ${f(1 / TILE_B)}, 1.0));
+  float near = mix(uSlope.z, 1.0, smoothstep(0.0, 1.8, edge)), amp = uSlope.x * near * (1.0 + 0.22 * wb.w) * (1.0 + 1.5 * churn), ampB = uSlope.y * near * (1.0 + 1.2 * churn);
+#ifdef POOL_HALF
+  { float b = wNoise(p * 0.8 + vec2(uTime * 0.22, -uTime * 0.17)); amp *= 1.0 + uSlope.w * (1.3 * b * b * b - 0.12); }        // warm water welling up here and there
+#endif
+  vec4 a1 = texture(uWaves, vec3(p * ${f(1 / TILE_A)}, 0.0)), a2 = texture(uWaves, vec3(vec2(0.83 * p.x + 0.5578 * p.y, -0.5578 * p.x + 0.83 * p.y) * ${f(0.71 / TILE_A)} + 0.37, 0.0));
+  vec2 s = amp * (0.8 * a1.xy * (1.0 + 0.22 * a1.w) + 0.6 * (1.0 + 0.22 * a2.w) * vec2(0.83 * a2.x - 0.5578 * a2.y, 0.5578 * a2.x + 0.83 * a2.y)) + ampB * wb.xy + rings;      // steep crests, flat troughs
+  float var = amp * amp * (0.64 * max(a1.z - dot(a1.xy, a1.xy), 0.0) + 0.36 * max(a2.z - dot(a2.xy, a2.xy), 0.0)) + ampB * ampB * max(wb.z - dot(wb.xy, wb.xy), 0.0);
+  float ampC = uFineSlope * (0.45 + 0.75 * wNoise(p * 0.7 + vec2(-uTime * 0.11, uTime * 0.07))) * (0.6 + 0.4 * near) * (1.0 + 1.6 * churn);
+#ifdef FINE
+  { float k = 1.0 - smoothstep(0.05, 0.16, footL); vec4 c1 = texture(uWaves, vec3(vec2(0.6 * p.x + 0.8 * p.y, -0.8 * p.x + 0.6 * p.y) * ${f(1 / TILE_C)}, 2.0)), c2 = texture(uWaves, vec3(vec2(0.2 * p.x - 0.9798 * p.y, 0.9798 * p.x + 0.2 * p.y) * ${f(0.73 / TILE_C)} + 0.41, 2.0));
+    s += ampC * k * (0.75 * vec2(0.6 * c1.x - 0.8 * c1.y, 0.8 * c1.x + 0.6 * c1.y) + 0.66 * vec2(0.2 * c2.x + 0.9798 * c2.y, -0.9798 * c2.x + 0.2 * c2.y));
+    var += ampC * ampC * mix(1.0, 0.56 * max(c1.z - dot(c1.xy, c1.xy), 0.0) + 0.44 * max(c2.z - dot(c2.xy, c2.xy), 0.0), k * k); }
+#else
+  var += ampC * ampC;
+#endif
+  vec2 sq = (p - uSimWin.xy) * uSimWin.z, sb = smoothstep(vec2(0.0), vec2(0.12), sq) * (1.0 - smoothstep(vec2(0.88), vec2(1.0), sq)) * uSimWin.w;
+  vec2 sw = clamp(textureLod(uSim, clamp(sq, 0.0, 1.0), 0.0).zw, -0.6, 0.6) * (sb.x * sb.y); float sa = exp(-120.0 * footL * footS);
+  s += sw * sa; var += dot(sw, sw) * (1.0 - sa * sa);
+  vec2 d1 = dFdx(s), d2 = dFdy(s);
+  float v = 0.5 * var + 0.30 * (dot(d1, d1) + dot(d2, d2)) + 1.5e-5, vAll = 0.5 * (amp * amp + ampB * ampB + ampC * ampC) + v * 0.2 + 1e-5;      // the lobe is never narrower than the change from pixel to pixel
+  s *= min(1.0, 0.55 / (length(s) + 1e-4));
+
+  vec3 N = normalize(vec3(-s.x, 1.0, -s.y)); float c0 = dot(N, V);
+  if (c0 < 0.03){ N = normalize(N + V * (0.03 - c0)); c0 = 0.03; }              // a facet turned away is hidden by the wave before it
+  float rough = sqrt(v), F = fresnel(min(sqrt(c0 * c0 + 0.7 * v), 1.0));
+  vec3 R = reflect(-V, N); R = normalize(vec3(R.x, abs(R.y) + 0.004, R.z));
+  vec3 refl = waterReflection(P, R, N, rough);
+
+#ifdef POOL_RECT
+  // What lies below is seen through the broad waves only; small ripples would shred every edge down there.
+  vec4 ab = textureLod(uWaves, vec3(p * ${f(1 / TILE_A)}, 0.0), max(log2(max(3.0 * footL, 0.14) * float(textureSize(uWaves, 0).x) * ${f(1 / TILE_A)}), 0.0));
+  vec2 sr = 0.9 * amp * ab.xy + ampB * wb.xy + sw * sa * 0.5;
+  vec3 T = refract(-V, normalize(vec3(-sr.x, 1.0, -sr.y)), 0.7519); T.y = min(T.y, -0.3); T = normalize(T);
+#ifdef INTERIOR_FULL
+  Hit bed = under(P, T);
+#else
+  Hit bed = Hit(uDepth / -T.y, 0.0, 99.0);
+#endif
+#endif
+
+  // ---- lamps: glitter, and light that goes in
+  vec3 glint = lampGlitter(P, V, s, v, vAll, nv, footS, footL), flood = vec3(0.0), onTop = vec3(0.0);
   for (int i = 0; i < ${SPOT_N}; i++){
     vec3 Ld; float ds, at = spotAtten(i, P, Ld, ds);
     if (at < 1e-5 || Ld.y < 0.0) continue;
-    float sh = spotShadowSoft(i, P + vec3(0.0, 0.015, 0.0), 0.00002, 1.4);
+    float sh = spotShadowSoft(i, P + vec3(0.0, 0.015, 0.0), 0.00002, D > 30.0 ? 0.0 : SHADOW_BLUR);
     if (sh <= 0.0) continue;
-    vec3 E = uSpotCol[i] * at * sh, Hh = normalize(Ld + V);
-    float nh = max(dot(N, Hh), 0.0), nl = max(dot(N, Ld), 0.0), nv = max(c0, 0.03), dd = nh * nh * (a2 - 1.0) + 1.0;
-    float gv = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2) + 1e-4);
-    spec += min(E * nl * a2 / (PI * dd * dd) * gv * fresnel(max(dot(V, Hh), 0.0)), vec3(16.0));
-    onTop += E * nl; surf += E * Ld.y * (1.0 - fresnel(Ld.y));
+    vec3 E = uSpotCol[i] * (at * sh);
+    glint += min(E * waveLobe(V, Ld, s, v + 0.012 / (ds * ds * max((V.y + Ld.y) * (V.y + Ld.y), 0.01)), nv), vec3(40.0));
+#ifdef POOL_RECT
+    E *= ropeShade(P.xz + T.xz * bed.t, -T.y * bed.t, Ld);
+#endif
+    onTop += E * Ld.y; flood += E * (max(mix(Ld.y, dot(N, Ld), 0.65), 0.0) * (1.0 - fresnel(Ld.y)));      // slopes that face the lamp take in more
   }
+  glint *= 14.0 / (14.0 + max(glint.r, max(glint.g, glint.b)));
 
-  // ---- interior
-  vec3 lamp = lampLight(P + vec3(0.0, 0.3, 0.0));
-  vec3 T = refract(-V, normalize(vec3(-sr.x, 1.0, -sr.y)), 0.7519); T.y = min(T.y, -0.3); T = normalize(T);
-  vec3 body = poolInterior(P, T, foot + sigma * uDepth * 0.35, gx * (1.0 + sigma * 3.0), gy * (1.0 + sigma * 3.0), surf, lamp * 0.55);
+  // ---- the body of the water
+  vec3 sky = uSky * uDay, E = sky + flood * uFlood, body;
+#ifdef POOL_RECT
+  // The rows of floodlights on the roof opposite the cascade shine on the whole pool. They are too many for shadow maps; the ropes throw shadows on the floor.
+  for (int i = 0; i < 2; i++){ vec3 Ld = (i == 0 ? ${ROOF(L)[0]} : ${ROOF(L)[1]}) - P; float d2 = dot(Ld, Ld); Ld *= inversesqrt(d2); E += vec3(1.0, 0.86, 0.66) * (uWash * Ld.y / d2 * ropeShade(P.xz + T.xz * bed.t, -T.y * bed.t, Ld)); }
+#endif
+#ifdef POOL_RECT
+  body = basin(P, T, bed, E, sqrt(footL * footS) + rough * uDepth * 0.25, gx * (1.0 + rough * 4.0), gy * (1.0 + rough * 4.0));
+#else
+  vec3 T = refract(-V, N, 0.7519); T.y = min(T.y, -0.35); T = normalize(T);
+  vec4 st = textureLod(uBake, (p + T.xz * (0.35 / -T.y) - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(BAKE.d)}), 0.0);          // the glow of the lamps below wavers with the surface
+  E = (E + st.rgb) * (1.0 + 0.06 * wb.w + 0.12 * (wNoise(p * 0.55 + vec2(uTime * 0.03, 0.0)) - 0.5));                       // clouds of minerals
+  float blur = max(footL * 3.0, 0.14); body = mineral(P, T, E, caustic(p, vec2(blur, 0.0), vec2(0.0, blur)), sqrt(footL * footS) + rough * 0.3, gx * (1.0 + rough * 3.0), gy * (1.0 + rough * 3.0), B, bl, bAx);
+  if (B.w > 0.0) body *= 1.0 - 0.18 * exp(-max(touch, 0.0) * 6.0);                                                    // the body shades the haze around it
 
-  // air bubbles beaten under by the falling water: a pale, glowing patch
-  body = mix(body, vec3(0.78, 0.88, 0.88) * (bake(p, 1.0) * 0.16 + (surf * 0.7 + lamp + uFill * uDay * 0.95) / PI), 0.60 * smoothstep(0.1, 0.95, zone) * (0.55 + 0.6 * wNoise(p * 1.7 - uTime * vec2(0.5, 0.2))));
-
-  // meniscus: a dark wet line where the water climbs the stone
-  body *= 1.0 - 0.55 * exp(-edge / (0.012 + foot));
-  vec3 col = mix(body, refl, F) + spec;
-
-  // ---- foam and bubbles under the falling water
-  if (zone > 0.02){
-    float fl = log2(max(foot * 1200.0, 1.0));
-    float web = 0.6 * textureLod(uCaustics, p * 1.1 + uCausS.xy * 4.0, fl).r + 0.4 * textureLod(uCaustics, p.yx * 2.7 - uCausS.zw * 5.0, fl + 1.3).r;
-    float cl = wNoise(p * 2.3 - uTime * vec2(0.9, 0.4)) * 0.5 + wNoise(p * 7.0 + uTime * vec2(0.7, -1.3)) * 0.3 + wNoise(p * 23.0 + uTime * vec2(-1.1, 0.8)) * 0.2;
-    vec2 fq = vec2(abs(p.x) - ${f(L.statues[0].x)}, p.y); float fr = length(fq), fa = atan(fq.y, fq.x);
-    if (fq.x > 0.0) cl = 0.35 * cl + 0.65 * (0.6 * wNoise(vec2(fa * 34.0, fr * 1.3 - uTime * 1.7)) + 0.4 * wNoise(vec2(fa * 90.0, fr * 2.6 - uTime * 2.3)));
-    float fo = smoothstep(0.62, 1.45, zone * (0.30 * web / uCausMean + 1.05 * cl)) * 0.75;
-    vec3 fcol = 0.75 / PI * (onTop + lamp * 1.1 + bake(p, 1.0) * 0.30 + uFill * uDay * 1.1);
-    col = mix(col, fcol, fo);
+  // ---- foam and bubbles where the fountain comes down
+  if (churn > 0.01){
+    // Mostly air beaten under: a pale cloud. On top of it strings of foam between the eddies, finer and finer the closer one looks.
+    vec2 q = p - go; float n1 = wNoise(q * 1.9), n2 = wNoise(p * 5.3 - go * 1.6), n3 = wNoise(vec2(fa * 26.0, fr * 1.7 - uTime * 1.1)); vec2 bend = vec2(n1, n2) * 0.30;
+    float r1 = 1.0 - abs(2.0 * wNoise((q + bend) * 3.3) - 1.0), r2 = 1.0 - abs(2.0 * wNoise((p + bend) * 9.1 - go * 4.0) - 1.0), r3 = mix(1.0 - abs(2.0 * wNoise(p * 25.0 - go * 9.0) - 1.0), 0.5, smoothstep(0.012, 0.04, footL)), r4 = mix(wNoise(p * 71.0 - go * 21.0), 0.5, smoothstep(0.004, 0.014, footL));
+    float froth = clamp(foam * (0.34 + 0.62 * n1 + 0.42 * n3) + 0.30 * churn * (n1 + n3 - 0.75), 0.0, 1.0);
+    float lace = 0.42 * r1 * r1 + 0.32 * r2 * r2 + 0.18 * r3 * r3 + 0.10 * r4, need = 0.93 - 0.30 * foam * (0.5 + 0.55 * n1 + 0.4 * n3) - 0.07 * churn;
+    float white = smoothstep(need - 0.10, need + 0.13, lace + 0.10) * 0.80 * min(foam * 12.0, 1.0);
+    vec3 light = onTop * 0.9 + st.rgb * 0.8 + sky * 1.1;
+    body = mix(body, vec3(0.66, 0.84, 0.80) * light / PI, 0.46 * froth);
+    F *= 1.0 - 0.8 * white; glint *= 1.0 - 0.7 * white; body = mix(body, vec3(0.90, 0.92, 0.90) * light * clamp(0.92 + 0.9 * dot(s, vec2(0.6, 0.8)), 0.72, 1.12) / PI, white);
   }
+#endif
+
+  // ---- contact line: the water climbs whatever stands in it. A dark wet line, and the bright edge of the meniscus.
+  float w = min(fwidth(touch), 2.0 * footL) + 1e-4, rim = exp(-max(touch, 0.0) / (0.020 + 0.5 * w)) * step(-0.05, touch), men = hard * 0.010 / (0.010 + w), md = (touch - 0.016) / (0.007 + 0.6 * w);
+  body *= 1.0 - 0.45 * rim; refl *= 1.0 - 0.35 * rim;
+  vec3 col = mix(body, refl, F) + glint + (E * vec3(0.24, 0.20, 0.16) + 0.05) * (men * exp(-md * md));
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
 
 // Height field around the visitor: wave equation with reflecting pool walls. r: height, g: velocity, ba: slope.
-const SIM_N = 320, SIM_DX = 0.05, SIM_DROPS = 16, SIM_DT = 1 / 60, SIM_C = 0.85;
-const SIM_FRAG = L => /* glsl */`
+const SIM_N = 320, SIM_DX = 0.05, SIM_DROPS = 12, SIM_DT = 1 / 60, SIM_C = 0.85;
+const SIM_FRAG = /* glsl */`
 uniform sampler2D uPrev; uniform vec2 uOrg, uShift; uniform vec4 uDrop[${SIM_DROPS}]; uniform int uDrops;
-${POOL_GLSL(L)}
-vec4 at(ivec2 q){ return all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(${SIM_N}))) ? texelFetch(uPrev, q, 0) : vec4(0.0); }
+${MAP_GLSL}
+float poolEdge(vec2 p){ return poolMap(p).x; }
+vec4 at(ivec2 q){ return texelFetch(uPrev, clamp(q, ivec2(0), ivec2(${SIM_N - 1})), 0); }
 void main(){
   ivec2 i = ivec2(gl_FragCoord.xy), k = i + ivec2(uShift);
-  vec2 p = uOrg + gl_FragCoord.xy * ${f(SIM_DX)};
-  if (poolEdge(p) > 0.0){ gl_FragColor = vec4(0.0); return; }
-  vec4 c = at(k); const float d = ${f(SIM_DX)};
-  float e = poolEdge(p + vec2(d, 0)) > 0.0 ? c.x : at(k + ivec2(1, 0)).x, w = poolEdge(p - vec2(d, 0)) > 0.0 ? c.x : at(k - ivec2(1, 0)).x;
-  float n = poolEdge(p + vec2(0, d)) > 0.0 ? c.x : at(k + ivec2(0, 1)).x, s = poolEdge(p - vec2(0, d)) > 0.0 ? c.x : at(k - ivec2(0, 1)).x;
+  vec2 p = uOrg + gl_FragCoord.xy * ${f(SIM_DX)}; const float d = ${f(SIM_DX)};
+  float edge = poolEdge(p);
+  if (edge > 0.0 || any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, ivec2(${SIM_N})))){ gl_FragColor = vec4(0.0); return; }
+  vec4 c = at(k); float e = at(k + ivec2(1, 0)).x, w = at(k - ivec2(1, 0)).x, n = at(k + ivec2(0, 1)).x, s = at(k - ivec2(0, 1)).x;
+  if (edge > -1.5 * d){                                   // a wall throws the wave back
+    if (poolEdge(p + vec2(d, 0)) > 0.0) e = c.x; if (poolEdge(p - vec2(d, 0)) > 0.0) w = c.x;
+    if (poolEdge(p + vec2(0, d)) > 0.0) n = c.x; if (poolEdge(p - vec2(0, d)) > 0.0) s = c.x;
+  }
   float v = c.y + ${f(SIM_C * SIM_C / (SIM_DX * SIM_DX) * SIM_DT)} * (e + w + n + s - 4.0 * c.x);
-  for (int j = 0; j < uDrops; j++){ vec2 q = (p - uDrop[j].xy) / uDrop[j].z; float r = dot(q, q); if (r < 9.0) v += uDrop[j].w * (1.0 - r) * exp(-r); }
+  for (int j = 0; j < ${SIM_DROPS}; j++){ if (j >= uDrops) break; vec2 q = (p - uDrop[j].xy) / uDrop[j].z; float r = dot(q, q); if (r < 9.0) v += uDrop[j].w * (1.0 - r) * exp(-r); }
   v *= 0.988; float h = (c.x + v * ${f(SIM_DT)}) * 0.999;
   vec2 b = min(gl_FragCoord.xy, vec2(${SIM_N}.0) - gl_FragCoord.xy); h *= smoothstep(0.0, 14.0, min(b.x, b.y) + 5.0);   // absorb at the window border
   gl_FragColor = vec4(h, v, (e - w) / (2.0 * d), (n - s) / (2.0 * d));
 }`;
 
 export class Water {
-  // tex: { waterN, waterN2, poolTile: {a, n, orm}, tileBlue: texture or {a}, caustics }
-  // opts.tileSize / opts.blueSize: metres covered by one repeat of the tile textures. opts.choppy: overall wave slope.
+  // tex: pictures of earlier versions; nothing of it is needed any more. opts.choppy: overall wave slope. opts.root: the finished world
+  // (group from buildWorld); its lamp globes glitter on the water. Without it the lamps of the layout are used.
   constructor(lighting, layout, tex, reflection, opts = {}) {
-    this.lighting = lighting; this.layout = layout; this.reflection = reflection;
-    this.opts = { tileSize: 1.2, blueSize: 1.2, choppy: 1, interior: 'full', ...opts };
-    for (const t of [tex.waterN, tex.waterN2, tex.caustics, tex.poolTile.a, tex.poolTile.n]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.max(t.anisotropy, 4); }
-    const blue = tex.tileBlue.a ?? tex.tileBlue;
-    const st = [rippleStats(tex.waterN), rippleStats(tex.waterN2)];
-    // [map, tile size m, rms slope, heading rad, drift m/s]; the sizes share no common period, so nothing repeats visibly
-    this.layers = [[0, 4.0, 0.036, 0.45, 0.105], [0, 2.83, 0.030, 2.62, 0.080], [1, 1.91, 0.022, 4.35, 0.060], [0, 11.3, 0.026, 5.45, 0.170]]
-      .map(([m, size, rms, dir, speed]) => ({ m, size, rms: rms * this.opts.choppy, dir, speed, gain: rms * this.opts.choppy / st[m].rms, half: size * st[m].half, fine: size * 8 / st[m].size }));
+    this.lighting = lighting; this.layout = layout; this.reflection = reflection; this.waves = reflection.waves; this.pools = outlines(layout);
+    this.opts = { choppy: 1, interior: 'full', ...opts };
     this.sim = { a: simTarget(), b: simTarget(), org: new THREE.Vector2(NaN, NaN), next: new THREE.Vector2(), acc: 0, drops: [] };
+    const lamps = lampList(layout, this.opts.root); this.grid = new LampGrid(layout, lamps);
+    for (const [k, P] of Object.entries(this.pools)) this.pools[k] = { ...P, lamps: fixtures(P, MEDIA[k].lights, k === 'swim') };
     const u = this.uniforms = {
-      ...lighting.uniforms, ...reflection.uniforms,
-      uTime: { value: 0 }, uWaterN: { value: tex.waterN }, uWaterN2: { value: tex.waterN2 }, uCaustics: { value: tex.caustics },
-      uTileA: { value: tex.poolTile.a }, uTileN: { value: tex.poolTile.n }, uTileBlue: { value: blue },
-      uBake: { value: bakePoolLight(layout) }, uSim: { value: this.sim.a.texture }, uSimWin: { value: new THREE.Vector4(0, 0, 1 / (SIM_N * SIM_DX), 0) },
-      uCausMean: { value: meanOfMin(tex.caustics) }, uCausS: { value: new THREE.Vector4() },
-      uLayer: { value: this.layers.map(() => new THREE.Vector4()) },
-      uLayerS: { value: this.layers.map(l => new THREE.Vector4(l.gain, l.half, l.rms, l.fine)) },
-      uTileScale: { value: new THREE.Vector2(1 / this.opts.tileSize, 1 / this.opts.blueSize) }, uFixStep: { value: FIX_STEP }, uDay: { value: 1 },
+      ...lighting.uniforms, ...reflection.uniforms, ...POOL_UNIFORMS,
+      uTime: { value: 0 }, uFocal: { value: 600 },
+      uBake: { value: bakePoolLight(layout, this.pools, lamps) }, uTable: { value: this.grid.texture },
+      uSim: { value: this.sim.a.texture }, uSimWin: { value: new THREE.Vector4(0, 0, 1 / (SIM_N * SIM_DX), 0) },
+      uDay: { value: 1 },
+      uSteam: { value: null }, uSteamMat: { value: new THREE.Matrix4() }, uSteamOn: { value: 0 },
     };
-    this.simMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader: SIM_FRAG(layout),
-      uniforms: { uPrev: { value: null }, uOrg: { value: new THREE.Vector2() }, uShift: { value: new THREE.Vector2() }, uDrops: { value: 0 }, uDrop: { value: Array.from({ length: SIM_DROPS }, () => new THREE.Vector4()) } } });
-    this.simScene = new THREE.Scene(); const tri = new THREE.BufferGeometry(); tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-    const full = new THREE.Mesh(tri, this.simMat); full.frustumCulled = false; this.simScene.add(full); this.simCam = new THREE.Camera();
+    this.simMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: FULL_VERT, fragmentShader: SIM_FRAG,
+      uniforms: { ...POOL_UNIFORMS, uPrev: { value: null }, uOrg: { value: new THREE.Vector2() }, uShift: { value: new THREE.Vector2() }, uDrops: { value: 0 }, uDrop: { value: Array.from({ length: SIM_DROPS }, () => new THREE.Vector4()) } } });
+    this.simScene = fullScreen(this.simMat); this.simCam = new THREE.Camera();
+    // The map of the pools is normally drawn when the page starts (main.js); a plan without outlines gets it from here.
+    let mapped = false, first = true;
+    reflection.prePasses.unshift(r => { if (first) { first = false; r.domElement.addEventListener?.('webglcontextrestored', () => { mapped = false; }); }
+      if (!mapped && (!POOL_UNIFORMS.uPoolMap.value || !layout.pools.swim.pts)) drawPoolMap(r, { ...layout, pools: this.pools }); mapped = true; });
     reflection.prePasses.push(r => this.simulate(r));
 
     this.object = new THREE.Group(); this.object.name = 'water';
     this.materials = [];
-    for (const [name, P] of Object.entries(layout.pools)) {
-      const med = MEDIA[name], rect = P.type === 'rect';
-      const mat = new THREE.ShaderMaterial({ name: 'water_' + name, vertexShader: WATER_VERT, fragmentShader: WATER_FRAG(layout),
-        defines: { [rect ? 'POOL_RECT' : 'POOL_HALF']: 1, REFLECTION_TAPS: 7 },
-        uniforms: { ...u, uDepth: { value: P.depth }, uAbsorb: { value: new THREE.Vector3(...med.absorb) }, uScatter: { value: med.scatter }, uGlow: { value: med.light }, uMilk: { value: new THREE.Vector3(...med.milk) }, uFill: { value: new THREE.Vector3(...med.fill) }, uCausAmp: { value: med.caustics }, uBoil: { value: med.boil },
-          uShape: { value: rect ? new THREE.Vector4(P.x0, P.x1, P.z0, P.z1) : new THREE.Vector4(P.cx, P.cz, P.r, P.side) },
-          uBody: { value: Array.from({ length: BODY_N }, () => new THREE.Vector4(0, 0, 0.2, 0.6)) }, uBodyN: { value: 0 },
-          uFixN: { value: rect ? Math.round((P.x1 - P.x0) / FIX_STEP) : Math.round(Math.PI * P.r / FIX_STEP) } } });
-      const mesh = new THREE.Mesh(poolGeometry(P), mat);
+    const lens = (r, s, cam) => { const t = r.getRenderTarget(); u.uFocal.value = 0.5 * (t ? t.height : r.domElement.height) * cam.projectionMatrix.elements[5]; };
+    for (const [name, P] of Object.entries(this.pools)) {
+      const M = MEDIA[name], S = M.lights, swim = name === 'swim', V3 = a => ({ value: new THREE.Vector3(...a) }), n = P.step_n || 0;
+      const mat = new THREE.ShaderMaterial({ name: 'water_' + name, vertexShader: WATER_VERT, fragmentShader: ROPE_GLSL + WATER_FRAG(layout),
+        defines: { [swim ? 'POOL_RECT' : 'POOL_HALF']: 1, REFLECTION_TAPS: 5, SHADOW_BLUR: swim ? '1.4' : '2.6', ...(name === 'leisure' && layout.whirl ? { POOL_WHIRL: 1 } : {}) },
+        uniforms: { ...u, uDepth: { value: P.depth }, uAbsorb: V3(M.absorb), uHaze: { value: M.haze }, uMilk: V3(M.milk), uSky: V3(M.sky), uFineSlope: { value: M.fine * this.opts.choppy }, uFlood: { value: M.flood }, uWash: { value: M.wash || 0 }, uCausAmp: { value: M.caustics },
+          uSlope: { value: new THREE.Vector4(M.slope[0] * this.opts.choppy, M.slope[1] * this.opts.choppy, M.slope[2], M.slope[3]) }, uGlowCol: V3(S.color.map(c => c * S.power)),
+          uStep: { value: new THREE.Vector4(n, P.step_w || 0.38, P.depth / (n + 1), P.depth) }, uRound: { value: new THREE.Vector4(P.cx || 0, P.cz || 0, P.r || 1, P.side || 1) },
+          uFix: { value: Array.from({ length: FIX_N }, (_, i) => new THREE.Vector4(...(P.lamps[i] ? [P.lamps[i][0], P.lamps[i][1], P.lamps[i][4], 1] : [0, 999, 0, 0]))) }, uFixN: { value: P.lamps.length } } });
+      const mesh = new THREE.Mesh(poolGeometry(P), mat); mesh.onBeforeRender = lens;
+      mesh.renderOrder = 5;                              // after everything opaque (before the sky): people and rims hide a good part of the water
       mesh.position.y = layout.water_y; mesh.name = 'water_' + name; mesh.layers.set(0); mesh.castShadow = false; mesh.updateMatrix(); mesh.matrixAutoUpdate = false;
       mat.userData.pool = P; this.object.add(mesh); this.materials.push(mat);
     }
-    this.plan = fountainPlan(layout);
+    this.object.add(floatingLeaves(lighting, this.pools, u.uTime));
+    this.fans = fans(layout); this.reach = fanReach(layout);
     this.setQuality({ interior: this.opts.interior });
   }
 
-  // reflectionScale: mirror image size relative to the screen. interior 'simple': floor only, no walls or fixtures.
-  setQuality({ reflectionScale, interior, taps } = {}) {
+  // reflectionScale: mirror image size relative to the picture. interior 'simple': floor of the swim pool only, no walls or fixtures.
+  // fine: shorter waves and a denser net of light (default: when the mirror image is large). taps: lookups per reflection.
+  setQuality({ reflectionScale, interior, taps = reflectionScale && (reflectionScale > 0.45 ? 9 : 5), fine = reflectionScale && reflectionScale > 0.45 } = {}) {
+    if (fine !== undefined) { this.waves.setQuality(!!fine); this.reflection.setDetail(!!fine); }
     if (reflectionScale) { this.reflection.scale = reflectionScale; if (this.reflection.full) this.reflection.setSize(...this.reflection.full); }
     for (const m of this.materials) {
+      const had = JSON.stringify(m.defines);
       if (interior) { if (interior === 'full') m.defines.INTERIOR_FULL = 1; else delete m.defines.INTERIOR_FULL; }
       if (taps) m.defines.REFLECTION_TAPS = taps;
-      if (interior || taps) m.needsUpdate = true;
+      if (fine !== undefined) { if (fine) m.defines.FINE = 1; else delete m.defines.FINE; }
+      if (JSON.stringify(m.defines) !== had) m.needsUpdate = true;
     }
   }
 
   // A push on the surface at (x, z); strength 1 = a hand's splash, 0.2 = a drop. Rings spread from it.
-  addRipple(x, z, strength = 1, radius = 0.09 + 0.07 * Math.min(Math.abs(strength), 2)) { if (this.sim.drops.length < 128) this.sim.drops.push([x, z, radius, 0.32 * strength]); }
+  addRipple(x, z, strength = 1, radius = 0.09 + 0.07 * Math.min(Math.abs(strength), 2)) { if (this.sim.drops.length < 96) this.sim.drops.push([x, z, radius, 0.32 * strength]); }
 
-  // camera: the simulated patch of water follows it.
-  update({ time, dt = 1 / 60, camera }) {
-    const u = this.uniforms; u.uTime.value = time % 1000;
-    this.layers.forEach((l, i) => {
-      const c = Math.cos(l.dir) / l.size, s = Math.sin(l.dir) / l.size, d = l.speed * time / l.size;
-      u.uLayer.value[i].set(c, s, ((i & 1 ? -d : d) + i * 0.37) % 1, (d * 0.31 + i * 0.61) % 1);
-    });
-    u.uCausS.value.set((time * 0.021) % 1, (time * 0.013) % 1, (-time * 0.017 + 0.3) % 1, (time * 0.019 + 0.7) % 1);
-    this.sim.acc = Math.min(this.sim.acc + dt, 4 * SIM_DT);
-    if (camera) {
-      camera.getWorldDirection(_dir); const half = SIM_N * SIM_DX / 2;
-      this.sim.next.set(camera.matrixWorld.elements[12] + _dir.x * half * 0.6 - half, camera.matrixWorld.elements[14] + _dir.z * half * 0.6 - half).divideScalar(SIM_DX).round();
-    }
+  // Call it every picture before anything is drawn. camera: the simulated patch of water follows it. steam: Fog.texture as it was left by the
+  // picture before (null while there is none); it shows in the mirror image.
+  update({ time, dt = 1 / 60, camera, steam = null }) {
+    const u = this.uniforms; u.uTime.value = time % 1000; this.waves.time = time;
+    this.sim.acc = Math.min(this.sim.acc + dt, 3 * SIM_DT);
+    if (!camera) return;
+    u.uSteam.value = steam; u.uSteamOn.value = steam && this.seen ? 1 : 0; u.uSteamMat.value.copy(this.seen || camera.projectionMatrix); (this.seen ||= new THREE.Matrix4()).multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const e = camera.matrixWorld.elements, half = SIM_N * SIM_DX / 2; camera.getWorldDirection(_dir); _eye.set(e[12], e[13], e[14]);
+    this.sim.next.set(_eye.x + _dir.x * half * 0.6 - half, _eye.z + _dir.z * half * 0.6 - half).divideScalar(SIM_DX).round();
+    this.grid.update(_eye, dt);
   }
 
-  // Bathers whose submerged part shows through the water: [[x, z, radius = 0.2, height below surface = 0.62], ...], at most 24 per pool.
+  // Bathers whose submerged part shows through the water: [[x, z, unused, unused, heading in radians], ...].
   setBodies(list) {
-    for (const m of this.materials) { const P = m.userData.pool, near = list.filter(b => inside(P, b[0], b[1])).slice(0, BODY_N);
-      near.forEach((b, i) => m.uniforms.uBody.value[i].set(b[0], b[1], b[2] ?? 0.2, b[3] ?? 0.62)); m.uniforms.uBodyN.value = near.length; }
+    const D = this.grid.data, P = Object.values(this.pools); D.fill(0, 0, BODY_X * BODY_Z * 4); list = list.filter(b => P.some(p => insideOf(p.pts, b[0], b[1])));       // people on the deck do not count
+    for (let k = 0; k < BODY_Z; k++) for (let i = 0; i < BODY_X; i++) {
+      const x = BAKE.x0 + (i + 0.5) / 2, z = BAKE.z0 + (k + 0.5) / 2; let best = 1.9 * 1.9;
+      for (const b of list) { const d = (b[0] - x) ** 2 + (b[1] - z) ** 2; if (d < best) { best = d; D.set([b[0], b[1], b[4] ?? 0, 1], (k * BODY_X + i) * 4); } }
+    }
+    this.grid.texture.needsUpdate = true;
   }
 
   // Runs by itself before each reflection pass; call it directly only when no reflection is rendered.
@@ -621,19 +873,17 @@ export class Water {
     if (steps <= 0) return;
     s.acc = Math.max(0, s.acc - steps * SIM_DT);
     const rt0 = renderer.getRenderTarget(), auto = renderer.autoClear; renderer.autoClear = false;
-    const size = SIM_N * SIM_DX;
+    const size = SIM_N * SIM_DX, R = Math.random;
     while (steps-- > 0) {
       if (Number.isNaN(s.org.x)) s.org.copy(s.next);
       m.uShift.value.subVectors(s.next, s.org); s.org.copy(s.next);
       m.uOrg.value.copy(s.org).multiplyScalar(SIM_DX);
       const ox = m.uOrg.value.x, oz = m.uOrg.value.y, near = (x, z) => x > ox - 1 && z > oz - 1 && x < ox + size + 1 && z < oz + size + 1;
-      // falling water drums on the surface
-      for (const a of this.plan.fans) if (near(a.x + a.side * a.r1 * 0.7, a.z)) for (let i = 0; i < 3; i++) {
-        const an = (Math.random() * 2 - 1) * a.half, r = a.r0 + (a.r1 - a.r0) * Math.random(); s.drops.unshift([a.x + a.side * Math.cos(an) * r, a.z + Math.sin(an) * r, 0.07 + Math.random() * 0.06, 0.20 * (0.4 + Math.random())]); }
-      for (const P of [this.layout.pools.thermal, this.layout.pools.leisure]) for (let i = 0; i < 2; i++) {      // bubbles rising in the warm pools
-        const x = ox + Math.random() * size, z = oz + Math.random() * size; if (inside(P, x, z)) s.drops.push([x, z, 0.12 + Math.random() * 0.14, 0.05 + Math.random() * 0.09]); }
-      for (const a of this.plan.falls) if (near(a.x, a.zl)) for (let i = 0; i < 2; i++)
-        s.drops.unshift([a.x + (Math.random() * 2 - 1) * a.w, a.zl + (Math.random() - 0.5) * 0.15, 0.08 + Math.random() * 0.06, 0.24 * (0.4 + Math.random())]);
+      for (const a of this.fans) if (near(a.x + a.side * 4, a.z)) for (let i = 0; i < 4; i++) {        // falling water drums on the surface
+        const an = (R() * 1.8 - 0.9) * FAN.half, [r0, r1] = this.reach, r = r0 + (r1 - r0) * R(); s.drops.unshift([a.x + a.side * Math.cos(an) * r, a.z + Math.sin(an) * r, 0.07 + R() * 0.07, 0.22 * (0.4 + R())]); }
+      for (const P of [this.pools.thermal, this.pools.leisure]) {                          // bubbles rising in the warm pools
+        const x = ox + R() * size, z = oz + R() * size; if (insideOf(P.pts, x, z)) s.drops.push([x, z, 0.12 + R() * 0.14, 0.05 + R() * 0.09]); }
+      const w = this.layout.whirl; if (w && near(w.cx, w.cz)) for (let i = 0; i < 2; i++) { const an = R() * 6.283, r = 1.3 + R() * 0.9; s.drops.unshift([w.cx + Math.cos(an) * r, w.cz + Math.sin(an) * r, 0.10 + R() * 0.10, 0.16 * (0.4 + R())]); }
       let n = 0; while (n < SIM_DROPS && s.drops.length) { const d = s.drops.shift(); if (near(d[0], d[1])) m.uDrop.value[n++].fromArray(d); }
       m.uDrops.value = n; m.uPrev.value = s.a.texture;
       renderer.setRenderTarget(s.b); renderer.render(this.simScene, this.simCam);
@@ -642,20 +892,37 @@ export class Water {
     renderer.setRenderTarget(rt0); renderer.autoClear = auto;
     this.uniforms.uSim.value = s.a.texture; this.uniforms.uSimWin.value.set(s.org.x * SIM_DX, s.org.y * SIM_DX, 1 / size, 1);
   }
-  dispose() { this.object.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); this.sim.a.dispose(); this.sim.b.dispose(); this.simMat.dispose(); this.uniforms.uBake.value.dispose(); }
+  dispose() { this.object.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); }); this.sim.a.dispose(); this.sim.b.dispose(); this.simMat.dispose(); for (const k of ['uBake', 'uTable']) this.uniforms[k].value.dispose(); }
 }
-const _dir = new THREE.Vector3();
+const _dir = new THREE.Vector3(), _eye = new THREE.Vector3();
 const simTarget = () => new THREE.WebGLRenderTarget(SIM_N, SIM_N, { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
 
 // Flat pool surface, 3 cm larger than the pool so that no gap opens under the coping.
 function poolGeometry(P) {
-  const m = 0.03, s = new THREE.Shape();
-  if (P.type === 'rect') { s.moveTo(P.x0 - m, -P.z0 + m); s.lineTo(P.x1 + m, -P.z0 + m); s.lineTo(P.x1 + m, -P.z1 - m); s.lineTo(P.x0 - m, -P.z1 - m); s.closePath(); }
-  else {
-    const r = P.r + m, a0 = P.side > 0 ? -Math.PI / 2 : Math.PI / 2; const x = P.cx - P.side * m;
-    s.moveTo(x, -P.cz - P.side * r); s.lineTo(P.cx, -P.cz - P.side * r); s.absarc(P.cx, -P.cz, r, a0, a0 + Math.PI, false); s.lineTo(x, -P.cz + P.side * r); s.closePath();
+  const m = 0.03, q = P.pts.filter((a, i) => { const b = P.pts[(i + 1) % P.pts.length]; return Math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-3; }), n = q.length, pt = [];
+  const area = q.reduce((s, a, i) => s + a[0] * q[(i + 1) % n][1] - q[(i + 1) % n][0] * a[1], 0), o = area > 0 ? 1 : -1;
+  for (let i = 0; i < n; i++) {
+    const a = q[(i + n - 1) % n], b = q[i], c = q[(i + 1) % n], e = (p, r) => { const x = r[0] - p[0], z = r[1] - p[1], l = Math.hypot(x, z); return [z / l * o, -x / l * o]; }, u = e(a, b), v = e(b, c), k = m / Math.max(0.35, 1 + u[0] * v[0] + u[1] * v[1]);
+    pt.push(new THREE.Vector2(b[0] + (u[0] + v[0]) * k, -(b[1] + (u[1] + v[1]) * k)));
   }
-  const g = new THREE.ShapeGeometry(s, 96); g.rotateX(-Math.PI / 2); return g;
+  const g = new THREE.ShapeGeometry(new THREE.Shape(pt)); g.rotateX(-Math.PI / 2); return g;
+}
+
+// Leaves of the plane trees that have blown into the pools: flat, soaked and dark, drifting very slowly.
+function floatingLeaves(lighting, pools, time) {
+  let q = 20251222; const R = () => (q = (q * 16807) % 2147483647) / 2147483647, M = new THREE.Matrix4(), T = new THREE.Vector3(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), pos = [0, 0, 0], ix = [];
+  const rim = [[90, 1], [62, 0.42], [40, 0.86], [12, 0.40], [-15, 0.62], [-50, 0.28], [-90, 0.16], [-130, 0.28], [-165, 0.60], [-192, 0.40], [-220, 0.84], [-242, 0.42]];      // five pointed lobes
+  rim.forEach(([a, r], i) => { const w = a * Math.PI / 180; pos.push(Math.cos(w) * r, 0.05 * r * r * (1 + 0.9 * Math.sin(i * 2.3)), -Math.sin(w) * r); ix.push(0, 1 + i, 1 + (i + 1) % rim.length); });
+  const n = pos.length / 3; pos.push(-0.02, 0, 0, 0.02, 0, 0, 0.10, 0.015, 1.15); ix.push(n, n + 2, n + 1);                         // stalk
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(ix); g.computeVertexNormals();
+  const mat = patchMaterial(new THREE.MeshStandardMaterial({ roughness: 0.38, side: THREE.DoubleSide }), lighting, { key: 'floatingLeaf', uniforms: { uTime: time }, vertexPars: 'uniform float uTime;\n',
+    vertexMain: `{ float ph = instanceMatrix[3].x * 3.7 + instanceMatrix[3].z * 1.9, a = uTime * 0.05 + ph; vBathPos += vec3(0.20 * sin(a) + 0.07 * sin(a * 2.7), 0.002 * sin(uTime * 1.9 + ph), 0.20 * cos(a * 0.83));
+      gl_Position = projectionMatrix * viewMatrix * vec4(vBathPos, 1.0); }` });
+  const list = []; for (const [name, count] of [['swim', 26], ['leisure', 9], ['thermal', 6]]) { const P = pools[name].pts, x = P.map(p => p[0]), z = P.map(p => p[1]), x0 = Math.min(...x), z0 = Math.min(...z), w = Math.max(...x) - x0, d = Math.max(...z) - z0;
+    for (let i = 0, t = 0; i < count && t < 4000; t++) { const X = x0 + R() * w, Z = z0 + R() * d, free = r => [[r, 0], [-r, 0], [0, r], [0, -r]].every(o => insideOf(P, X + o[0], Z + o[1])); if (!free(0.35) || (i % 2 && free(1.6)) || ROPE_Z.some(k => name === 'swim' && Math.abs(Z - k) < 0.4)) continue; list.push([X, Z]); i++; } }       // half of them near the walls
+  const o = new THREE.InstancedMesh(g, mat, list.length), c = new THREE.Color(), tone = [[0.115, 0.066, 0.026], [0.075, 0.044, 0.022], [0.165, 0.105, 0.032], [0.045, 0.029, 0.018]];
+  list.forEach(([X, Z], i) => { const s = 0.045 + 0.035 * R(); o.setMatrixAt(i, M.compose(T.set(X, LAYOUT.water_y + 0.004, Z), Q.setFromAxisAngle(up, R() * 6.283), S.set(s, s, s))); o.setColorAt(i, c.setRGB(...tone[i % 4])); });
+  o.name = 'floatingLeaves'; o.frustumCulled = false; o.renderOrder = 4; return o;
 }
 
 // ================================================================== wet ground
@@ -665,10 +932,19 @@ function poolGeometry(P) {
 //   mask        'b' = wetness from the blue channel of the roughness map (default), or a number 0..1
 //   amount      overall wetness (default 1); a live value: result.uniforms.uWet.value.x
 //   splash      extra wetness along the pool edges (default 1)
-export function wetGround({ reflection, layout = LAYOUT, mask = 'b', amount = 1, splash = 1 } = {}) {
+//   flow        a thin film of water runs over the surface (the overflow gutter; default: for masks of 0.75 and more)
+// Metres to the nearest pool, good to about 20 cm: a formula, because ground materials have no texture unit left for the map of the pools.
+const NEAR_POOL = L => { const s = L.pools.swim, t = L.pools.thermal, b = s.box, w = t.pts ? 29.6 : t.cx; return /* glsl */`
+float poolEdge(vec2 p){
+  vec2 a = abs(p); ${b ? `vec2 q = vec2(a.x - 24.9, abs(p.y - 0.1) - 9.1)` : `vec2 q = a - vec2(${f(s.x1)}, ${f(s.z1)})`}; float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+  vec2 h = a - vec2(${f(t.cx)}, 0.0); float r = h.x > 0.0 ? length(h) - ${f(t.r)} : max(a.y - ${f(t.r)}, ${f(w)} - a.x);
+  ${L.platform ? `r = max(r, ${f(L.platform.r)} - length(a - vec2(${f(L.platform.cx)}, 0.0)));` : ''}
+  return min(d, r);
+}`; };
+export function wetGround({ reflection, layout = LAYOUT, mask = 'b', amount = 1, splash = 1, flow = mask >= 0.75 } = {}) {
   return {
     uniforms: { ...reflection.uniforms, uWet: { value: new THREE.Vector4(amount, splash, 0, 0) } },
-    extraPars: REFLECTION_GLSL + POOL_GLSL(layout) + 'uniform vec4 uWet;\nfloat bathFilm = 0.0, bathDamp = 0.0;\n',
+    extraPars: REFLECTION_GLSL + NOISE_GLSL + NEAR_POOL(layout) + 'uniform vec4 uWet;\nuniform highp sampler2DArray uWaves;\nuniform float uWaveTime;\nfloat bathFilm = 0.0, bathDamp = 0.0;\n',
     afterNormal: /* glsl */`
     {
       ${mask === 'b' ? `#ifdef USE_ROUGHNESSMAP
@@ -676,9 +952,9 @@ export function wetGround({ reflection, layout = LAYOUT, mask = 'b', amount = 1,
       #else
         float wm = 0.55 * wNoise(vBathPos.xz * 0.8) + 0.45 * wNoise(vBathPos.xz * 3.7);
       #endif` : `float wm = ${f(mask)};`}
-      float nz = 0.6 * wNoise(vBathPos.xz * 0.45 + 5.0) + 0.4 * wNoise(vBathPos.xz * 1.9);
-      float sp = (1.0 - smoothstep(0.1, 3.4, poolEdge(vBathPos.xz) + 1.8 * nz)) * uWet.y;     // bathers drip along the rims
-      float w = clamp(wm * (0.70 + 0.5 * nz) + 0.40 * sp, 0.0, 1.0) * uWet.x;
+      float nz = 0.6 * wNoise(vBathPos.xz * 0.45 + 5.0) + 0.4 * wNoise(vBathPos.xz * 1.9), pe = poolEdge(vBathPos.xz);
+      float sp = (1.0 - smoothstep(0.1, 3.4, pe + 1.8 * nz)) * uWet.y;     // bathers drip along the rims
+      float w = clamp(wm * (0.70 + 0.5 * nz) + 0.40 * sp + 0.75 * (1.0 - smoothstep(0.10, 0.75, pe + 0.35 * nz)) * uWet.y, 0.0, 1.0) * uWet.x;   // and waves wash over the edge
       float up = smoothstep(0.55, 0.9, vBathN.y);
       bathDamp = smoothstep(0.12, 0.70, w);
       bathFilm = smoothstep(0.50, 0.86, w) * up;
@@ -687,197 +963,74 @@ export function wetGround({ reflection, layout = LAYOUT, mask = 'b', amount = 1,
       diffuseColor.rgb = mix(dk, max(mix(vec3(lu), dk, 1.25), 0.0) * 0.50, bathDamp);
       roughnessFactor = mix(mix(roughnessFactor, max(roughnessFactor * 0.45, 0.16), bathDamp), 0.07, bathFilm);
       normal = normalize(mix(normal, nonPerturbedNormal, max(bathFilm * 0.95, bathDamp * 0.45)));
+      ${flow ? `// the film in the gutter slides along with small ripples
+      vec2 fs = texture(uWaves, vec3(vBathPos.xz * 0.55 + vec2(0.011, 0.017) * uWaveTime, 0.0)).xy * 0.050 + texture(uWaves, vec3(vBathPos.zx * 0.83 - vec2(0.021, 0.008) * uWaveTime, 0.0)).yx * 0.035;
+      normal = normalize(mix(normal, normalize((viewMatrix * vec4(-fs.x, 1.0, -fs.y, 0.0)).xyz), up)); bathFilm = max(bathFilm, up); roughnessFactor = mix(roughnessFactor, 0.10, up);` : ''}
     }`,
     afterLights: /* glsl */`
+#ifndef BATH_RT                                  // mirror rays do this better
     if (vBathN.y > 0.5 && roughnessFactor < 0.8){
       vec3 wn = inverseTransformDirection(normal, viewMatrix), wv = normalize(cameraPosition - vBathPos);
       float cv = clamp(dot(wn, wv), 0.0, 1.0), rf = roughnessFactor;
       float fr = 0.02 + (max(0.98 - 0.75 * rf, 0.02) - 0.02) * pow(1.0 - cv, 5.0);
       float k = fr * mix(0.35 + 0.6 * bathDamp, 1.0, bathFilm);
       outgoingLight = outgoingLight * (1.0 - k * bathFilm) + sampleReflection(vBathPos, wn, rf) * k;
-    }`,
+    }
+#endif`,
   };
 }
 
-// ================================================================== fountains
-
-const FALL_GLSL = /* glsl */`
-uniform float uTime, uViewH, uDay;
-${LIGHT_GLSL}
-// Light scattered by spray at p towards the eye, mildly forward peaked, compressed so that it never exceeds 1.5.
-vec3 dropLight(vec3 p, vec3 toEye){
-  vec3 dir, l = lampLight(p, dir) * 0.55;
-  l *= 0.8 + 0.6 * pow(clamp(0.5 - 0.5 * dot(normalize(dir + 1e-4), toEye), 0.0, 1.0), 3.0);
-  for (int i = 0; i < ${SPOT_N}; i++){
-    vec3 L; float ds, at = spotAtten(i, p, L, ds);
-    if (at < 1e-5) continue;
-    float s = spotShadow(i, p, 0.00004); if (s <= 0.0) continue;
-    float c = clamp(0.5 - 0.5 * dot(L, toEye), 0.0, 1.0);
-    l += uSpotCol[i] * at * s * (0.22 + 0.5 * c * c * c);
-  }
-  l = l * 0.44 + vec3(0.085, 0.105, 0.135) * uDay;             // and the evening sky
-  return l * 1.5 / (1.5 + max(l.r, max(l.g, l.b)));
-}`;
-
-// Veil: ribbon surface that follows the ballistic flight of the water, several shells deep.
-const SHEET_VERT = /* glsl */`
-attribute vec4 aOrg;    // origin, kind: 0 fan, 1 cascade
-attribute vec4 aDir;    // fan: side, half angle, v0, v1   cascade: half width, speed, landing z     position: u -1..1 across, 0..1 along the flight, shell 0..1
-varying vec2 vU; varying vec3 vC, vP; varying float vK, vG, vE;
-${FALL_GLSL}
-void main(){
-  float u = position.x, s = position.y, l = position.z, g = ${f(G)}; vec3 p = aOrg.xyz, v; float T;
-  if (aOrg.w < 0.5){
-    float an = u * aDir.y, sp = mix(aDir.z, aDir.w, l) * (1.0 + 0.03 * sin(u * 9.0 + l * 20.0) + 0.02 * sin(uTime * 3.1 + u * 5.0)), el = ${f(FAN_ELEV)} + 0.05 * (l - 0.5);
-    v = vec3(aDir.x * cos(an) * cos(el), sin(el), sin(an) * cos(el)) * sp; p.xz += vec2(aDir.x * cos(an), sin(an)) * ${f(FAN_RIM)}; vU = vec2(u * 7.0 + l * 17.0, 0.0);
-  } else { v = vec3(0.02 * u, 0.0, aDir.y * (0.97 + 0.06 * l)); p.x += u * aDir.x; vU = vec2(u * aDir.x * 5.0 + aOrg.x + l * 17.0, 0.0); }
-  T = (v.y + sqrt(v.y * v.y + 2.0 * g * (p.y - ${f(LAYOUT.water_y)}))) / g; float t = s * T;
-  p += v * t; p.y -= 0.5 * g * t * t; vU.y = t; vK = s; vG = aOrg.w; vE = abs(u); vP = p;
-  vC = dropLight(p, normalize(cameraPosition - p));
-  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-}`;
-const SHEET_FRAG = L => /* glsl */`
-varying vec2 vU; varying vec3 vC, vP; varying float vK, vG, vE; uniform float uTime;
-${POOL_GLSL(L)}
-void main(){
-  float y = vU.y - uTime, fan = 1.0 - vG, k = clamp(vK, 0.0, 1.0);            // the pattern travels with the water
-  vec3 n = cross(dFdx(vP), dFdy(vP)), V = normalize(cameraPosition - vP);
-  float thick = min(1.0 / max(abs(dot(n, V)) / max(length(n), 1e-12), 0.2), 2.4);          // seen edge-on the sheet is thicker: bright crest
-  float soft = wNoise(vec2(vU.x * 1.7, y * 3.0)), str = wNoise(vec2(vU.x * 9.0, y * 2.2 + 3.0)), fine = wNoise(vec2(vU.x * 31.0, y * 3.4));
-  float px = length(fwidth(vP)), grain = wNoise(vP.xz * 70.0 + vec2(0.0, y * 90.0)) - 0.5;
-  float d = 0.22 + 0.62 * soft + mix(0.95, 0.55, fan) * (str - 0.5) + 0.40 * (fine - 0.5) + grain * (0.3 + 0.9 * k) * (1.0 - smoothstep(0.012, 0.05, px));
-  // the fan thins into spray while it opens; the cascade tears into strings
-  float a = mix(0.40 * smoothstep(0.02 + 0.2 * k, 0.85, d), mix(0.30, 0.135, sqrt(k)) * smoothstep(0.05 + 0.25 * k, 0.85, d), fan);
-  a = 1.0 - pow(max(1.0 - a, 0.0), thick);
-  a *= smoothstep(0.0, 0.05, k) * mix(1.0 - smoothstep(0.96, 1.0, vE), 1.0 - smoothstep(0.72, 1.0, vE + 0.12 * (str - 0.5)), fan) * mix(1.0, 1.0 - smoothstep(0.90, 1.0, k), 0.7);
-  a *= smoothstep(0.5, 2.6, length(cameraPosition - vP));
-  gl_FragColor = vec4(max(vC, 0.0) * a, a * 0.85);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
-
-// Loose round drops, small splashes and the mist over the landing zone. Each instance repeats a ballistic flight
-// with new random numbers every round.
-const DROP_VERT = /* glsl */`
-attribute vec4 aOrg;    // origin, kind: 0 drop of a fan, 1 of a cascade, 2 splash of a fan, 3 of a cascade, 4 mist of a fan, 5 of a cascade
-attribute vec4 aDir;    // as above
-attribute float aId;
-varying vec2 vQ; varying vec3 vC; varying float vA, vY, vM;
-${FALL_GLSL}
-vec3 rnd(vec2 p){ vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
-void main(){
-  vec3 r0 = rnd(vec2(aId, 17.0));
-  float kind = aOrg.w, mist = step(3.5, kind), T = kind < 1.5 ? 0.80 : mist > 0.5 ? 1.3 + r0.y : 0.28, ph = uTime / T + r0.x, cyc = floor(ph), k = fract(ph), t = k * T;
-  vec3 r = rnd(vec2(aId, mod(cyc, 997.0))), q = rnd(vec2(aId + 0.5, mod(cyc, 997.0) + 3.0));
-  bool fan = mod(kind, 2.0) < 0.5;
-  vec3 o = aOrg.xyz, v; float g = ${f(G)}, wy = ${f(LAYOUT.water_y)}, size = 0.0022 + 0.0022 * r0.y, a = 0.55;
-  if (fan){
-    float an = (r.x * 2.0 - 1.0) * aDir.y, sp = mix(aDir.z, aDir.w, 1.0 - r.z * r.z), el = ${f(FAN_ELEV)} + (q.x - 0.4) * 0.12;
-    v = vec3(aDir.x * cos(an) * cos(el), sin(el), sin(an) * cos(el)) * sp; o.xz += vec2(aDir.x * cos(an), sin(an)) * ${f(FAN_RIM)};
-    if (kind > 1.5){ float tl = (v.y + sqrt(v.y * v.y + 2.0 * g * (o.y - wy))) / g; o += vec3(v.x, 0.0, v.z) * tl; o.y = wy; }
-  } else {
-    o.x += (r.x * 2.0 - 1.0) * aDir.x; v = vec3((q.x - 0.5) * 0.12, 0.0, aDir.y * mix(0.93, 1.05, r.y));
-    if (kind > 1.5){ o.z = aDir.z; o.y = wy; }
-  }
-  vec3 p, vel;
-  if (mist > 0.5){
-    size = mix(0.14, 0.34, r0.z) * (0.6 + 0.8 * k) * (fan ? 1.0 : 0.6); a = 0.055 * sin(3.1416 * k);
-    p = o + vec3((q.x - 0.5) * 0.5 + v.x * 0.03 * t, 0.04 + 0.12 * t, (q.z - 0.5) * 0.5 + v.z * 0.03 * t); vel = vec3(0.0, 1e-3, 0.0);
-  } else {
-    if (kind > 1.5){ v = vec3((q.x - 0.5) * 0.9 + v.x * 0.08, 0.35 + 0.75 * q.y * q.y, (q.z - 0.5) * 0.9 + v.z * 0.08); size *= 0.7; }
-    p = o + v * t - vec3(0.0, 0.5 * g * t * t, 0.0); vel = v - vec3(0.0, g * t, 0.0);
-    a *= step(wy - 0.005, p.y) * smoothstep(0.0, 0.05, t) * (kind < 1.5 ? smoothstep(0.12, 0.45, t) : 1.0);   // drops leave the sheet late
-  }
-  vec3 toEye = cameraPosition - p; float D = length(toEye); toEye /= D;
-  float px = 2.0 * D / (projectionMatrix[1][1] * uViewH), w = max(size, px * 0.9); a *= size * size / (w * w) * smoothstep(0.2, 1.4, D);
-  vec3 ax = normalize(vel), sd = cross(ax, toEye); float sl = length(sd); sd = sl > 1e-3 ? sd / sl : vec3(1.0, 0.0, 0.0);
-  vec3 up = mist > 0.5 ? cross(toEye, sd) : ax;
-  float len = mist > 0.5 ? w : w * 1.9;              // nearly round
-  vQ = position.xy; vM = mist; vA = clamp(a, 0.0, 1.0); vC = vA > 0.001 ? dropLight(p, toEye) : vec3(0.0);
-  vec3 wp = p + up * (position.y * len) + sd * (position.x * w); vY = wp.y - wy;
-  gl_Position = vA > 0.001 ? projectionMatrix * viewMatrix * vec4(wp, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
-}`;
-const DROP_FRAG = /* glsl */`
-varying vec2 vQ; varying vec3 vC; varying float vA, vY, vM;
-void main(){
-  float r2 = dot(vQ, vQ), a = vA * max(1.0 - r2, 0.0);
-  if (vM > 0.5) a *= max(1.0 - r2, 0.0) * smoothstep(0.0, 0.18, vY);
-  gl_FragColor = vec4(vC * a, a * 0.8);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
-
-export class Fountains {
-  // density: amount of loose drops and mist; the veils stay
-  constructor(lighting, layout, { density = 1 } = {}) {
-    const { fans, falls } = fountainPlan(layout);
-    this.object = new THREE.Group(); this.object.name = 'fountains';
-    this.uniforms = { ...lighting.uniforms, uTime: { value: 0 }, uViewH: { value: 1080 }, uDay: { value: 1 } };
-    const mat = (v, fr) => new THREE.ShaderMaterial({ vertexShader: v, fragmentShader: fr, uniforms: this.uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor });
-    const drops = mat(DROP_VERT, DROP_FRAG), sheet = mat(SHEET_VERT, SHEET_FRAG(layout));
-    const size = (r) => { const t = r.getRenderTarget(); this.uniforms.uViewH.value = t ? t.height : r.getDrawingBufferSize(_v2).y; drops.uniformsNeedUpdate = true; };
-    const add = (geo, m, x, y, z, rad) => { geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, y, z), rad); const o = new THREE.Mesh(geo, m); o.layers.set(0); o.renderOrder = 5; if (m === drops) { o.onBeforeRender = size; o.userData.mirrorFar = 10; } this.object.add(o); };
-    let id = 1;
-    const drift = (o, d, kind, n, sphere) => {
-      const g = new THREE.InstancedBufferGeometry(); g.instanceCount = n = Math.round(n * density);
-      g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
-      const O = new Float32Array(n * 4), D = new Float32Array(n * 4), I = new Float32Array(n);
-      for (let i = 0; i < n; i++) { O.set([...o, kind], i * 4); D.set(d, i * 4); I[i] = id++; }
-      g.setAttribute('aOrg', new THREE.InstancedBufferAttribute(O, 4)); g.setAttribute('aDir', new THREE.InstancedBufferAttribute(D, 4)); g.setAttribute('aId', new THREE.InstancedBufferAttribute(I, 1));
-      add(g, drops, ...sphere);
-    };
-    const curtain = (o, d, kind, nu, nv, layers, sphere) => {
-      const p = [], ix = [], O = [], D = [];
-      for (const l of layers) { const b = p.length / 3;
-        for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) { p.push(i / nu * 2 - 1, j / nv, l); O.push(...o, kind); D.push(...d); }
-        for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = b + j * (nu + 1) + i; ix.push(a, a + 1, a + nu + 1, a + 1, a + nu + 2, a + nu + 1); } }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aOrg', new THREE.Float32BufferAttribute(O, 4)); g.setAttribute('aDir', new THREE.Float32BufferAttribute(D, 4)); g.setIndex(ix);
-      add(g, sheet, ...sphere);
-    };
-    for (const a of fans) { const o = [a.x, a.y, a.z], d = [a.side, a.half, a.v0, a.v1], s = [a.x + a.side * 4, 0.5, a.z, 7];
-      curtain(o, d, 0, 36, 16, [0.15, 0.5, 0.78, 0.92, 1], s); drift(o, d, 0, 2600, s); drift(o, d, 2, 900, s); drift(o, d, 4, 170, s); }
-    for (const a of falls) { const o = [a.x, a.y, a.z], d = [a.w, a.v, a.zl, 0], s = [a.x, 0.3, a.z + 0.4, a.w + 1];
-      curtain(o, d, 1, 20, 8, [0, 0.5, 1], s); drift(o, d, 1, 120, s); drift(o, d, 3, 220, s); drift(o, d, 5, 24, s); }
-  }
-  update(time) { this.uniforms.uTime.value = time % 1000; }
-  dispose() { this.object.children.forEach(o => o.geometry.dispose()); new Set(this.object.children.map(o => o.material)).forEach(m => m.dispose()); }
-}
-const _v2 = new THREE.Vector2();
-
 // ================================================================== lane ropes
 
-// Four ropes along the swim pool: twisted plastic floats, 1.2 m white, 1.2 m green, 1.2 m red, half in the water.
-const ROPE_Z = [-5.4, -1.8, 1.8, 5.4], ROPE_X = 24.6, ROPE_SEG = 0.2, ROPE_R = 0.07;
+// Four ropes along the swim pool: twisted plastic floats, 1.2 m white, 1.2 m green, 1.2 m red, half in the water. The ridges are
+// shaded into smooth tubes; only the pieces next to the visitor have real ridges.
+// Places of the ropes: read from photographs of that evening (camera solved against the plan).
+const ROPE_Z = [-3.40, 0.28, 3.96, 7.64], ROPE_X = 24.6, ROPE_BLOCK = 1.2, ROPE_R = 0.066, ROPE_PITCH = 0.08, ROPE_NEAR = 5;
+// How far a rope strays sideways: the water shader draws its contact line with the same formula.
+const ROPE_GLSL = `#define ROPE_Z0 ${f(ROPE_Z[0])}
+#define ROPE_DZ ${f(ROPE_Z[1] - ROPE_Z[0])}
+#define ROPE_END ${f(ROPE_X)}
+float ropePin(float x){ float q = x / ${f(ROPE_X)}; q *= q * q; return 1.0 - q * q; }
+#define ROPE_WANDER(x, z) (0.055 * sin((x) * 0.31 + uTime * 0.23 + (z) * 2.0) + 0.02 * sin((x) * 0.9 - uTime * 0.4)) * ropePin(x)\n`;
 export class LaneRopes {
   constructor(lighting) {
-    const nr = 12, nl = 6, pos = [], ix = [], H = ROPE_SEG / 2;
-    for (let j = 0; j <= nl; j++) for (let i = 0; i <= nr; i++) {        // three-lobed screw, a third of a turn every 10 cm, so the pieces join up
-      const a = i / nr * 2 * Math.PI, x = (j / nl - 0.5) * ROPE_SEG, tw = x / 0.1 * 2 * Math.PI / 3, r = ROPE_R * (0.80 + 0.20 * Math.cos(3 * (a - tw)));
-      pos.push(x, Math.cos(a) * r, Math.sin(a) * r);
-      if (j < nl && i < nr) { const k = j * (nr + 1) + i; ix.push(k, k + 1, k + nr + 1, k + 1, k + nr + 2, k + nr + 1); }
-    }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(ix); g.computeVertexNormals();
-    this.time = { value: 0 };
-    const mat = patchMaterial(new THREE.MeshStandardMaterial({ roughness: 0.32 }), lighting, { key: 'laneRope', uniforms: { uRopeTime: this.time },
-      vertexPars: 'uniform float uRopeTime;\n',
+    this.time = { value: 0 }; this.object = new THREE.Group(); this.object.name = 'laneRopes';
+    const tube = (nl, nr, relief) => {
+      const pos = [], nor = [], ix = [];
+      for (let j = 0; j <= nl; j++) for (let i = 0; i <= nr; i++) {
+        const a = i / nr * 2 * Math.PI, x = (j / nl - 0.5) * ROPE_BLOCK, r = ROPE_R * (relief ? 0.84 + 0.16 * Math.cos(x / ROPE_PITCH * 2 * Math.PI - a) : 0.90);
+        pos.push(x, Math.cos(a) * r, Math.sin(a) * r); nor.push(0, Math.cos(a), Math.sin(a));
+        if (j < nl && i < nr) { const k = j * (nr + 1) + i; ix.push(k, k + 1, k + nr + 1, k + 1, k + nr + 2, k + nr + 1); }
+      }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(ix); return g;
+    };
+    const mat = patchMaterial(new THREE.MeshStandardMaterial({ roughness: 0.30 }), lighting, { key: 'laneRope', uniforms: { uTime: this.time },
+      vertexPars: 'uniform float uTime;\n' + ROPE_GLSL,
       // riding on the ripples: the ropes wander a little sideways and bob
-      vertexMain: `{ float q = vBathPos.x, s = vBathPos.z; float pin = 1.0 - pow(abs(q) / ${f(ROPE_X)}, 6.0);
-        vBathPos.y += (0.012 * sin(q * 1.9 + uRopeTime * 1.7 + s * 3.0) + 0.008 * sin(q * 4.7 - uRopeTime * 2.6 + s)) * pin;
-        vBathPos.z += (0.055 * sin(q * 0.31 + uRopeTime * 0.23 + s * 2.0) + 0.02 * sin(q * 0.9 - uRopeTime * 0.4)) * pin;
+      vertexMain: `{ float q = vBathPos.x, s = instanceMatrix[3].z; vBathPos.z += ROPE_WANDER(q, s);
+        vBathPos.y += (0.010 * sin(q * 1.9 + uTime * 1.7 + s * 3.0) + 0.006 * sin(q * 4.7 - uTime * 2.6 + s)) * ropePin(q);
         gl_Position = projectionMatrix * viewMatrix * vec4(vBathPos, 1.0); }`,
-      // grooves between the discs are dark and wet
-      afterNormal: 'diffuseColor.rgb *= 0.72 + 0.28 * smoothstep(-0.3, 0.6, sin((vBathPos.x * 62.8 / 3.0) * 3.0 + vBathN.z * 2.5));' });
-    const n = Math.floor(2 * ROPE_X / ROPE_SEG), m = new THREE.Matrix4(), col = [0xe9e6dc, 0x0d5c3a, 0xb01822].map(c => new THREE.Color(c));
-    this.object = new THREE.Group(); this.object.name = 'laneRopes';
-    const step = Math.ceil(n / 5);                // five stretches of 10 m, culled one by one
-    for (let a = 0; a < n; a += step) {
-      const b = Math.min(n, a + step), im = new THREE.InstancedMesh(g, mat, (b - a) * ROPE_Z.length); let k = 0;
-      ROPE_Z.forEach((z, r) => { for (let i = a; i < b; i++, k++) {
-        im.setMatrixAt(k, m.makeTranslation(-ROPE_X + (i + 0.5) * ROPE_SEG, LAYOUT.water_y + 0.008, z));
-        im.setColorAt(k, col[Math.floor((i * ROPE_SEG + r * 0.83 + 1e-3) / 1.2) % 3]); } });
-      im.computeBoundingSphere(); im.boundingSphere.radius += 0.15; im.userData.mirrorFar = 20; this.object.add(im);
-    }
+      // slanting ridges: tilt the normal over them, darken the wet gaps; where they are smaller than a pixel only their mean remains
+      afterNormal: `{ float a = atan(vBathN.z, vBathN.y), ph = vBathPos.x * ${f(2 * Math.PI / ROPE_PITCH)} - a, fine = 1.0 - smoothstep(1.3, 3.0, fwidth(vBathPos.x) * ${f(2 * Math.PI / ROPE_PITCH)});
+        diffuseColor.rgb *= mix(0.74, 0.40 + 0.62 * smoothstep(-0.75, 0.35, cos(ph)), fine);
+        normal = normalize(normal + (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz * (0.75 * sin(ph) * fine)); roughnessFactor = mix(0.5, roughnessFactor, fine); }` });
+    const n = Math.round(2 * ROPE_X / ROPE_BLOCK), col = [0xf1eee4, 0x0f6b43, 0xc21a26].map(c => new THREE.Color(c));
+    this.blocks = ROPE_Z.flatMap((z, r) => Array.from({ length: n }, (_, i) => ({ x: -ROPE_X + (i + 0.5) * ROPE_BLOCK, z, c: col[(i + r) % 3] })));
+    this.far = new THREE.InstancedMesh(tube(2, 7, false), mat, this.blocks.length); this.near = new THREE.InstancedMesh(tube(75, 9, true), mat, 32);
+    for (const m of [this.far, this.near]) { m.setColorAt(0, col[0]); m.frustumCulled = false; m.layers.set(0); this.object.add(m); }
+    this.eye = new THREE.Vector3(NaN, 0, 0);
+    this.far.onBeforeRender = (r, s, cam) => this.sort(cam);
+    this.place(new THREE.Vector3(0, 0, 100));
   }
-  update(time) { this.time.value = time % 1000; }
+  sort(cam) { const e = cam.matrixWorld.elements; _eye.set(e[12], 0, e[14]); if (!(this.eye.distanceToSquared(_eye) < 0.16)) this.next = _eye.clone(); }
+  place(eye) {
+    this.eye.copy(eye); let a = 0, b = 0; const M = new THREE.Matrix4();
+    for (const k of this.blocks) {
+      const near = Math.hypot(k.x - eye.x, k.z - eye.z) < ROPE_NEAR && b < 32, m = near ? this.near : this.far, i = near ? b++ : a++;
+      m.setMatrixAt(i, M.makeTranslation(k.x, LAYOUT.water_y + 0.006, k.z)); m.setColorAt(i, k.c);
+    }
+    this.far.count = a; this.near.count = b; this.near.visible = b > 0;
+    for (const m of [this.far, this.near]) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
+  }
+  update(time) { this.time.value = time % 1000; if (this.next) { this.place(this.next); this.next = null; } }
 }

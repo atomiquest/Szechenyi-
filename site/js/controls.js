@@ -1,13 +1,17 @@
 // First-person walking: mouse, keyboard, touch; collisions with the courtyard; stepping into the pools and out again.
 import * as THREE from 'three';
+import { polyEdge, insideOf } from './poolmap.js';
 
 const EYE = 1.68, BODY = 0.28, WATER_EYE = 0.38, TAU = Math.PI * 2;
+const STEP_UP = 0.32, STEP_DOWN = 0.7;          // the highest step one walks up, the highest ledge one steps down from
+const DIRS = Array.from({ length: 16 }, (_, i) => [Math.cos(i * TAU / 16), Math.sin(i * TAU / 16)]);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = t => t * t * t * (t * (t * 6 - 15) + 10), damp = (rate, dt) => 1 - Math.exp(-rate * dt);
 const wrap = a => { a = (a + Math.PI) % TAU; return a < 0 ? a + Math.PI : a - Math.PI; };
 
 // ------------------------------------------------------------------ plan geometry
 // Signed distance to a pool's water edge (negative inside), nearest edge point (ex, ez) and outward normal (nx, nz).
 export function poolEdge(p, x, z) {
+  if (p.type === 'poly') return polyEdge(p, x, z);
   if (p.type === 'rect') {
     const cx = clamp(x, p.x0, p.x1), cz = clamp(z, p.z0, p.z1);
     if (cx !== x || cz !== z) { const d = Math.hypot(x - cx, z - cz); return { d, ex: cx, ez: cz, nx: (x - cx) / d, nz: (z - cz) / d }; }
@@ -27,7 +31,13 @@ export function poolEdge(p, x, z) {
 // Height of the paving, copings and gutters around the pools.
 export function floorHeight(layout, x, z) {
   for (const k in layout.pools) {
-    const p = layout.pools[k], e = poolEdge(p, x, z); if (e.d < 0 || e.d > 1.9) continue;
+    const p = layout.pools[k], b = p.box; if (b && (x < b[0] - 2 || z < b[1] - 2 || x > b[2] + 2 || z > b[3] + 2)) continue;
+    const e = poolEdge(p, x, z); if (e.d < 0 || e.d > 1.9) continue;
+    if (p.type === 'poly') {                       // coping, gutter and kerb run round the curved side and its corners; elsewhere there is only a coping
+      const R = layout.rim, round = p.side && (Math.abs(e.ex) > 33 || Math.abs(e.ez) > 11.7);
+      if (round) return e.d < 0.3 ? 0.02 : e.d < R.coping ? 0.16 : e.d < R.coping + R.gutter ? 0.05 : e.d < R.coping + R.gutter + R.kerb ? 0.13 : 0;
+      if (e.d < 0.55) return 0.10; continue;
+    }
     if (p.type === 'half' && !e.straight) return e.d < 0.32 ? 0.02 : e.d < 0.9 ? 0.16 : e.d < 1.45 ? 0.05 : e.d < 1.85 ? 0.13 : 0;
     if (e.d < 0.55) return 0.10;
   }
@@ -37,13 +47,14 @@ export function floorHeight(layout, x, z) {
 function defaultColliders(layout, given) {
   const box = [], circle = [], seg = [];
   for (const s of layout.statues) box.push([s.x - 0.7, s.z - 0.7, s.x + 0.7, s.z + 0.7]);
-  box.push([-14.3, -11.8, 14.3, -9.2]);
+  if (!layout.version) box.push([-14.3, -11.8, 14.3, -9.2]);
+  else { box.push([-12.6, -12.3, 12.6, -10.4]); for (const s of [1, -1]) { box.push([s * 12.6, -10.4, s * 9.6, -9.0].map((v, i, a) => i === 0 ? Math.min(a[0], a[2]) : i === 2 ? Math.max(a[0], a[2]) : v)); circle.push([s * layout.platform.drum[0], 0, 0.95]); } for (const [x, z, r] of layout.fountains) circle.push([x, z, r + 0.1]); for (const [x, z] of layout.showers || layout.lamps_low || []) circle.push([x, z, 0.3]); for (const [x, z, r] of layout.planters || []) circle.push([x, z, r + 0.1]); }
   for (const [x, z] of layout.lamps) circle.push([x, z, 0.45]);
   for (const [x, z] of layout.urns) circle.push([x, z, 0.5]);
   for (const [x, z] of layout.pavilions) circle.push([x, z, 1.1]);
   for (const s of layout.spots) if (s.pos[1] < 1.5) circle.push([s.pos[0], s.pos[2], 0.22]);
   for (const f of layout.fence) seg.push([f[0], f[1], f[2], f[3], 0.06]);
-  circle.push([0, -30, 16.1]);
+  if (layout.version) circle.push([...layout.court.apse.slice(0, 2), layout.court.apse[2] + 0.4]); else circle.push([0, -30, 16.1]);
   if (!given?.circles?.length && !given?.boxes?.length) for (let i = 0; i < 6; i++) box.push([-11 + i * 4.4 - 0.55, 21.2, -11 + i * 4.4 + 0.55, 21.8]);   // loggia piers until the model says better
   return { box, circle, seg };
 }
@@ -65,7 +76,7 @@ export class Walker {
     // game). free: the same without that permission, the cursor is hidden and the head keeps turning at the edges. Neither: the
     // cursor belongs to the buttons; a click on the picture takes it back.
     this.locked = false; this.free = false; this.lockRefused = !('requestPointerLock' in (dom || {})); this._ever = false; this._ptr = null;
-    this._h = {}; this._t = 0; this._phase = 0; this._stroke = 0; this._press = 0; this._glide = null; this._floor = 0; this._bob = 0; this._drift = 0;
+    this._h = {}; this._t = 0; this._phase = 0; this._stroke = 0; this._press = 0; this._glide = null; this._floor = 0; this._lvl = 0; this._bob = 0; this._drift = 0;
     this.setColliders(colliders);
     this._bind();
   }
@@ -75,20 +86,24 @@ export class Walker {
   emit(ev, arg) { for (const f of this._h[ev] || []) f(arg); }
 
   setColliders(given) {
+    // terraces, platforms and steps: [height, outline], the highest first
+    this.floors = (given?.floors || []).filter(f => Array.isArray(f?.[1]) && f[1].length > 2).map(([y, poly]) => ({ y, poly, box: [Math.min(...poly.map(p => p[0])), Math.min(...poly.map(p => p[1])), Math.max(...poly.map(p => p[0])), Math.max(...poly.map(p => p[1]))] })).sort((a, b) => b.y - a.y);
     const c = defaultColliders(this.layout, given), num = a => Array.isArray(a) && a.every(Number.isFinite);
     for (const b of given?.boxes || []) if (num(b)) c.box.push([Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])]);
     for (const a of given?.circles || []) if (num(a)) c.circle.push(a);
     for (const s of given?.segments || []) if (num(s)) c.seg.push([s[0], s[1], s[2], s[3], s[4] ?? 0.05]);
     this.col = c;
     this.ring = { zmin: -27.9, zmax: 28.9, cx: 30, cz: 0.5, r: 28.3 };
-    const r = given?.ring; this.poly = null;
+    const r = given?.ring; this.poly = null; if (this.layout.walk && !given?.walk) { this.poly = this.layout.walk; this._rims = null; return; }
+    if (given?.walk) { this.poly = given.walk; this._rims = null; return; }
     if (Array.isArray(r) && r.length > 2 && Array.isArray(r[0])) this.poly = r;
     else if (r && typeof r === 'object') { const g = (...k) => k.map(n => r[n]).find(Number.isFinite); this.ring = { zmin: g('zmin', 'z0', 'z_min', 'zCzigler') ?? -27.9, zmax: g('zmax', 'z1', 'z_max', 'zFrancsek') ?? 28.9, cx: Math.abs(g('cx') ?? 30), cz: g('cz') ?? 0.5, r: g('r', 'R', 'r_walk') ?? 28.3, portal: 60.9 }; }
     this._rims = null;
   }
 
   // Keeps a body of the given radius out of everything solid. Pools count as solid on foot, their walls do in the water.
-  _solve(x, z, rad = BODY, pool = this.inWater, water = true) {
+  // level: height of the ground one stands on, null = any ground will do.
+  _solve(x, z, rad = BODY, pool = this.inWater, water = true, level = this._lvl) {
     const { box, circle, seg } = this.col;
     for (let it = 0; it < 5; it++) {
       let moved = 0;
@@ -104,10 +119,10 @@ export class Walker {
         const ax = s[2] - s[0], az = s[3] - s[1], t = clamp(((x - s[0]) * ax + (z - s[1]) * az) / (ax * ax + az * az || 1), 0, 1);
         const dx = x - s[0] - ax * t, dz = z - s[1] - az * t, d = Math.hypot(dx, dz) || 1e-6; push(dx / d, dz / d, s[4] + rad - d);
       }
-      if (pool) { const e = poolEdge(this.layout.pools[pool], x, z); push(-e.nx, -e.nz, e.d + rad + 0.06); }
+      if (pool) { const e = poolEdge(this.layout.pools[pool], x, z); push(-e.nx, -e.nz, e.d + rad + 0.06); if (pool === 'leisure' && this.layout.whirl) this._whirl(x, z, rad, push); }
       else {
-        if (water) for (const k in this.layout.pools) { const e = poolEdge(this.layout.pools[k], x, z); if (e.d < 0.02) { push(e.nx, e.nz, 0.02 - e.d); this._edge = { pool: k, ...e }; } }
-        if (this.poly) { const q = nearestOnPoly(this.poly, x, z); if (q.d < rad) push(q.nx, q.nz, rad - q.d); } else {
+        if (water) for (const k in this.layout.pools) { const b = this.layout.pools[k].box; if (b && (x < b[0] - 0.2 || z < b[1] - 0.2 || x > b[2] + 0.2 || z > b[3] + 0.2)) continue; const e = poolEdge(this.layout.pools[k], x, z); if (e.d < 0.02) { push(e.nx, e.nz, 0.02 - e.d); this._edge = { pool: k, ...e }; } }
+        if (this.poly) { if (this.floors.some(f => x > f.box[0] - rad && z > f.box[1] - rad && x < f.box[2] + rad && z < f.box[3] + rad)) this._ledges(x, z, rad, level, push); else { const q = nearestOnPoly(this.poly, x, z); if (q.d < rad) push(q.nx, q.nz, rad - q.d); } } else {
           const R = this.ring; if (z < R.zmin + rad) push(0, 1, R.zmin + rad - z); if (z > R.zmax - rad) push(0, -1, z - R.zmax + rad);
           const ox = Math.abs(x) - R.cx; if (R.portal && ox > R.r - 2 && Math.abs(z - R.cz) < 1.8) push(-Math.sign(x), 0, Math.abs(x) - R.portal + rad);   // the two gateways are deeper
           else if (ox > 0) { const dx = ox * Math.sign(x), dz = z - R.cz, d = Math.hypot(dx, dz) || 1e-6; push(-dx / d, -dz / d, d - R.r + rad); }
@@ -117,7 +132,30 @@ export class Walker {
     }
     return [x, z];
   }
-  isFree(x, z, rad = BODY, pool = null) { const [a, b] = this._solve(x, z, rad, pool); return Math.hypot(a - x, b - z) < 0.03; }
+  // Height of the walkable ground at a point: a terrace or a step, 0 for the deck, null where nobody can stand.
+  _levelAt(x, z) {
+    for (const f of this.floors) { const b = f.box; if (x >= b[0] && z >= b[1] && x <= b[2] && z <= b[3] && insideOf(f.poly, x, z)) return f.y; }
+    return !this.poly || insideOf(this.poly, x, z) ? 0 : null;
+  }
+  // Keeps the body away from walls and ledges where terraces, steps and the deck meet. It feels its way in 16 directions.
+  _ledges(x, z, rad, level, push) {
+    const ok = (a, b) => { const y = this._levelAt(a, b); return y !== null && (level === null || (y - level < STEP_UP && level - y < STEP_DOWN)); };
+    if (!ok(x, z)) { for (let r = 0.05; r < 1.5; r += 0.05) for (const [c, s] of DIRS) if (ok(x + c * r, z + s * r)) { push(c, s, r + 0.02); return; } return; }
+    let nx = 0, nz = 0, deep = 0;
+    for (const [c, s] of DIRS) {
+      if (ok(x + c * rad, z + s * rad)) continue;
+      let lo = 0, hi = rad; for (let i = 0; i < 6; i++) { const m = (lo + hi) / 2; if (ok(x + c * m, z + s * m)) lo = m; else hi = m; }
+      const d = rad - lo; nx -= c * d * d; nz -= s * d * d; deep = Math.max(deep, d);
+    }
+    const l = Math.hypot(nx, nz); if (deep > 0 && l > 1e-9) push(nx / l, nz / l, deep);
+  }
+  _heightAt(x, z) { return this._levelAt(x, z) || floorHeight(this.layout, x, z); }
+  // The low round walls of the whirl circle in the leisure pool.
+  _whirl(x, z, rad, push) {
+    const w = this.layout.whirl, dx = x - w.cx, dz = z - w.cz, r = Math.hypot(dx, dz) || 1e-6; let g = Math.atan2(dz, dx) * 180 / Math.PI; if (g < 0) g += 360;
+    for (const q of [w.inner_ring, w.outer_wall]) { if (g > q.gap_deg[0] && g < q.gap_deg[1]) continue; const m = (q.r_in + q.r_out) / 2, h = (q.r_out - q.r_in) / 2 + rad, d = r - m; if (Math.abs(d) < h) push(dx / r * Math.sign(d || 1), dz / r * Math.sign(d || 1), h - Math.abs(d)); }
+  }
+  isFree(x, z, rad = BODY, pool = null) { const [a, b] = this._solve(x, z, rad, pool, true, null); return Math.hypot(a - x, b - z) < 0.03; }
 
   // Places on each rim where one can step in or out.
   _rimPoints() {
@@ -129,7 +167,12 @@ export class Walker {
     };
     for (const k in this.layout.pools) {
       const p = this.layout.pools[k];
-      if (p.type === 'rect') {
+      if (p.type === 'poly') {
+        const P = p.pts; for (let i = 0; i < P.length; i++) {
+          const a = P[i], b = P[(i + 1) % P.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.round(l / 0.5)); if (l < 0.15) continue;
+          for (let j = 0; j < n; j++) { const t = (j + 0.5) / n, x = a[0] + (b[0] - a[0]) * t, z = a[1] + (b[1] - a[1]) * t, e = polyEdge(p, x, z); add(k, x, z, e.nx, e.nz); }
+        }
+      } else if (p.type === 'rect') {
         for (let x = p.x0 + 1; x <= p.x1 - 1; x += 0.5) { add(k, x, p.z0, 0, -1); add(k, x, p.z1, 0, 1); }
         for (let z = p.z0 + 1; z <= p.z1 - 1; z += 0.5) { add(k, p.x0, z, -1, 0); add(k, p.x1, z, 1, 0); }
       } else {
@@ -151,7 +194,7 @@ export class Walker {
   }
   _clearPath(x0, z0, x1, z1) {
     const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 0.12);
-    for (let i = 1; i < n; i++) { const [a, b] = [x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n], q = this._solve(a, b, 0.1, null, false); if (Math.hypot(q[0] - a, q[1] - b) > 0.02) return false; }
+    for (let i = 1; i < n; i++) { const [a, b] = [x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n], q = this._solve(a, b, 0.1, null, false, null); if (Math.hypot(q[0] - a, q[1] - b) > 0.02) return false; }
     return true;
   }
   _nearestRim(reach) {
@@ -171,16 +214,16 @@ export class Walker {
   _stepIn(r) {
     const eye = this.layout.water_y + WATER_EYE, from = this.camera.position.clone(), pool = r.pool, self = this;
     const land = () => { this.inWater = pool; this.vel.set(-r.nx, -r.nz).multiplyScalar(0.35); this.emit('enterWater', { pool, x: this.position.x, z: this.position.z, strength: 1 }); };
-    const end = () => { this.position.set(r.ix, 0, r.iz); };
+    const end = () => { this.position.set(r.ix, 0, r.iz); this._lvl = 0; };
     if (this.reduced) { end(); land(); return true; }
     const d = Math.hypot(from.x - r.ix, from.z - r.iz);
     this._glide = { t: 0, dur: 1.5 + d * 0.28, from, a: new THREE.Vector3(r.x + r.nx * 0.15, 0, r.z + r.nz * 0.15), to: new THREE.Vector3(r.ix, eye, r.iz), y: t => { const s = smooth(clamp((t - 0.3) / 0.62, 0, 1)); return from.y + (eye - from.y) * s - 0.07 * Math.sin(Math.PI * clamp((t - 0.72) / 0.28, 0, 1)); }, mark: 0.62, land, end };
     return true;
   }
   _climbOut(r) {
-    const from = this.camera.position.clone(), y1 = EYE + floorHeight(this.layout, r.ox, r.oz), swim = Math.hypot(from.x - r.ix, from.z - r.iz);
+    const from = this.camera.position.clone(), y1 = EYE + this._heightAt(r.ox, r.oz), swim = Math.hypot(from.x - r.ix, from.z - r.iz);
     const land = () => { const pool = this.inWater; this.inWater = null; this.vel.set(0, 0); this.emit('leaveWater', { pool, x: r.x, z: r.z, strength: 0.6 }); };
-    const end = () => { this.position.set(r.ox, 0, r.oz); this._floor = floorHeight(this.layout, r.ox, r.oz); };
+    const end = () => { this.position.set(r.ox, 0, r.oz); this._lvl = this._levelAt(r.ox, r.oz) ?? 0; this._floor = this._heightAt(r.ox, r.oz); };
     if (this.reduced) { land(); end(); return true; }
     const rise = 1.9, tot = rise + Math.min(swim / 2, 5.5), k = 1 - rise / tot;
     this._glide = { t: 0, dur: tot, from, a: new THREE.Vector3(r.ix, 0, r.iz), to: new THREE.Vector3(r.ox, y1, r.oz), knee: k, y: t => from.y + (y1 - from.y) * smooth(clamp((t - k) / (1 - k) * 1.08, 0, 1)), mark: k + (1 - k) * 0.3, land, end };
@@ -194,9 +237,9 @@ export class Walker {
     const P = Array.isArray(pos) ? new THREE.Vector3(...pos) : pos.clone(), before = this.inWater, from = this.camera.position.clone(), y0 = this.yaw, p0 = this.pitch;
     let pool = typeof water === 'string' && this.layout.pools[water] ? water : null;
     if (!pool && water !== false && P.y < 0.9) for (const k in this.layout.pools) if (poolEdge(this.layout.pools[k], P.x, P.z).d < -0.05) pool = k;
-    this.inWater = pool; const [x, z] = this._solve(P.x, P.z);
+    this.inWater = pool; const [x, z] = this._solve(P.x, P.z, BODY, pool, true, null); this._lvl = pool ? 0 : this._levelAt(x, z) ?? 0;
     this.position.set(x, 0, z); this.vel.set(0, 0); this._glide = null; this._phase = 0; this._press = 0;
-    this._floor = pool ? 0 : floorHeight(this.layout, x, z);
+    this._floor = pool ? 0 : this._heightAt(x, z);
     const ey = pool ? this.layout.water_y + WATER_EYE : EYE + this._floor;
     if (look) { const L = Array.isArray(look) ? look : look.toArray(), dx = L[0] - x, dy = L[1] - ey, dz = L[2] - z; yaw = Math.atan2(-dx, -dz); pitch = Math.atan2(dy, Math.hypot(dx, dz)); }
     this.tYaw = this.yaw = yaw ?? this.yaw; this.tPitch = this.pitch = clamp(pitch ?? this.pitch, -1.45, 1.45);
@@ -238,7 +281,7 @@ export class Walker {
       const k = damp(this.inWater ? (len ? 1.9 : 1.1) : (len ? 10 : 13), dt);
       this.vel.x += (wx - this.vel.x) * k; this.vel.y += (wz - this.vel.y) * k;
       const x0 = P.x, z0 = P.z, n = Math.max(1, Math.ceil(this.vel.length() * dt / 0.12)); this._edge = null;
-      for (let i = 0; i < n; i++) { const q = this._solve(P.x + this.vel.x * dt / n, P.z + this.vel.y * dt / n); P.x = q[0]; P.z = q[1]; }
+      for (let i = 0; i < n; i++) { const q = this._solve(P.x + this.vel.x * dt / n, P.z + this.vel.y * dt / n); P.x = q[0]; P.z = q[1]; if (!this.inWater && this.floors.length) this._lvl = this._levelAt(P.x, P.z) ?? this._lvl; }
       if (dt > 0) { const vx = (P.x - x0) / dt, vz = (P.z - z0) / dt, a = this.vel.length(), b = Math.hypot(vx, vz); if (b < a) { this.vel.x += (vx - this.vel.x) * 0.6; this.vel.y += (vz - this.vel.y) * 0.6; } }
       // leaning over the rim for a moment means: step in
       const e = this._edge, into = e ? -(wx * e.nx + wz * e.nz) / top : 0;
@@ -269,7 +312,7 @@ export class Walker {
       this._stroke += dt * v; if (this._stroke > 1.15) { this._stroke = 0; this.emit('splash', { x: this.position.x, z: this.position.z, strength: 0.08 + 0.16 * v }); }
       return;
     }
-    const target = floorHeight(this.layout, this.position.x, this.position.z); this._floor += (target - this._floor) * damp(11, dt);
+    const target = this._heightAt(this.position.x, this.position.z); this._floor += (target - this._floor) * damp(11, dt);
     const stride = 0.62 + 0.12 * v, before = Math.floor(this._phase); this._phase += dt * v / stride;
     if (Math.floor(this._phase) !== before && v > 0.25) {
       let near = 9; for (const k in this.layout.pools) near = Math.min(near, poolEdge(this.layout.pools[k], this.position.x, this.position.z).d);
@@ -284,7 +327,7 @@ export class Walker {
     else if (this.inWater) {
       y = this.layout.water_y + WATER_EYE; if (!this.reduced) { y += 0.016 * Math.sin(t * 1.15) + 0.009 * Math.sin(t * 1.93 + 1); roll = 0.006 * Math.sin(t * 0.83 + 0.4); dp = 0.004 * Math.sin(t * 1.15 + 0.9); }
     } else {
-      const a = this._phase * Math.PI, b = this._bob; y = EYE + this._floor - 0.022 * b * (1 - Math.abs(Math.sin(a))) + (this.reduced ? 0 : 0.004 * Math.sin(t * 1.4));
+      const a = this._phase * Math.PI, b = this._bob; y = EYE + this._floor - 0.022 * b * (1 - Math.abs(Math.sin(a)));
       sx = 0.011 * b * Math.sin(a); roll = -0.0022 * b * Math.sin(a);
     }
     this.floorY = this.inWater ? this.layout.water_y - this.layout.pools[this.inWater].depth : this._floor;

@@ -1,0 +1,265 @@
+// Temporal antialiasing and upscaling: the courtyard is drawn at W x H with a different subpixel shift in every picture,
+// and the canvas-sized history (cw x ch) collects those samples where they belong. Standing still it converges to a
+// supersampled picture even when only a quarter of the pixels is drawn.
+//
+// Two passes per picture:
+//   1. composite (W x H)    adds the steam to the scene and writes a helper picture (AUX):
+//        x  distance along the view axis of the nearest surface around this pixel, so edges move with what is in front
+//        y  running mean of the encoded brightness here over about ten pictures, without the steam
+//        z  its running variance; the minus sign says: hidden or outside in the picture before, do not trust its history
+//        w  0..1 how fast the thing itself changes: 1 on water, lane ropes and spray
+//   2. resolve (cw x ch)    reprojects the history, takes the old steam out of it and puts the new steam in, limits it to
+//        what the current samples (and the running statistics) allow, and adds the current samples weighted by their distance.
+//        rgb = linear HDR, a = weight of everything collected so far.
+import * as THREE from 'three';
+import { FRAME, FRAME_UNIFORMS } from './frame.js';
+
+// One triangle over the whole target. EXPOSURE_GLSL is supplied by post.js.
+export function screenPass(fragmentShader, uniforms, { vertexShader = SCREEN_VERT, ...more } = {}) {
+  return new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false, ...more });
+}
+export const SCREEN_VERT = /* glsl */`precision highp float; in vec3 position; out vec2 vUv;
+void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const PREC = 'precision highp float; precision highp int; precision highp sampler2D;\n';
+
+// Samples are averaged and compared in this range-compressed form: a lamp 100 times brighter than the wall then counts as
+// "white", not as 100 walls, and its edge comes out smooth. vE: exposure of the picture before.
+const ENCODE = /* glsl */`
+flat in float vE;
+vec3 enc(vec3 c){ c *= vE; return c / (1.0 + max(c.r, max(c.g, c.b))); }
+vec3 dec(vec3 c){ return c / (vE * max(1.0 - max(c.r, max(c.g, c.b)), 2.5e-4)); }
+`;
+// A single NaN would spread through history and bloom and stay for good. Tested on the bits: compilers with fast maths
+// (Metal, some mobile drivers) drop comparisons that only a NaN can fail.
+// A quarter of the steam picture's size: what the steam does on the whole, without the thin things that cut into it.
+const SOFT = PREC + /* glsl */`
+in vec2 vUv; layout(location = 0) out vec4 o; uniform sampler2D tFog;
+void main(){
+  vec4 e = vec4(2.0, 2.0, -2.0, 0.0) / vec2(textureSize(tFog, 0)).xyxy;       // 3 x 3 filtered reads, 6 x 6 texels
+  o = (textureLod(tFog, vUv - e.xy, 0.0) + textureLod(tFog, vUv + e.xy, 0.0) + textureLod(tFog, vUv + e.zy, 0.0) + textureLod(tFog, vUv - e.zy, 0.0)
+    + textureLod(tFog, vUv + e.xw, 0.0) + textureLod(tFog, vUv - e.xw, 0.0) + textureLod(tFog, vUv + e.wy, 0.0) + textureLod(tFog, vUv - e.wy, 0.0) + textureLod(tFog, vUv, 0.0)) / 9.0;
+}`;
+const SAFE = /* glsl */`
+bool bad(vec3 c){ return any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f7fffffu))); }
+`;
+
+const COMPOSITE = (fogGLSL, call) => PREC + ENCODE + SAFE + fogGLSL + /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 oColor;
+layout(location = 1) out vec4 oAux;
+uniform sampler2D tScene, tDepth, tFog, tFogAux, tPrevAux;
+uniform vec4 uSize;                       // W, H, 1/W, 1/H
+uniform vec4 uPrev;                       // size of the helper picture before (xy), 1 = usable (z), 1 = camera has not moved (w)
+uniform vec4 uWorldY;                     // height of a point: dot(uWorldY, vec4(ndc * z, z, 1))
+uniform vec2 uJitter, uNearFar;
+uniform mat4 uToPrev, uProjInv;
+uniform float uWaterTop, uRate, uShifted;
+float D(ivec2 p){ return texelFetch(tDepth, clamp(p, ivec2(0), ivec2(uSize.xy) - 1), 0).r; }
+float lin(float d){ return uNearFar.x * uNearFar.y / (uNearFar.y - d * (uNearFar.y - uNearFar.x)); }
+void main(){
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(tScene, p, 0); vec3 c = s.rgb;
+  if (bad(c)) c = vec3(0.0);
+  c = min(c, vec3(4000.0));
+  vec3 bare = enc(c); float d0 = D(p), T = 1.0;
+  ${call}
+  if (bad(c)) c = vec3(0.0);
+  oColor = vec4(clamp(c, 0.0, 4000.0), clamp(T, 0.0, 1.0));
+
+  float d = min(d0, min(min(D(p + ivec2(-1, -1)), D(p + ivec2(1, -1))), min(D(p + ivec2(-1, 1)), D(p + ivec2(1, 1)))));
+  float z0 = lin(d0), z = lin(d);
+  vec2 ndc = (gl_FragCoord.xy - uJitter) * uSize.zw * 2.0 - 1.0;
+  // Water, ropes and swimmers' waterline lie below the paving; spray lowers the alpha of the scene target.
+  float moving = max(1.0 - smoothstep(uWaterTop - 0.02, uWaterTop, dot(uWorldY, vec4(ndc * z0, z0, 1.0))), clamp(1.0 - s.a, 0.0, 1.0));
+  float y = dot(bare, vec3(0.25, 0.5, 0.25)), m = y, v = 0.0;
+  if (uPrev.z > 0.5){
+    vec2 q = gl_FragCoord.xy; float was = z, step_ = 0.0; bool seen = true;
+    if (uPrev.w < 0.5){
+      vec4 pc = uToPrev * vec4(ndc * z, z, 1.0); vec2 pv = pc.xy / pc.w * 0.5 + 0.5; was = pc.w;
+      seen = pc.w > 0.0 && all(greaterThan(pv, vec2(0.0))) && all(lessThan(pv, vec2(1.0)));
+      q = pv * uPrev.xy; step_ = length((pv - ndc * 0.5 - 0.5) * uSize.xy);
+    }
+    vec4 a = texelFetch(tPrevAux, clamp(ivec2(q), ivec2(0), ivec2(uPrev.xy) - 1), 0);
+    bool hid = uPrev.w < 0.5 && (!seen || a.x < was * 0.93 - 0.05);     // something nearer stood here, or it was outside the picture
+    // Did the two really slide past each other? When you walk, a far wall hardly moves, yet a statue in front of it uncovers a strip of it.
+    float slide = step_;
+    if (hid && seen){ vec4 pn = uToPrev * vec4(ndc * a.x, a.x, 1.0), pc = uToPrev * vec4(ndc * z, z, 1.0); slide = max(length((pn.xy / pn.w - pc.xy / pc.w) * 0.5 * uSize.xy) * 8.0, step_); }
+    if (hid && slide > 2.0) v = -1e-5;                               // certain: start again
+    else { float dy = y - a.y; m = a.y + uRate * dy; v = (1.0 - uRate) * (abs(a.z) + uRate * dy * dy); if (hid) v = -v - 1e-4; }
+  }
+  oAux = vec4(z, m, v, moving);
+}`;
+
+// Which of the 3 x 3 low-resolution neighbours are read: the four around the output pixel's centre plus the other two of the
+// cross (6), or all of them (9). s points from the nearest sample towards the output pixel.
+const TAPS = { 6: ['0,0', 's.x,0', '0,s.y', 's.x,s.y', '-s.x,0', '0,-s.y'], 9: ['0,0', '1,0', '-1,0', '0,1', '0,-1', '1,1', '-1,1', '1,-1', '-1,-1'] };
+const RESOLVE = taps => PREC + ENCODE + /* glsl */`
+in vec2 vUv;
+layout(location = 0) out vec4 oHist;
+uniform sampler2D tCur, tAux, tHist, tFog, tFogPrev;
+uniform vec4 uSize, uOut;                 // W, H, 1/W, 1/H and cw, ch, 1/cw, 1/ch
+uniform vec2 uJitter;
+uniform vec4 uMode;                       // history usable, camera has not moved, refresh (a light was switched), samples per output pixel
+uniform vec4 uTune;                       // collected weight standing still / moving, clip width standing still / moving
+uniform vec4 uKern;                       // sharpness of the sample kernel in output pixels, share of the running deviation standing still / moving, sharpness of the history filter
+uniform mat4 uToPrev;
+vec3 toY(vec3 c){ float a = 0.5 * (c.r + c.b); return vec3(0.5 * (a + c.g), 0.5 * (c.r - c.b), 0.5 * (c.g - a)); }
+vec3 toRGB(vec3 c){ float a = c.x - c.z; return vec3(a + c.y, c.x + c.z, a - c.y); }
+vec4 H(vec2 p){ return textureLod(tHist, p, 0.0); }
+void main(){
+  vec2 px = gl_FragCoord.xy, uv = px * uOut.zw, pr = uv * uSize.xy + uJitter, ratio = uOut.xy * uSize.zw;
+  ivec2 lim = ivec2(uSize.xy) - 1, b = clamp(ivec2(floor(pr)), ivec2(0), lim);
+  vec2 f = pr - vec2(b) - 0.5; ivec2 s = ivec2(f.x < 0.0 ? -1 : 1, f.y < 0.0 ? -1 : 1);
+  // Over the pictures the samples of one texel are spread over that texel's area, so its statistics belong to the area, not to the shifted sample.
+  vec4 aux = texelFetch(tAux, ivec2(uv * uSize.xy), 0), now = texelFetch(tCur, b, 0);
+
+  // ---- where this place was in the picture before
+  vec2 pv = uv; float n = 0.0, speed = 0.0; vec3 h = vec3(0.0);
+  if (uMode.x > 0.5){
+    vec4 q;
+    if (uMode.y > 0.5) q = texelFetch(tHist, ivec2(px), 0);          // standing still: the same pixel, no blur
+    else {
+      vec2 ndc = uv * 2.0 - 1.0; vec4 pc = uToPrev * vec4(ndc * aux.x, aux.x, 1.0);
+      pv = pc.xy / pc.w * 0.5 + 0.5; speed = length((pv - uv) * uOut.xy);
+      // Catmull-Rom in five bilinear reads (Jimenez 2016): keeps the picture sharp while it is moved around
+      vec2 P = pv * uOut.xy, c = floor(P - 0.5) + 0.5, g = P - c, g2 = g * g, g3 = g2 * g;
+      float a = uKern.w; vec2 w0 = a * (2.0 * g2 - g3 - g), w1 = (2.0 - a) * g3 - (3.0 - a) * g2 + 1.0, w2 = (a - 2.0) * g3 + (3.0 - 2.0 * a) * g2 + a * g, w3 = a * (g3 - g2), w12 = w1 + w2;
+      vec2 t12 = (c + w2 / w12) * uOut.zw, t0 = (c - 1.0) * uOut.zw, t3 = (c + 2.0) * uOut.zw;
+      vec4 mid = H(t12); float k0 = w12.x * w0.y, k1 = w0.x * w12.y, k2 = w12.x * w12.y, k3 = w3.x * w12.y, k4 = w12.x * w3.y;
+      vec3 e = enc(H(vec2(t12.x, t0.y)).rgb) * k0 + enc(H(vec2(t0.x, t12.y)).rgb) * k1 + enc(mid.rgb) * k2 + enc(H(vec2(t3.x, t12.y)).rgb) * k3 + enc(H(vec2(t12.x, t3.y)).rgb) * k4;
+      q = vec4(dec(clamp(e / (k0 + k1 + k2 + k3 + k4), 0.0, 0.9995)), mid.a);
+      if (pc.w <= 0.0 || any(lessThan(pv, vec2(0.0))) || any(greaterThan(pv, vec2(1.0)))) q.a = 0.0;
+    }
+    n = q.a;
+    // The steam moves, the wall behind it does not: take the change of the steam since the last picture into the history.
+    // f1, f0: small blurred steam pictures of now and then; here lies g times as much steam as on average around here.
+    vec4 f1 = textureLod(tFog, uv, 0.0), f0 = textureLod(tFogPrev, pv, 0.0);
+    float g = clamp((1.0 - now.a) / max(1.0 - f1.a, 0.004), 0.0, 1.5), gone = clamp(f1.a / max(f0.a, 0.02), 0.5, 2.0);
+    h = enc(q.rgb); h += clamp(enc(max(q.rgb * (1.0 + g * (gone - 1.0)) + g * (f1.rgb - f0.rgb * gone), 0.0)) - h, -0.012, 0.012);
+  }
+  float move = min(speed * 3.0, 1.0), wild = aux.w;
+  if (aux.z < 0.0) n *= aux.z > -5e-5 ? 0.0 : 1.0 - smoothstep(0.2, 1.2, speed);        // newly uncovered
+  n = min(n, mix(uTune.x, uTune.y / (1.0 + 0.03 * speed), move)) * (1.0 - 0.85 * uMode.z);
+
+  // ---- current samples, weighted by their distance from the output pixel. Little history: a wide kernel that interpolates.
+  float full = clamp(n * 1.5, 0.0, 1.0) * (1.0 - 0.4 * wild);
+  vec2 K = mix(vec2(2.0), uKern.x * ratio * ratio, full);
+  vec3 sum = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0); float ws = 0.0, wm = 0.0;
+  { ivec2 o; vec2 d; vec3 c; float w;
+    ${TAPS[taps].map((t, i) => `o = ivec2(${t}); d = vec2(o) - f; c = toY(enc(${i ? 'texelFetch(tCur, clamp(b + o, ivec2(0), lim), 0)' : 'now'}.rgb)); w = exp(-dot(d * d, K)); sum += c * w; ws += w; wm = max(wm, w); m1 += c; m2 += c * c;`).join('\n    ')}
+  }
+  vec3 cur = sum / max(ws, 1e-6); m1 /= ${taps}.0;
+  vec3 sd = sqrt(max(m2 / ${taps}.0 - m1 * m1, 0.0));
+  // ---- the history may differ from the current neighbourhood by its spread, plus what this place has shown lately: a bar thinner
+  // than a sample is missing from most pictures, yet it is there
+  float late = sqrt(abs(aux.z)) * now.a * (1.0 - wild) * mix(uKern.y, uKern.z, smoothstep(0.0, 1.5, speed)) * (1.0 - smoothstep(4.0, 24.0, speed));
+  vec3 r = sd * mix(uTune.z, uTune.w, max(move, wild)) + vec3(1.0, 0.7, 0.7) * late + 0.003;
+  vec3 hy = toY(h), off = hy - m1, a = abs(off) / r; float t = max(a.x, max(a.y, a.z));
+  if (t > 1.0){ hy = m1 + off / t; n *= mix(1.0, 0.35, clamp((t - 1.0) * 0.5, 0.0, 1.0)); }
+  float w = max(wm, 0.02), k = w / (n + w);
+  k = max(k, wild * 0.35);
+  vec3 col = toRGB(mix(hy, cur, k));
+  oHist = vec4(dec(clamp(col, 0.0, 0.9995)), min(n + w, 64.0));
+}`;
+
+// Jitter: Halton (2, 3). Any stretch of it is evenly spread, and because it does not repeat for a long time, a standing picture
+// keeps getting finer.
+const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+export function jitterOf(index, out = new THREE.Vector2(), period = 1024) {
+  const i = index % period + 1;
+  return out.set(halton(i, 2) - 0.5, halton(i, 3) - 0.5);
+}
+
+export class Temporal {
+  // exposureVert: GLSL for `float exposureOf()` with its uniforms (post.js), shared so that both agree on what is bright
+  constructor({ exposureVert = 'float exposureOf(){ return 1.0; }', exposureUniforms = {}, taps = 9 } = {}) {
+    this.vert = SCREEN_VERT.replace('void main(){', `flat out float vE;\n${exposureVert}\nvoid main(){ vE = exposureOf();`);
+    this.exposureUniforms = exposureUniforms; this.taps = taps;
+    this.w = this.h = this.cw = this.ch = 0;
+    // weight of the history standing still; how many deviations it may stray from the current neighbourhood, standing still and moving
+    this.still = 40; this.frames = 4; this.clip = [2, 1.25]; this.kern = new THREE.Vector4(4, 4, 1.5, 0.7); this.tune = new THREE.Vector4();   // frames: pictures that are averaged while the camera moves
+    this.period = 1024; this.waterTop = -0.03;                                        // metres: everything lower moves
+    const half = (n = 1, filter = THREE.LinearFilter) => new THREE.WebGLRenderTarget(4, 4, { count: n, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: filter, magFilter: filter });
+    this.low = [half(2, THREE.NearestFilter), half(2, THREE.NearestFilter)]; this.hist = [half(), half()]; this.soft = [half(), half()]; this.softValid = false;
+    this.mSoft = screenPass(SOFT, { tFog: { value: null } });
+    this.noFog = new THREE.DataTexture(new Uint16Array([0, 0, 0, 0x3c00]), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType); this.noFog.needsUpdate = true;
+    this.toPrev = new THREE.Matrix4(); this.worldY = new THREE.Vector4(); this.P = new THREE.Matrix4(); this.Pi = new THREE.Matrix4();
+    this.size = new THREE.Vector4(); this.out = new THREE.Vector4();
+    this.valid = this.auxValid = this.steady = false; this.flip = 0; this.refresh = 0; this.prevAuxSize = new THREE.Vector2(1, 1);
+    this.fogPrev = null; this.mComp = this.mRes = null; this.key = null;
+  }
+
+  setSize(w, h, cw, ch) {
+    if (w !== this.w || h !== this.h) { this.w = w; this.h = h; for (const t of this.low) t.setSize(w, h); this.auxValid = false; }   // the canvas-sized history survives a change of render size
+    if (cw !== this.cw || ch !== this.ch) { this.cw = cw; this.ch = ch; for (const t of this.hist) t.setSize(cw, ch); this.valid = false; }
+    this.size.set(w, h, 1 / w, 1 / h); this.out.set(cw, ch, 1 / cw, 1 / ch);
+  }
+  // Forget the past: after a cut to another place.
+  reset() { this.valid = this.auxValid = false; }
+  // Something about the light changed everywhere at once: trust the history much less for this picture.
+  touch() { this.refresh = 1; FRAME.still = 0; }
+
+  // Before anything is drawn: shifts the camera by a fraction of a pixel and publishes the matrices of this picture.
+  begin(camera, index, dt = 1 / 60, on = true) {
+    camera.updateMatrixWorld(); const F = FRAME, V = F.viewProj, L = F.prevViewProj;
+    L.copy(V); V.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (!this.valid) L.copy(V);
+    this.steady = this.valid && V.elements.every((v, i) => Math.abs(v - L.elements[i]) < 1e-7 * (1 + Math.abs(v)));
+    if (this.steady) L.copy(V);
+    F.still = this.steady && !this.refresh ? F.still + dt : 0;
+    // point given by ndc * z, z, 1 -> clip space of the picture before; and its height in the world
+    const e = camera.projectionMatrix.elements, D = this.toPrev.set(1 / e[0], 0, e[8] / e[0], 0, 0, 1 / e[5], e[9] / e[5], 0, 0, 0, -1, 0, 0, 0, 0, 1).premultiply(camera.matrixWorld), k = D.elements;
+    this.worldY.set(k[1], k[5], k[9], k[13]); D.premultiply(L);
+
+    F.index = index; F.size.set(this.w, this.h);
+    if (on) jitterOf(index, F.jitter, this.period); else F.jitter.set(0, 0);
+    this.P.copy(camera.projectionMatrix); this.Pi.copy(camera.projectionMatrixInverse); this.jittered = true;
+    e[8] -= 2 * F.jitter.x / this.w; e[9] -= 2 * F.jitter.y / this.h; camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    F.mipBias = Math.log2(this.w / this.cw) - (on ? 0.5 : 0);
+    FRAME_UNIFORMS.uFrame.value = index; FRAME_UNIFORMS.uMipBias.value = F.mipBias;
+  }
+  // After the last pass that needs the shifted camera.
+  end(camera) { if (this.jittered) { camera.projectionMatrix.copy(this.P); camera.projectionMatrixInverse.copy(this.Pi); this.jittered = false; } }
+
+  // fogGLSL: functions, call: statement that changes vec3 c and sets float T, the transmittance (it may use d0, vUv, uProjInv, tFog, tFogAux and lin()).
+  compositeMaterial(fogGLSL, call, extra = {}) {
+    const key = call + '\u0001' + fogGLSL; if (key === this.key) return this.mComp;
+    this.key = key; this.mComp?.dispose(); const u = v => ({ value: v });
+    return this.mComp = screenPass(COMPOSITE(fogGLSL, call), { ...this.exposureUniforms, tScene: u(null), tDepth: u(null), tFog: u(null), tFogAux: u(null), tPrevAux: u(null), uSize: u(this.size), uPrev: u(new THREE.Vector4()), uWorldY: u(this.worldY),
+      uJitter: u(FRAME.jitter), uNearFar: u(new THREE.Vector2()), uToPrev: u(this.toPrev), uProjInv: u(new THREE.Matrix4()), uWaterTop: u(this.waterTop), uRate: u(0.1), uShifted: u(1), ...extra }, { vertexShader: this.vert });
+  }
+  resolveMaterial() {
+    if (this.mRes && this.mRes.userData.taps === this.taps) return this.mRes;
+    this.mRes?.dispose(); const u = v => ({ value: v });
+    this.mRes = screenPass(RESOLVE(this.taps), { ...this.exposureUniforms, tCur: u(null), tAux: u(null), tHist: u(null), tFog: u(null), tFogPrev: u(null), uSize: u(this.size), uOut: u(this.out), uJitter: u(FRAME.jitter), uMode: u(new THREE.Vector4()), uTune: u(this.tune), uKern: u(this.kern), uToPrev: u(this.toPrev) }, { vertexShader: this.vert });
+    this.mRes.userData.taps = this.taps; return this.mRes;
+  }
+
+  // Steam over the scene at render size. draw(material, target) renders one full-screen pass. Returns the target: [0] picture, [1] helper.
+  composite(draw, { scene, depth, camera, fog, fogAux, material }) {
+    const from = this.low[this.flip], to = this.low[this.flip ^= 1], c = material.uniforms, none = this.noFog;
+    c.tScene.value = scene; c.tDepth.value = depth; c.tFog.value = fog || none; c.tFogAux.value = fogAux || none; c.tPrevAux.value = from.textures[1];
+    c.uPrev.value.set(from.width, from.height, this.valid && this.auxValid ? 1 : 0, this.steady ? 1 : 0); c.uNearFar.value.set(camera.near, camera.far); c.uProjInv.value.copy(camera.projectionMatrixInverse); c.uWaterTop.value = this.waterTop;
+    draw(material, to); return to;
+  }
+  // Composite, then the upscaled picture (linear HDR, canvas size).
+  run(draw, o) {
+    const to = this.composite(draw, o), { fog } = o, r = this.resolveMaterial().uniforms, none = this.noFog, a = this.hist[0], b = this.hist[1]; this.hist = [b, a];   // hist[0] is always the newest
+    r.tCur.value = to.textures[0]; r.tAux.value = to.textures[1]; r.tHist.value = a.texture; r.tFog.value = r.tFogPrev.value = none;
+    if (fog) {
+      const sw = Math.max(2, Math.ceil(fog.image.width / 4)), sh = Math.max(2, Math.ceil(fog.image.height / 4)), [s0, s1] = this.soft; this.soft = [s1, s0];
+      if (s1.width !== sw || s1.height !== sh) s1.setSize(sw, sh);
+      this.mSoft.uniforms.tFog.value = fog; draw(this.mSoft, s1); r.tFog.value = s1.texture; r.tFogPrev.value = this.valid && this.softValid ? s0.texture : s1.texture;
+    }
+    this.softValid = !!fog;
+    // What one picture contributes to a canvas pixel on average: the kernel's mean over the area of one drawn sample.
+    const k = this.kern.x, mean = q => { let s = 0; for (let i = 0; i < 16; i++) s += Math.exp(-k * ((i + 0.5) / 16 * q / 2) ** 2); return s / 16; };
+    this.tune.set(this.still, this.frames * mean(this.cw / this.w) * mean(this.ch / this.h), ...this.clip);
+    r.uMode.value.set(this.valid ? 1 : 0, this.steady ? 1 : 0, this.refresh, 0);
+    draw(this.mRes, b); this.valid = this.auxValid = true; this.refresh = 0;
+    return b.texture;
+  }
+  get texture() { return this.hist[0].texture; }
+  get aux() { return this.low[this.flip].textures[1]; }
+  dispose() { for (const t of [...this.low, ...this.hist, ...this.soft]) t.dispose(); this.mSoft.dispose(); this.mComp?.dispose(); this.mRes?.dispose(); this.noFog.dispose(); }
+}

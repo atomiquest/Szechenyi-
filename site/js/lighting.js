@@ -1,13 +1,15 @@
 // Shared light model of the courtyard. Surfaces, water and steam all call the same GLSL,
 // so a statue's shadow on the ground and its shadow hanging in the steam always agree.
 import * as THREE from 'three';
+import { FRAME_UNIFORMS } from './frame.js';
+import { localLights } from './local_lights.js';
+import { VisitorShadow, VISITOR_GLSL } from './visitor.js';
 
 export const SPOT_N = 6;      // floodlights with shadow maps
-export const CAP_N = 7;       // capsules that stand in for the visitor's own body
 export const SHADOW_LAYER = 1; // objects on this layer cast floodlight shadows
 
-const LAMP_COLOR = [1.0, 0.70, 0.40];
-const VOL = { min: [-68, -0.5, -36], size: [136, 15, 72], dim: [136, 15, 72] };
+// Light volume: x and z evenly spaced, y denser near the ground. The baked file brings its own box; this one is for the stand-in.
+const VOL = { min: [-72, -0.25, -32], size: [144, 14.25, 64], warp: 1.2 };
 
 // ---------------------------------------------------------------- GLSL
 export const LIGHT_GLSL = /* glsl */`
@@ -19,13 +21,13 @@ uniform vec3 uSpotCol[${SPOT_N}];
 uniform vec4 uSpotCone[${SPOT_N}];   // cosOuter, cosInner, far, visitor-in-beam flag
 uniform mat4 uSpotMat[${SPOT_N}];    // world -> atlas uv (xy) and depth (z), before the w divide
 uniform vec4 uSpotTile[${SPOT_N}];   // atlas tile rectangle: x0,y0,x1,y1
+uniform vec2 uSpotCut[${SPOT_N}];    // upper cut-off (barn door): sine of the elevation where the beam starts to fade, 1 / width of that edge; 0,0 = none
 uniform highp sampler2DShadow uShadowAtlas;
-uniform highp sampler3D uLampVol;    // rgb: irradiance of all lamps, windows and glowing pools
-uniform highp sampler3D uLampDir;    // xyz: mean direction towards that light (length = how directional)
+uniform highp sampler3D uLampVol;    // rgb: all light but the direct beams of the floodlights: lamps, sky, windows, glowing pools, lit walls (fluence)
+uniform highp sampler3D uLampDir;    // xyz: mean direction towards that light, length = how directional (packed 0..1)
+uniform highp sampler3D uLampDirB;   // the same for its blue part, which comes from the sky and the pools
 uniform vec3 uVolMin, uVolSize;
-uniform vec4 uCapA[${CAP_N}];        // visitor capsules: a.xyz, radius
-uniform vec3 uCapB[${CAP_N}];
-uniform vec4 uVisitor;               // sphere around all capsules: centre, radius squared
+uniform vec2 uVolWarp;               // the levels of the volume lie closer together near the ground
 uniform float uLampGain;
 
 // Falloff of floodlight i at p without shadow. L points from p to the light.
@@ -38,37 +40,12 @@ float spotAtten(int i, vec3 p, out vec3 L, out float dist){
   if (c < uSpotCone[i].x || dist > uSpotCone[i].z) return 0.0;
   float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, c);
   float w = d2 / (uSpotCone[i].z * uSpotCone[i].z); w = 1.0 - w * w;
+  cone *= 1.0 - clamp((-L.y - uSpotCut[i].x) * uSpotCut[i].y, 0.0, 1.0);
   return cone * w * w / (d2 + 2.5);
 }
 
-// Squared distance between segments p1-q1 and p2-q2.
-float segDist2(vec3 p1, vec3 q1, vec3 p2, vec3 q2){
-  vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
-  float a = dot(d1, d1), e = max(dot(d2, d2), 1e-5), f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2);
-  float den = a * e - b * b;
-  float s = den > 1e-6 ? clamp((b * f - c * e) / den, 0.0, 1.0) : 0.0;
-  float t = clamp((b * s + f) / e, 0.0, 1.0);
-  s = clamp((b * t - c) / a, 0.0, 1.0);
-  vec3 v = r + d1 * s - d2 * t;
-  return dot(v, v);
-}
-
-// The visitor's own shadow. 1 = lit.
-float visitorShadow(int i, vec3 p){
-  if (uSpotCone[i].w < 0.5) return 1.0;
-  vec3 c = uVisitor.xyz - p, D = uSpotPos[i] - p;        // most light passes well clear of the visitor
-  c -= D * clamp(dot(c, D) / dot(D, D), 0.0, 1.0);
-  if (dot(c, c) > uVisitor.w) return 1.0;
-  float v = 1.0;
-  for (int k = 0; k < ${CAP_N}; k++){
-    float r = uCapA[k].w;
-    if (r <= 0.0) continue;
-    float d = sqrt(segDist2(p, uSpotPos[i], uCapA[k].xyz, uCapB[k]));
-    v = min(v, smoothstep(r * 0.82, r * 1.12, d));
-  }
-  return v;
-}
-
+// The visitor's own shadow: float visitorShadow(int i, vec3 p), 1 = lit. See visitor.js.
+${VISITOR_GLSL}
 // Shadow of static objects + visitor for floodlight i. 1 = lit.
 float spotShadow(int i, vec3 p, float bias){
   vec4 q = uSpotMat[i] * vec4(p, 1.0);
@@ -98,13 +75,60 @@ float spotShadowSoft(int i, vec3 p, float bias, float radius){
   return lit > 0.0 ? lit / 6.0 * visitorShadow(i, p) : 0.0;
 }
 
-// Light of all lamps, windows and glowing water at p. dir: towards it, length 0..1.
+// Light volume (baked with shadows and bounces, see build/bake/light.py). Explicit levels: this runs inside loops and branches.
+vec3 volAt(vec3 p){ vec3 c = p - uVolMin; return vec3(c.x / uVolSize.x, log2(1.0 + max(c.y, 0.0) * uVolWarp.x) * uVolWarp.y, c.z / uVolSize.z); }
+vec3 volDir(vec3 packedDir){ return packedDir * 2.007874 - 1.007874; }
+// All light except the floodlights' direct beams at p, from every side together. dir: towards it, length 0..1.
 vec3 lampLight(vec3 p, out vec3 dir){
-  vec3 c = (p - uVolMin) / uVolSize;
-  dir = textureLod(uLampDir, c, 0.0).xyz;          // explicit level: this runs inside loops and branches
+  vec3 c = volAt(p);
+  dir = volDir(textureLod(uLampDir, c, 0.0).xyz);
   return textureLod(uLampVol, c, 0.0).rgb * uLampGain;
 }
-vec3 lampLight(vec3 p){ return textureLod(uLampVol, (p - uVolMin) / uVolSize, 0.0).rgb * uLampGain; }
+vec3 lampLight(vec3 p){ return textureLod(uLampVol, volAt(p), 0.0).rgb * uLampGain; }
+// How much more (or less) than the mean a surface with normal n receives when the light has mean direction d. Never negative,
+// and for a single lamp it is the exact cosine peak (non-linear L1 reconstruction, G. Hazel 2017).
+float volLobe(vec3 d, vec3 n){
+  float len = max(length(d), 1e-4), l = min(len, 0.97), q = clamp(0.5 + 0.5 * dot(d, n) / len, 0.0, 1.0), a = (1.0 - l) / (1.0 + l), e = 1.0 + 2.0 * l;
+  return a + (1.0 - a) * (e + 1.0) * pow(q, e);
+}
+// Irradiance of a surface at p with normal n from everything except the floodlights' direct beams (three lookups).
+// Take p a little in front of the surface (0.2 to 0.3 m along n), so that the light behind it stays out.
+vec3 ambientSH(vec3 p, vec3 n){
+  vec3 c = volAt(p);
+  float w = volLobe(volDir(textureLod(uLampDir, c, 0.0).xyz), n), b = volLobe(volDir(textureLod(uLampDirB, c, 0.0).xyz), n);
+  return textureLod(uLampVol, c, 0.0).rgb * (0.25 * uLampGain) * vec3(w, mix(w, b, 0.25), b);
+}
+#endif
+`;
+
+// ---------------------------------------------------------------- ray tracing (js/rt/live.js)
+// Only materials with the define BATH_RT contain this code: 1 = mirrored light only, 2 = everything. They are copies that live.js makes
+// of the patched materials and puts into the scene for the forward pass, so without ray tracing nothing here is compiled or run.
+export const PATCHED = new WeakMap();          // material -> true
+export const RT_UNIFORMS = { uRtD: { value: null }, uRtS: { value: null }, uRtG: { value: null }, uRtGrid: { value: new THREE.Vector4() }, uRtShift: { value: new THREE.Vector4() } };
+const RT_GLSL = /* glsl */`
+#ifdef BATH_RT
+uniform highp sampler2D uRtD, uRtS, uRtG;    // diffuse radiance + lit share of the two near floodlights; mirrored radiance + lit share of the others; normal xy, distance, share of the lightmap
+uniform vec4 uRtGrid, uRtShift;              // size of these buffers, buffer pixels per picture pixel; shift of this picture in pixels, 1 = same size: take the pixel itself, reach of traced floodlight shadows
+vec3 rtDiffuse = vec3(0.0), rtMirror = vec3(0.0); vec2 rtLit = vec2(1.0); float rtOpen = 1.0, rtShare = 0.0;   // rtShare: how much of the mirrored light comes from rays, the rest is too rough for it
+// The four nearest buffer pixels, weighted by how well they fit the plane and the normal of this one.
+void rtFetch(vec3 n, float dist, vec2 slope){
+  vec2 at = (gl_FragCoord.xy - uRtShift.xy) * uRtGrid.zw - 0.5, b = floor(at), f = at - b; ivec2 lim = ivec2(uRtGrid.xy) - 1;
+  vec4 d = vec4(0.0), s = vec4(0.0); float o = 0.0, sum = 0.0;
+  if (uRtShift.z > 0.5){ ivec2 q = min(ivec2(gl_FragCoord.xy), lim); d = texelFetch(uRtD, q, 0); s = texelFetch(uRtS, q, 0); o = texelFetch(uRtG, q, 0).a; sum = 1.0; }
+  else for (int k = 0; k < 4; k++){
+    ivec2 i = ivec2(k & 1, k >> 1), q = clamp(ivec2(b) + i, ivec2(0), lim); vec4 g = texelFetch(uRtG, q, 0);
+    vec2 e = (vec2(q) + 0.5) / uRtGrid.zw + uRtShift.xy - gl_FragCoord.xy; float z = (g.z - dist - dot(slope, e)) / (dist * 0.012 + 0.01);
+    vec3 m = vec3(g.x, 1.0 - abs(g.x) - abs(g.y), g.y); if (m.y < 0.0) m.xz = (1.0 - abs(m.zx)) * vec2(m.x >= 0.0 ? 1.0 : -1.0, m.z >= 0.0 ? 1.0 : -1.0);
+    float c = max(dot(m, n) * inversesqrt(dot(m, m)), 0.0), w = ((i.x == 1 ? f.x : 1.0 - f.x) * (i.y == 1 ? f.y : 1.0 - f.y) + 0.01) * (c * c * c * c + 1e-3) / (1.0 + z * z * z * z) + 1e-6;
+    d += texelFetch(uRtD, q, 0) * w; s += texelFetch(uRtS, q, 0) * w; o += g.a * w; sum += w;
+  }
+  d /= sum; s /= sum; rtDiffuse = d.rgb; rtMirror = s.rgb; rtLit = vec2(d.a, s.a); rtOpen = o / sum;
+  // Second line of defence: a value that is not a number counts as nothing, and -1 sends the shadows back to the atlas.
+  if (any(greaterThan(floatBitsToUint(d) & uvec4(0x7fffffffu), uvec4(0x7f7fffffu)))){ rtDiffuse = vec3(0.0); rtLit.x = -1.0; }
+  if (any(greaterThan(floatBitsToUint(s) & uvec4(0x7fffffffu), uvec4(0x7f7fffffu)))){ rtMirror = vec3(0.0); rtLit.y = -1.0; }
+  if ((floatBitsToUint(rtOpen) & 0x7fffffffu) > 0x7f7fffffu) rtOpen = 1.0;
+}
 #endif
 `;
 
@@ -130,20 +154,41 @@ export class Lighting {
       cam.layers.set(SHADOW_LAYER);
       return { ...s, cam, on: 1, gain: 1 };
     });
-    const vol = buildLampVolume(layout);
     this.uniforms = {
       uSpotPos: { value: v3() }, uSpotDir: { value: v3() }, uSpotCol: { value: v3() },
       uSpotCone: { value: v4() }, uSpotTile: { value: v4() },
+      // layout: cut: [degrees above the horizon up to which the beam is full, degrees where it has ended]
+      uSpotCut: { value: layout.spots.map(s => { if (!s.cut) return new THREE.Vector2(); const [a, b] = s.cut.map(d => Math.sin(THREE.MathUtils.degToRad(d))); return new THREE.Vector2(a, 1 / (b - a)); }) },
       uSpotMat: { value: this.spots.map(() => new THREE.Matrix4()) },
       uShadowAtlas: { value: depth },
-      uLampVol: { value: vol.col }, uLampDir: { value: vol.dir },
+      uLampVol: { value: null }, uLampDir: { value: null }, uLampDirB: { value: null }, uEnvRef: { value: 1 },
       uVolMin: { value: new THREE.Vector3(...VOL.min) }, uVolSize: { value: new THREE.Vector3(...VOL.size) },
-      uCapA: { value: Array.from({ length: CAP_N }, () => new THREE.Vector4(0, -99, 0, 0)) },
-      uCapB: { value: Array.from({ length: CAP_N }, () => new THREE.Vector3(0, -99, 0)) },
-      uVisitor: { value: new THREE.Vector4(0, -99, 0, 0) },
+      uVolWarp: { value: new THREE.Vector2(1 / VOL.warp, 1 / Math.log2(1 + VOL.size[1] / VOL.warp)) },
       uLampGain: { value: 1 },
     };
+    this.visitor = new VisitorShadow(renderer, this.spots, { waterY: layout.water_y }); Object.assign(this.uniforms, this.visitor.uniforms);
     this.updateSpots();
+  }
+
+  // Baked light volume. Call it before the first picture; without the file (or in a browser without DecompressionStream) the
+  // light of lamps, sky and pools is worked out here instead, without shadows.
+  async loadVolume(ld, path = 'tex/light_volume.json') {
+    ld.bytes('assets/visitor.json').then(b => this.visitor.setBody(JSON.parse(new TextDecoder().decode(b)))).catch(e => console.warn('no body for the own shadow:', e));      // may arrive later
+    try { this.setVolume(unpackVolume(await new Response(new Blob([await ld.packed(path)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())); return true; }
+    catch (e) { console.warn('light volume:', e); return false; }
+  }
+  setVolume({ dim, col, dirA, dirB, min = VOL.min, size = VOL.size, warp = VOL.warp }) {
+    const [nx, ny, nz] = dim, u = this.uniforms, tex = (d, f, t) => {
+      const q = new THREE.Data3DTexture(d, nx, ny, nz); q.format = f; q.type = t; q.minFilter = q.magFilter = THREE.LinearFilter;
+      q.wrapS = q.wrapT = q.wrapR = THREE.ClampToEdgeWrapping; q.unpackAlignment = 4; q.needsUpdate = true; return q;
+    };
+    for (const k of ['uLampVol', 'uLampDir', 'uLampDirB']) u[k].value?.dispose();
+    u.uLampVol.value = tex(col, THREE.RGBFormat, THREE.UnsignedInt5999Type);
+    u.uLampDir.value = tex(dirA, THREE.RGBAFormat, THREE.UnsignedByteType); u.uLampDirB.value = tex(dirB, THREE.RGBAFormat, THREE.UnsignedByteType);
+    // brightness where the environment map is taken (main.js, bake): reflections are scaled by the light of the place they are seen at
+    u.uVolMin.value.fromArray(min); u.uVolSize.value.fromArray(size); u.uVolWarp.value.set(1 / warp, 1 / Math.log2(1 + size[1] / warp));
+    const i = Math.floor((8 - min[0]) / size[0] * nx), k = Math.floor((13 - min[2]) / size[2] * nz), j = Math.floor(Math.log2(1 + (2.2 - min[1]) / warp) * u.uVolWarp.value.y * ny);
+    const v = col[i + nx * (j + ny * k)], m = 2 ** ((v >>> 27) - 24); u.uEnvRef.value = Math.max(1e-3, m * (0.3 * (v & 511) + 0.6 * (v >>> 9 & 511) + 0.1 * (v >>> 18 & 511)));
   }
 
   // Call after moving, dimming or toggling a floodlight (spots[i].on / .gain).
@@ -165,6 +210,7 @@ export class Lighting {
 
   // Everything that casts is static, so this runs once after loading (and again if something moves).
   renderShadows(renderer, scene) {
+    if (!this.uniforms.uLampVol.value) this.setVolume(fallbackVolume(this.layout));
     const prev = { rt: renderer.getRenderTarget(), om: scene.overrideMaterial, bg: scene.background, auto: renderer.autoClear };
     scene.overrideMaterial = this.depthMat; scene.background = null; renderer.autoClear = false;
     this.rt.scissorTest = false; this.rt.viewport.set(0, 0, this.rt.width, this.rt.height);
@@ -180,85 +226,81 @@ export class Lighting {
     renderer.setRenderTarget(prev.rt);
   }
 
-  // Visitor body for self-shadowing. eye: Vector3 (camera), yaw: radians, wave: 0..1 raised arms, floorY: feet.
-  setVisitor(eye, yaw, { wave = 0, time = 0, floorY = 0, visible = true } = {}) {
-    const A = this.uniforms.uCapA.value, B = this.uniforms.uCapB.value;
-    if (!visible) { A.forEach(a => { a.w = 0; }); this.uniforms.uVisitor.value.w = 0; return; }
-    const sx = Math.cos(yaw), sz = -Math.sin(yaw);       // visitor's right-hand direction
-    const top = eye.y + 0.02, put = (k, ax, ay, bx, by, r, fwd = 0) => {
-      A[k].set(eye.x + sx * ax + sz * fwd, ay, eye.z + sz * ax - sx * fwd, r);
-      B[k].set(eye.x + sx * bx + sz * fwd, by, eye.z + sz * bx - sx * fwd);
-    };
-    const back = -0.06, sh = top - 0.24, hip = top - 0.78;
-    put(0, 0, top + 0.02, 0, top - 0.06, 0.105, back);            // head
-    put(1, 0, sh - 0.06, 0, hip, 0.165, back);                    // torso
-    put(2, -0.13, sh, 0.13, sh, 0.085, back);                     // shoulders
-    put(3, -0.09, hip, -0.12, Math.max(floorY, hip - 0.86), 0.085, back);
-    put(4, 0.09, hip, 0.12, Math.max(floorY, hip - 0.86), 0.085, back);
-    const w = Math.sin(time * 5) * 0.16 * wave;
-    const hx = THREE.MathUtils.lerp(0.27, 0.52, wave), hy = THREE.MathUtils.lerp(sh - 0.62, sh + 0.56, wave);
-    put(5, -0.22, sh, -hx + w, hy, 0.045, back);
-    put(6, 0.22, sh, hx + w, hy, 0.045, back);
-    const ball = this.uniforms.uVisitor.value.set(eye.x, (top + Math.min(A[3].y, B[3].y)) / 2, eye.z, 0); let R = 0;
-    for (let k = 0; k < CAP_N; k++) R = Math.max(R, 1.15 * A[k].w + Math.max(Math.hypot(A[k].x - ball.x, A[k].y - ball.y, A[k].z - ball.z), Math.hypot(B[k].x - ball.x, B[k].y - ball.y, B[k].z - ball.z)));
-    ball.w = R * R;
-    this.uniforms.uSpotCone.value.forEach((c, i) => {             // only test beams the visitor stands in
-      const s = this.spots[i], d = _v.copy(eye).sub(s.cam.position), l = d.length();
-      const cos = d.dot(this.uniforms.uSpotDir.value[i]) / l;
-      c.w = l < s.far && cos > Math.cos(THREE.MathUtils.degToRad(Math.min(s.half + 24, 89))) ? 1 : 0;
-    });
+  // The visitor's own body, once per picture and before anything is drawn. eye: camera position. opts: see VisitorShadow.update().
+  setVisitor(eye, yaw, opts) {
+    this.visitor.update(eye, yaw, opts); const a = this.visitor.uniforms.uVisSpot.value;
+    this.uniforms.uSpotCone.value.forEach((c, i) => { c.w = i === a.x || i === a.y ? 1 : 0; });      // for shaders that pick these floodlights themselves (steam)
   }
 }
 
-const _v = new THREE.Vector3();
 
-// Irradiance of lamps, lit windows and the glowing pools on a 1 m grid.
-function buildLampVolume(L) {
-  const [nx, ny, nz] = VOL.dim, N = nx * ny * nz;
-  const src = [];
-  for (const [x, z, r] of L.lamps) for (const s of [-1, 1])
-    src.push([x + Math.cos(r) * s * L.lamp_globe_dx, L.lamp_globe_y, z - Math.sin(r) * s * L.lamp_globe_dx, ...LAMP_COLOR.map(c => c * 5.2), 0.5, 0]);
-  // underwater lights make the pools glow upwards
-  const pool = (x, z, area, c, k) => src.push([x, -0.3, z, c[0] * k * area, c[1] * k * area, c[2] * k * area, 3.0, 1]);
-  const P = L.pools, K = 0.11;
-  for (let x = -22; x <= 22; x += 5.5) for (const z of [-4.5, 4.5]) pool(x, z, 50, [0.45, 0.9, 1.35], K);
+// Three floats as shared-exponent RGB9_E5.
+function rgb9e5(r, g, b) {
+  const m = Math.max(r, g, b, 1e-7); let e = Math.max(-16, Math.floor(Math.log2(m))) + 16, d = 2 ** (24 - e); if (Math.round(m * d) > 511) { d /= 2; e++; }
+  return (Math.round(r * d) | Math.round(g * d) << 9 | Math.round(b * d) << 18 | e << 27) >>> 0;
+}
+
+// Reads tex/light_volume.json (unzipped): u32 length of a JSON header, the header, then nine byte planes (level by level, z rows of x):
+// log2 green, log2 red/green, log2 blue/green, direction of the red-green light, direction of the blue light. Bytes are differences to
+// the neighbour on the left (first column: to the row before). Levels above `fine` are stored at half resolution.
+function unpackVolume(buf) {
+  const len = new DataView(buf).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), src = new Uint8Array(buf, 4 + len);
+  const [nx, ny, nz] = h.dim, N = nx * ny * nz, F = [], hx = nx / 2, hz = nz / 2; let o = 0;
+  for (let p = 0; p < 9; p++) {
+    const out = new Float32Array(N), t = new Uint8Array(nx * nz);
+    for (let k = 0; k < ny; k++) {
+      const w = k < h.fine ? nx : hx, d = k < h.fine ? nz : hz;
+      for (let z = 0; z < d; z++) for (let x = 0, q = z * w; x < w; x++, q++) t[q] = src[o++] + (x ? t[q - 1] : z ? t[q - w] : 0);
+      for (let z = 0; z < nz; z++) for (let x = 0, q = nx * (k + ny * z); x < nx; x++, q++) {
+        if (w === nx) { out[q] = t[z * w + x]; continue; }
+        const X = Math.max(0, Math.min(w - 1.001, x / 2 - 0.25)), Z = Math.max(0, Math.min(d - 1.001, z / 2 - 0.25)), i = X | 0, j = Z | 0, a = X - i, b = Z - j, r = j * w + i;
+        out[q] = (t[r] * (1 - a) + t[r + 1] * a) * (1 - b) + (t[r + w] * (1 - a) + t[r + w + 1] * a) * b;
+      }
+    }
+    F.push(out);
+  }
+  const col = new Uint32Array(N), dirA = new Uint8Array(N * 4), dirB = new Uint8Array(N * 4), [g0, g1, c0, c1] = h.range;
+  for (let i = 0; i < N; i++) {
+    const g = 2 ** (g0 + (g1 - g0) * F[0][i] / 255), s = (c1 - c0) / 255; col[i] = rgb9e5(g * 2 ** (c0 + s * F[1][i]), g, g * 2 ** (c0 + s * F[2][i]));
+    for (let k = 0; k < 3; k++) { dirA[i * 4 + k] = F[3 + k][i] + 0.5; dirB[i * 4 + k] = F[6 + k][i] + 0.5; }
+  }
+  return { dim: h.dim, min: h.min ?? [-60, -0.25, -29.5], size: h.size ?? [120, 14.25, 60], warp: h.warp ?? 1.2, col, dirA, dirB };     // (files of 22 December had no box)
+}
+
+// Stand-in for the baked volume: lamps, sky and glowing pools on a coarse grid, without shadows and bounces.
+function fallbackVolume(L) {
+  const nx = 100, ny = 12, nz = 50, N = nx * ny * nz, src = [];
+  for (const l of localLights(L)) if (!l.dir) src.push([...l.pos, ...l.color, 0.5, 0]);
+  const pool = (x, z, area, c) => src.push([x, -0.3, z, c[0] * 0.11 * area, c[1] * 0.11 * area, c[2] * 0.11 * area, 3.0, 1]), P = L.pools;
+  for (let x = -22; x <= 22; x += 5.5) for (const z of [-4.5, 4.5]) pool(x, z, 50, [0.45, 0.9, 1.35]);
   for (const h of [P.thermal, P.leisure]) for (const [r, n] of [[5, 2], [11, 4], [17, 6]]) for (let i = 0; i < n; i++) {
     const a = -Math.PI / 2 + Math.PI * (i + 0.5) / n;
-    pool(h.cx + h.side * Math.cos(a) * r, h.cz + Math.sin(a) * r, 55, h === P.thermal ? [0.6, 0.85, 0.8] : [0.55, 0.9, 1.0], K);
+    pool(h.cx + h.side * Math.cos(a) * r, h.cz + Math.sin(a) * r, 55, h === P.thermal ? [0.6, 0.85, 0.8] : [0.55, 0.9, 1.0]);
   }
-  const col = new Uint16Array(N * 4), dir = new Uint16Array(N * 4), H = THREE.DataUtils.toHalfFloat;
-  let o = 0;
-  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++, o += 4) {
-    const x = VOL.min[0] + (i + 0.5), y = VOL.min[1] + (j + 0.5), z = VOL.min[2] + (k + 0.5);
-    let r = 0.085, g = 0.145, b = 0.36, dx = 0, dy = 0.12, dz = 0, w = 0.16; // blue-hour sky (irradiance of an open horizontal surface)
+  const col = new Uint32Array(N), dirA = new Uint8Array(N * 4), dirB = new Uint8Array(N * 4), S = VOL.size, M = VOL.min;
+  for (let k = 0, o = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++, o++) {
+    const x = M[0] + (i + 0.5) / nx * S[0], y = M[1] + VOL.warp * ((1 + S[1] / VOL.warp) ** ((j + 0.5) / ny) - 1), z = M[2] + (k + 0.5) / nz * S[2];
+    const c = [0.35, 0.30, 0.62], d = [0, 0.10, 0, 0, 0.30, 0];     // sky and what the walls send back
     for (const s of src) {
-      const ax = s[0] - x, ay = s[1] - y, az = s[2] - z, d2 = ax * ax + ay * ay + az * az, q = Math.sqrt(d2) + 1e-4;
-      let f = 1 / (d2 + s[6]);
-      if (s[7]) f *= Math.max(0, -ay / q) * 0.9 + 0.1;       // a water surface radiates like a Lambertian panel
-      r += s[3] * f; g += s[4] * f; b += s[5] * f;
-      const l = (s[3] * 0.3 + s[4] * 0.6 + s[5] * 0.1) * f;
-      dx += ax / q * l; dy += ay / q * l; dz += az / q * l; w += l;
+      const ax = s[0] - x, ay = s[1] - y, az = s[2] - z, d2 = ax * ax + ay * ay + az * az, q = Math.sqrt(d2) + 1e-4, f = (s[7] ? Math.max(0, -ay / q) * 0.9 + 0.1 : 1) / (d2 + s[6]), w = (s[3] * 0.4 + s[4] * 0.6) * f / q, b = s[5] * f / q;
+      c[0] += s[3] * f; c[1] += s[4] * f; c[2] += s[5] * f; d[0] += ax * w; d[1] += ay * w; d[2] += az * w; d[3] += ax * b; d[4] += ay * b; d[5] += az * b;
     }
-    col[o] = H(r); col[o + 1] = H(g); col[o + 2] = H(b); col[o + 3] = H(1);
-    dir[o] = H(dx / w); dir[o + 1] = H(dy / w); dir[o + 2] = H(dz / w); dir[o + 3] = H(1);
+    const w = c[0] * 0.4 + c[1] * 0.6; col[o] = rgb9e5(...c); for (let n = 0; n < 3; n++) { dirA[o * 4 + n] = 128.5 + 127 * d[n] / w; dirB[o * 4 + n] = 128.5 + 127 * d[3 + n] / c[2]; }
   }
-  const tex = d => {
-    const t = new THREE.Data3DTexture(d, nx, ny, nz);
-    t.format = THREE.RGBAFormat; t.type = THREE.HalfFloatType; t.minFilter = t.magFilter = THREE.LinearFilter;
-    t.wrapS = t.wrapT = t.wrapR = THREE.ClampToEdgeWrapping; t.needsUpdate = true; return t;
-  };
-  return { col: tex(col), dir: tex(dir) };
+  return { dim: [nx, ny, nz], col, dirA, dirB };
 }
 
 // Adds the light model to a MeshStandardMaterial / MeshPhysicalMaterial.
-// opts.lamps (default 1): weight of the lamp volume. opts.lampDiffuse: 0 when a baked lightmap already holds the lamps' diffuse light
-// (their highlights still come from here).
+// opts.lamps (default 1): weight of the light volume. A material with a lightmap takes only highlights and relief from it.
 // opts.extraPars / opts.afterNormal / opts.afterLights: GLSL hooks (world position is vBathPos). opts.uniforms: extra uniforms.
 export function patchMaterial(mat, lighting, opts = {}) {
-  const lampW = { value: opts.lamps ?? 1 }, lampD = { value: opts.lampDiffuse ?? 1 };
+  const lampW = { value: opts.lamps ?? 1 };
   mat.userData.lampWeight = lampW;
+  const near = ['fence', 'leda'].map(k => lighting.spots.findIndex(q => q.id === k));   // floodlights with ray-traced shadows
+  PATCHED.set(mat, true);
   mat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, lighting.uniforms, { uLampWeight: lampW, uLampDiffuse: lampD }, opts.uniforms || {});
+    sharpTextures(sh, opts.extraPars);
+    Object.assign(sh.uniforms, lighting.uniforms, RT_UNIFORMS, { uLampWeight: lampW }, opts.uniforms || {});
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\n' + (opts.vertexPars || ''))
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -268,34 +310,72 @@ export function patchMaterial(mat, lighting, opts = {}) {
           #endif
           vBathPos = (modelMatrix * bw).xyz; vBathN = normalize(mat3(modelMatrix) * bn); }
         ${opts.vertexMain || ''}`);
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight;\nuniform float uLampDiffuse;\n' + LIGHT_GLSL + (opts.extraPars || ''))
+    sh.fragmentShader = '#if defined(BATH_RT) && BATH_RT > 1\n#undef USE_ENVMAP\n#endif\n' + sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight, uEnvRef;\nfloat bathRelief = 1.0, bathLocal = 1.0;\n' + LIGHT_GLSL + RT_GLSL + (opts.extraPars || ''))
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + (opts.afterNormal || ''))
       .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
         {
           vec3 gN = normalize(vBathN) * (gl_FrontFacing ? 1.0 : -1.0);
+          #ifdef BATH_RT
+            float rtDist = distance(vBathPos, cameraPosition); rtShare = 1.0 - smoothstep(0.46, 0.55, material.roughness);
+            rtFetch(inverseTransformDirection(geometryNormal, viewMatrix), rtDist, vec2(dFdx(rtDist), dFdy(rtDist)));
+          #endif
           for (int i = 0; i < ${SPOT_N}; i++){
             vec3 L; float ds; float at = spotAtten(i, vBathPos, L, ds);
             if (at <= 1e-5) continue;
             float ndl = dot(gN, L);
             if (ndl <= -0.1) continue;
-            float s = spotShadowSoft(i, vBathPos + gN * (0.012 + 0.0016 * ds), 0.00002, vViewPosition.z > 42.0 ? 0.0 : 1.4);
+            #if defined(BATH_RT) && BATH_RT > 1
+              // traced shadows, one share for the two near floodlights and one for the others; far away and in faint light the atlas serves (LAMPS in rays.glsl.js)
+              float s, rv = i == ${near[0]} || i == ${near[1]} ? rtLit.x : rtLit.y, rw = rv < 0.0 ? 0.0 : smoothstep(0.03, 0.05, max(uSpotCol[i].r, uSpotCol[i].g) * at * max(ndl, 0.0)) * (1.0 - smoothstep(0.8, 1.0, rtDist / uRtShift.w));
+              s = rw < 1.0 ? spotShadowSoft(i, vBathPos + gN * (0.012 + 0.0016 * ds), 0.00002, vViewPosition.z > 42.0 ? 0.0 : 1.4) : 0.0;
+              if (rw > 0.0) s = mix(s, rv * visitorShadow(i, vBathPos) * smoothstep(-0.02, 0.05, ndl), rw);
+            #else
+              float s = spotShadowSoft(i, vBathPos + gN * (0.012 + 0.0016 * ds), 0.00002, vViewPosition.z > 42.0 ? 0.0 : 1.4);
+            #endif
             if (s <= 0.0) continue;
             directLight.color = uSpotCol[i] * at * s;
             directLight.direction = (viewMatrix * vec4(L, 0.0)).xyz;
             RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
           }
-          vec3 ld; vec3 li = lampLight(vBathPos + gN * 0.4, ld) * uLampWeight;
-          float dl = clamp(length(ld), 0.0, 1.0);
-          if (dl > 0.02){
-            directLight.color = li * dl * dl;
-            directLight.direction = normalize((viewMatrix * vec4(ld, 0.0)).xyz);
+          // everything else: lamps, sky, windows, glowing water, light sent back by walls and ground
+          vec3 wN = normalize((vec4(geometryNormal, 0.0) * viewMatrix).xyz), vc = volAt(vBathPos + gN * 0.3);
+          vec3 li = textureLod(uLampVol, vc, 0.0).rgb * (uLampGain * uLampWeight), ld = volDir(textureLod(uLampDir, vc, 0.0).xyz);
+          bathLocal = clamp(dot(li, vec3(0.3, 0.6, 0.1)) / uEnvRef, 0.15, 1.6);
+          #ifdef USE_LIGHTMAP
+            bathRelief = clamp(volLobe(ld, wN) / max(volLobe(ld, gN), 0.05), 0.35, 1.9);   // the lightmap knows the flat surface only: turn the light by the normal map
+          #else
+            float lw = volLobe(ld, wN), lb = volLobe(volDir(textureLod(uLampDirB, vc, 0.0).xyz), wN);
+            irradiance += li * 0.25 * vec3(lw, mix(lw, lb, 0.25), lb);
+          #endif
+          float dl = length(ld);
+          #if defined(BATH_RT) && BATH_RT > 1
+            dl = 0.0;                              // mirror rays and shadow rays see the lamps themselves
+          #elif defined(BATH_RT)
+            li *= 1.0 - rtShare;
+          #endif
+          if (dl > 0.05){                          // highlight of the nearest lamps
+            directLight.color = li * dl * dl; directLight.direction = normalize((viewMatrix * vec4(ld, 0.0)).xyz);
             vec3 keep = reflectedLight.directDiffuse;
             RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-            reflectedLight.directDiffuse = mix(keep, reflectedLight.directDiffuse, uLampDiffuse);
+            reflectedLight.directDiffuse = keep;
           }
-          irradiance += li * (1.0 - dl * dl) * 0.35 * uLampDiffuse;
         }`)
+      .replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance += lightMapIrradiance * bathRelief;') + `
+        #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+          iblIrradiance = vec3(0.0);               // the environment map is one picture from one place: good for reflections, not for soft light in corners
+          radiance *= bathLocal;
+        #endif`)
+      .replace('#include <lights_fragment_end>', `
+        #ifdef BATH_RT
+          #if BATH_RT > 1                        // see the head of js/rt/live.js for who brings which light
+            irradiance = max(irradiance * rtOpen + PI * rtDiffuse, 0.0); radiance = rtMirror;
+          #endif
+          #if BATH_RT < 2
+            radiance = mix(radiance, rtMirror, rtShare);
+          #endif
+        #endif
+        #include <lights_fragment_end>`)
       .replace('#include <opaque_fragment>', (opts.afterLights || '') + `
         outgoingLight = min(outgoingLight, vec3(4000.0));   // a mirror-smooth wet stone can exceed what a half float holds; one infinite pixel would spread through MSAA and mip levels
         #include <opaque_fragment>`);
@@ -308,3 +388,15 @@ export function patchMaterial(mat, lighting, opts = {}) {
   return mat;
 }
 const CODE = new Map();
+// The picture is drawn smaller than the screen and put together over several pictures (taa.js), so textures have to come from a finer level
+// than the drawn size asks for. Lookups that a material has replaced by its own are left alone.
+function sharpTextures(sh, more = '') {
+  let hit = false;
+  for (const [chunk, a, b] of [['map_fragment', 'texture2D( map, vMapUv )', 'texture2D( map, vMapUv, uMipBias )'], ['normal_fragment_maps', 'texture2D( normalMap, vNormalMapUv )', 'texture2D( normalMap, vNormalMapUv, 0.6 * uMipBias )'],
+    ['roughnessmap_fragment', 'texture2D( roughnessMap, vRoughnessMapUv )', 'texture2D( roughnessMap, vRoughnessMapUv, uMipBias )']]) {
+    const inc = `#include <${chunk}>`; if (!sh.fragmentShader.includes(inc)) continue;
+    hit = true; sh.fragmentShader = sh.fragmentShader.replace(inc, () => THREE.ShaderChunk[chunk].replaceAll(a, b));
+  }
+  if (!hit) return; sh.uniforms.uMipBias = FRAME_UNIFORMS.uMipBias;
+  if (!/uniform float uMipBias/.test(sh.fragmentShader + more)) sh.fragmentShader = 'uniform float uMipBias;\n' + sh.fragmentShader;
+}
