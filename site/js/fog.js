@@ -22,6 +22,7 @@ export { FOG_APPLY_GLSL };
 const GLOBE_N = 10;                 // lamp globes that get a halo in closed form
 const TOP = 9.0;                    // metres above the water where the last rags vanish; the volume ends there
 const PLAN = { x: 80, z: 72, nx: 320, nz: 144 };   // map of the distance to the water's edge: |x| 0..80, z -36..36
+const P_LOW_REACH = 0.0042;          // see uLowReach
 const SIGMA = 0.55;                 // extinction per metre that the brightest value in the volume stands for
 const LIFE = 3.5;                   // seconds that one generation of wisps lives
 const RAYS = 400000;                // most rays the march sends: steam is soft, on a large screen its picture need not grow with the screen (but a cell never covers more than 4 x 4 pixels of the depth picture: the march looks at no more)
@@ -187,6 +188,7 @@ uniform vec3 uSkyAmb;
 uniform vec3 uBeam[${SPOT_N}];             // colour x strength of each floodlight in the steam
 uniform vec4 uToLamp[${SPOT_N}];           // direction from the eye to each floodlight, w = 1 when it is on
 uniform float uReach[${SPOT_N}];           // the low lamps are drawn with a flatter falloff, so their shafts reach across the pool
+uniform float uLowReach[${SPOT_N}];        // the same for the fog that lies on the water far from a floodlight on the wing: where its beam comes down flat it lights the bank white-gold
 uniform float uHaze;                   // droplets between the wisps, per metre
 uniform vec3 uLens[${SPOT_N}];             // xy radius of the lamp's glass in shadow map units, z 1 / distance of what stands before it
 uniform float uWiden[${SPOT_N}];
@@ -257,11 +259,13 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
   if (cone > 0.0 && q.w > 0.0){
     // Close to the lens the inverse square would burn out into a ball and hide the shafts, so the steam sees a softer
     // source and gets that energy back at 6-25 m, where the shadows hang.
-    vec3 E = uBeam[i] * (cone * uGain.x * (1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2) / (d2 + 18.0));
     float c = dot(l, v), off = max(1.0 - c, 0.0);
+    float lowReach = uLowReach[i] * (1.0 - smoothstep(0.5, 1.7, p.y - uWaterY)) * smoothstep(27.0, 37.0, ds) * smoothstep(0.3, 0.75, c);      // the lowest 1.5 m over the water, more than 30 m from the lamp, seen towards it: from beside or behind the fog stays as it was
+    float base = 1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2, more = lowReach * d2;
+    vec3 E = uBeam[i] * (cone * uGain.x * (base + more) / (d2 + 18.0));
     float fwd = 1.0 / (1.0 + uPhase.y * off), back = 1.0 / (1.0 + 2.0 * (1.0 + c));
     float phase = uPhase.x * fwd * fwd + uPhase.z * back * back + uPhase.w;
-    vec3 X = mix(E, vec3(1.14, 0.97, 0.70) * dot(E, LUMA), 0.10) * phase;     // light that bounces about in the steam loses colour
+    vec3 X = mix(E, vec3(1.14, 0.97, 0.70) * dot(E, LUMA), 0.10 + 0.50 * more / (base + more)) * phase;     // light that bounces about in the steam loses colour, most in the bank on the water
     float top = max(X.r, max(X.g, X.b));
     X *= broad / (1.0 + 0.8 * top);               // never white: detail and shadows survive next to a floodlight
     float ahead = dot(X, LUMA) * uPhase.x * fwd * fwd / phase;                    // the part that droplets pass on in nearly the direction of the beam
@@ -451,7 +455,7 @@ void main(){
     mat3x2 glass = mat3x2(sqrt(u) * d0, sqrt(fract(u + 0.3333)) * d1, sqrt(fract(u + 0.6667)) * d2);
     vec2 body = max(vec2(uVisLights.x < 0 ? 1.0 : ownShadow(uVisLights.x, p), uVisLights.y < 0 ? 1.0 : ownShadow(uVisLights.y, p)), vec2(solid));
     vec4 live = uLiveN > 0 ? liveAll(p) : vec4(1.0);                         // the guests: looked up once per point, picked per floodlight
-    float lowFog = 1.0 - smoothstep(0.6, 2.2, p.y - uWaterY), deep = mix(V.g, 0.6 * V.g + 0.4 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.2 * lowFog * smoothstep(0.08, 0.30, dense));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
+    float lowFog = 1.0 - smoothstep(0.6, 2.2, p.y - uWaterY), deep = mix(V.g, 0.4 * V.g + 0.6 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.2 * lowFog * smoothstep(0.08, 0.30, dense));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
     vec3 seen = vec3(0.0);                                                   // floodlight that arrives, floodlight that is blocked, and the blocked share of lamps behind or beside the viewer
     if (t > r0.x && t < r0.y) beam(0, false, p, v, cut, deep, broad, glow, body, live, glass, L, seen);
     if (t > r1.x && t < r1.y) beam(1, false, p, v, cut, 0.5 + 0.5 * V.a, broad, glow, body, live, glass, L, seen);
@@ -575,7 +579,7 @@ export class Fog {
     this.march = pass(MARCH, {
       ...L, ...shared, tDepth: { value: null }, uBlue: { value: blue }, uVol: { value: null }, uDetail: { value: detailNoise(lo) }, uWaterY: water, uWind: wind, uPlan: { value: plan.map }, uBox: box, uRing: { value: v2().set(plan.cx, plan.R ** 2) }, uGlow: { value: Array.from({ length: SPOT_N }, v3) }, uAureole: { value: v3().set(552, 0, 0) }, uFar: { value: this.far }, uScreen: { value: v4() },
       uSubpixel: { value: v2() }, uSeed: { value: v4() }, uSteps: { value: 32 }, uLook: { value: v4(1, 1, 0.4, 0) }, uPhase: { value: v4() }, uGain: { value: v4() }, uInk: { value: 0 }, uDeep: { value: v4(0.75, 0.03, 0.7, 0) }, uNight: { value: 0 }, uReachFine: { value: 26 }, uSkyAmb: { value: v3() },
-      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uVisLights: { value: v2() }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
+      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uLowReach: { value: layout.spots.map(s => s.id === 'wing_r' ? P_LOW_REACH : 0) }, uVisLights: { value: v2() }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
     });
     this.filter = new FogResolve(renderer); this.resolve = this.filter.material; this.raw = this.filter.raw;
     this.scene = new THREE.Scene(); this.cam = new THREE.Camera();

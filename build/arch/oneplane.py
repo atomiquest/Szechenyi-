@@ -26,6 +26,7 @@ from numba import njit
 import coplanar as C
 GAP = .0035
 SAME = os.environ.get('SAME', '1') == '1'       # the building: also two faces of ONE material (they differ in baked light and in the run of the texture). SAME=0 leaves those as they are
+LEAVE = ('flood_lens', 'flood_body', 'glass_lamp')      # never cut: the page draws the glow of a lamp from the faces of its lens (cut lenses of the two floodlights of a wing glowed as one blob)
 FORWARD = False      # ornaments on a wall of another material stay where they are for now: moved forward, the door sills of the Czigler wing (sheets 1 mm over the plinth) let
                      # an eye look under them into the house at their ends. They are listed by coplanar.py (0.5 m2 in all)
 LIFT = .008          # 8 mm less 2.2 mm that the pack may take: 5.8 mm, four steps of the depth buffer at 44 m, one step at 88 m
@@ -127,9 +128,11 @@ def decide(T, own, fine, mat, grid, node, gap=GAP, rank=KEEP, same=True, safe=Fa
     """-> who is cut: {part: {face of that part: [[covers], under]}}; ornaments on a wall of another material that should come forward, and those that only touch such a
     wall with a margin: {part: {face: {push, cov, under}}} each; what was found: {(rule, loser, keeper): area}"""
     i, j, ar, h, N, area = pairs(T, gap); first = np.searchsorted(own, np.arange(own.max()+2)); R = {m: k for k, m in enumerate(rank)}; plan = {}; lifts = {}; margins = {}; said = {}; pend = {}
-    under = lambda kl, kk, x: max(grid[kl]*.5 if node[kl] == node[kk] else grid[kl]*.75+grid[kk]*.75, (2 if narrow and mat[kl] != mat[kk] else 8)*abs(x), 2e-4)      # narrow (the building): under two materials a narrow rest (it would flicker); the test from the eye places watches the edges
+    under = lambda kl, kk, x: 0. if mat[kl] != mat[kk] and node[kl] == node[kk] and abs(x) < 5e-5 else max(      # two materials in ONE plane of one object: the rest ends exactly at the edge of the face that stays (both corners round alike). A rest of 1 mm under it shows in the page as a thin pale line
+        grid[kl]*.5 if node[kl] == node[kk] else grid[kl]*.75+grid[kk]*.75, (2 if narrow and mat[kl] != mat[kk] else 8)*abs(x), 2e-4)      # narrow (the building): under two materials a narrow rest (it would flicker); the test from the eye places watches the edges
     for q in range(len(i)):
         a, b = int(i[q]), int(j[q]); ka, kb = own[a], own[b]; larger = a if area[a] > area[b]*(1+1e-9) else b; lift = None
+        if mat[ka] in LEAVE or mat[kb] in LEAVE: continue
         if not same and mat[ka] == mat[kb]: said[('same material, left', ka, kb)] = said.get(('same material, left', ka, kb), 0.)+ar[q]; continue
         if safe and abs(h[q]) > .75*(grid[ka]+grid[kb])+5e-4: said[('a real distance that the pack keeps, left', ka, kb)] = said.get(('a real distance that the pack keeps, left', ka, kb), 0.)+ar[q]; continue
         if abs(h[q]) > 3e-4:

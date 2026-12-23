@@ -452,7 +452,13 @@ def terrace_base(prims):
 def one_plane(prims):
     import oneplane
     import coplanar; W = os.path.dirname(os.path.abspath(__file__))+'/'; E = coplanar.eyes(json.load(open(W+'../layout_v4.json')), json.load(open(W+'colliders_before4.json')))     # where the visitor's eye can be
-    print('  grates: %d corners raised' % grates(prims)); terrace_rims(prims); terrace_base(prims); return oneplane.building(prims, eyes=E)
+    print('  grates: %d corners raised' % grates(prims)); area = oneplane.building([p for p in prims if not p.node.startswith('balustrade_terrace')], eyes=E)
+    # The deck terrace (both objects) is taken as it is in build/bake/arch_raw_r5.glb: the model the visitor has seen and found clean (base of grey blocks, rims of the hidden
+    # slabs cut back). The general cut left a 1 mm rest of the pale wall under the top of the blocks there, which the page shows as a thin line, and terrace_base() made a
+    # lighter patch; both functions stay here for a later, careful pass. KEEP arch_raw_r5.glb: the first version of this step, which made it, is not in this file any more.
+    for p, q in zip(prims, Glb(W+'../bake/arch_raw_r5.glb').prims()):
+        if p.node.startswith('balustrade_terrace'): assert (p.node, p.mat) == (q.node, q.mat); p.P, p.N, p.U, p.L, p.I = q.P, q.N, q.U, q.L, q.I; p.cut = 10**9
+    return area
 
 # ================================================================== what the walker bumps into
 LAMPS4 = [(x, z) for x in (24.9, -24.9) for z in (-5.35, 5.35)]        # the four twin lamps on the inner banks of the half pools; their stone feet are props ('lamp_base')
