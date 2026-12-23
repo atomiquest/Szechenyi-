@@ -15,6 +15,7 @@ import { FRAME } from './frame.js';
 import { localLights } from './local_lights.js';
 import { POOL_GLSL as MAP_GLSL, POOL_UNIFORMS, drawPoolMap, insideOf, polyEdge } from './poolmap.js';
 import { FAN, fans, fanReach } from './fountains.js';
+import { VIEWS } from './scene_data.js';
 
 const G = 9.81;
 const f = x => { const s = String(+(+x).toFixed(5)); return /[.e]/.test(s) ? s : s + '.0'; };   // number -> GLSL float
@@ -1076,8 +1077,9 @@ function floatingLeaves(lighting, pools, time) {
       gl_Position = projectionMatrix * viewMatrix * vec4(vBathPos, 1.0); }` });
   const list = []; for (const [name, count] of [['swim', 26], ['leisure', 9], ['thermal', 6]]) { const P = pools[name].pts, x = P.map(p => p[0]), z = P.map(p => p[1]), x0 = Math.min(...x), z0 = Math.min(...z), w = Math.max(...x) - x0, d = Math.max(...z) - z0;
     for (let i = 0, t = 0; i < count && t < 4000; t++) { const X = x0 + R() * w, Z = z0 + R() * d, free = r => [[r, 0], [-r, 0], [0, r], [0, -r]].every(o => insideOf(P, X + o[0], Z + o[1])); if (!free(0.35) || (i % 2 && free(1.6)) || ROPE_Z.some(k => name === 'swim' && Math.abs(Z - k) < 0.4)) continue; list.push([X, Z]); i++; } }       // half of them near the walls
-  const o = new THREE.InstancedMesh(g, mat, list.length), c = new THREE.Color(), tone = [[0.115, 0.066, 0.026], [0.075, 0.044, 0.022], [0.165, 0.105, 0.032], [0.045, 0.029, 0.018]];
-  list.forEach(([X, Z], i) => { const s = 0.045 + 0.035 * R(); o.setMatrixAt(i, M.compose(T.set(X, LAYOUT.water_y + 0.004, Z), Q.setFromAxisAngle(up, R() * 6.283), S.set(s, s, s))); o.setColorAt(i, c.setRGB(...tone[i % 4])); });
+  const stand = VIEWS.filter(v => v.water).map(v => v.pos), keep = list.filter(([X, Z]) => stand.every(p => (X - p[0]) ** 2 + (Z - p[2]) ** 2 > 16));      // none right before the eyes of someone who stands in the water: from there a leaf is a black blot
+  const o = new THREE.InstancedMesh(g, mat, keep.length), c = new THREE.Color(), tone = [[0.115, 0.066, 0.026], [0.075, 0.044, 0.022], [0.165, 0.105, 0.032], [0.045, 0.029, 0.018]];
+  keep.forEach(([X, Z], i) => { const s = 0.045 + 0.035 * R(); o.setMatrixAt(i, M.compose(T.set(X, LAYOUT.water_y + 0.004, Z), Q.setFromAxisAngle(up, R() * 6.283), S.set(s, s, s))); o.setColorAt(i, c.setRGB(...tone[i % 4])); });
   o.name = 'floatingLeaves'; o.frustumCulled = false; o.renderOrder = 4; return o;
 }
 

@@ -227,7 +227,7 @@ html.touch, html.touch body { overscroll-behavior: none; touch-action: none; use
 @media (max-width: 380px) { .views-strip button { padding: 0 12px 1px; } }
 @media (max-height: 420px) { .caption { font-size: 14px; } }
 /* Low windows (a side panel, a phone on its side): the title starts at the top, the credit keeps clear of the button. */
-@media (max-height: 480px) {
+@media (max-height: 480px), (max-height: 600px) and (max-width: 700px) {
   .title-text { top: 14px; transform: none; }
   .title h1 { font-size: clamp(32px, 15.5vh, 84px); }
   .title-intro { margin-top: 10px; font-size: 15px; } .title-slot { margin-top: 14px; }
