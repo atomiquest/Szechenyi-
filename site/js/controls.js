@@ -48,7 +48,7 @@ function defaultColliders(layout, given) {
   const box = [], circle = [], seg = [];
   for (const s of layout.statues) box.push([s.x - 0.7, s.z - 0.7, s.x + 0.7, s.z + 0.7]);
   if (!layout.version) box.push([-14.3, -11.8, 14.3, -9.2]);
-  else { box.push([-12.6, -12.3, 12.6, -10.4]); for (const s of [1, -1]) { box.push([s * 12.6, -10.4, s * 9.6, -9.0].map((v, i, a) => i === 0 ? Math.min(a[0], a[2]) : i === 2 ? Math.max(a[0], a[2]) : v)); circle.push([s * layout.platform.drum[0], 0, 0.95]); } for (const [x, z, r] of layout.fountains) circle.push([x, z, r + 0.1]); for (const [x, z] of layout.showers || layout.lamps_low || []) circle.push([x, z, 0.3]); for (const [x, z, r] of layout.planters || []) circle.push([x, z, r + 0.1]); }
+  else { box.push([-12.6, -12.3, 12.6, -10.4]); for (const s of [1, -1]) { box.push([s * 12.6, -10.4, s * 9.6, -9.0].map((v, i, a) => i === 0 ? Math.min(a[0], a[2]) : i === 2 ? Math.max(a[0], a[2]) : v)); circle.push([s * layout.platform.drum[0], 0, layout.platform.lip_r + 0.05]); } for (const [x, z, r] of layout.fountains) circle.push([x, z, r + 0.1]); for (const [x, z] of layout.showers || layout.lamps_low || []) circle.push([x, z, 0.3]); for (const [x, z, r] of layout.planters || []) circle.push([x, z, r + 0.1]); }
   for (const [x, z] of layout.lamps) circle.push([x, z, 0.45]);
   for (const [x, z] of layout.urns) circle.push([x, z, 0.5]);
   for (const [x, z] of layout.pavilions) circle.push([x, z, 1.1]);
@@ -69,7 +69,8 @@ export class Walker {
     this.nearPool = null; this.floorY = 0; this.enabled = true;
     this.reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.sensitivity = 1; this.invertY = false; this.walkSpeed = 1.7; this.runSpeed = 4.0;
-    this.zoom = 0; this._zoomHeld = false;                                   // 0..1: the right mouse button brings things closer
+    this.zoom = 0; this._zoomHeld = false; this._pinch = 0;                  // 0..1: the right mouse button, or two fingers, bring things closer
+    this._fingers = new Map(); this._spin = 0;                               // touch: who is on the glass and what for; how fast a flick still turns the head (radians per second)
     this.keys = new Set(); this.waveHeld = new Set(); this.axis = { x: 0, y: 0 };
     this.stick = { active: false, x0: 0, y0: 0, dx: 0, dy: 0 };
     // How the head is steered with a mouse. locked: the browser hides the cursor and hands over raw movement (as in a first-person
@@ -233,7 +234,8 @@ export class Walker {
   // pos: [x, y, z] or Vector3. In a pool only if water names one, or if pos lies in one with y below 0.9; otherwise the
   // visitor stands on the nearest free spot of the paving.
   // look: point to face. duration > 0 flies there instead of cutting (never with reduced motion).
-  teleport({ pos, look, yaw, pitch, water, duration = 0 }) {
+  // zoom: 0..1, how far the view is zoomed in at first (touch: two fingers change it).
+  teleport({ pos, look, yaw, pitch, water, duration = 0, zoom = 0 }) {
     const P = Array.isArray(pos) ? new THREE.Vector3(...pos) : pos.clone(), before = this.inWater, from = this.camera.position.clone(), y0 = this.yaw, p0 = this.pitch;
     let pool = typeof water === 'string' && this.layout.pools[water] ? water : null;
     if (!pool && water !== false && P.y < 0.9) for (const k in this.layout.pools) if (poolEdge(this.layout.pools[k], P.x, P.z).d < -0.05) pool = k;
@@ -247,14 +249,14 @@ export class Walker {
       const y1 = this.yaw, p1 = this.pitch; this.yaw = y0; this.pitch = p0;
       this._glide = { t: 0, dur: duration, from, a: null, to: new THREE.Vector3(x, ey, z), y: t => from.y + (ey - from.y) * smooth(t), mark: 2, land() {}, end() {}, turn: [y0, y0 + wrap(y1 - y0), p0, p1] };
     }
-    this.waveHeld.clear(); this.waving = 0;
+    this.waveHeld.clear(); this.waving = 0; this._spin = 0; if (this._pinch !== zoom) { this._pinch = this.zoom = zoom; this.emit('zoom', zoom); }
     if (pool !== before) this.emit(pool ? 'enterWater' : 'leaveWater', { pool: pool || before, x, z, strength: 0, silent: true });
     this._place(0); this.emit('teleport', { pool });
   }
 
   setWave(on, who = 'api') { on ? this.waveHeld.add(who) : this.waveHeld.delete(who); }
   look(dx, dy) { this.tYaw -= dx; this.tPitch = clamp(this.tPitch - dy, -1.45, 1.45); }
-  release() { this.keys.clear(); this.waveHeld.clear(); this._stickEnd(); this._zoomHeld = false; this._ptr = null; }
+  release() { this.keys.clear(); this.waveHeld.clear(); this._stickEnd(); this._zoomHeld = false; this._ptr = null; this._fingers.clear(); this._spin = 0; }
 
   // ---------------------------------------------------------------- frame
   update(dt) {
@@ -266,9 +268,11 @@ export class Walker {
     if (K.has('PageUp')) this.tPitch = clamp(this.tPitch + dt, -1.45, 1.45); if (K.has('PageDown')) this.tPitch = clamp(this.tPitch - dt, -1.45, 1.45);
     if (g?.turn) { const s = smooth(clamp(g.t / g.dur, 0, 1)); this.yaw = this.tYaw = g.turn[0] + (g.turn[1] - g.turn[0]) * s; this.pitch = this.tPitch = g.turn[2] + (g.turn[3] - g.turn[2]) * s; }
     if (this.free && this._ptr) this._edgeTurn(dt);
-    const lk = this._touchLook ? damp(14, dt) : 1;                              // a mouse steers the head directly, without any lag
+    if (this._spin) { this.tYaw += this._spin * dt; this._spin *= Math.exp(-4.2 * dt); if (Math.abs(this._spin) < 0.03) this._spin = 0; }
+    if (this._pinch && this.stick.active && Math.hypot(this.stick.dx, this.stick.dy) > 0.3) { this._pinch *= Math.exp(-1.1 * dt); if (this._pinch < 0.03) this._pinch = 0; this.emit('zoom', this._pinch); }      // whoever walks on wants to see where
+    const lk = this._touchLook ? damp(22, dt) : 1;                              // a mouse steers the head directly, without any lag
     this.yaw += (this.tYaw - this.yaw) * lk; this.pitch += (this.tPitch - this.pitch) * lk;
-    const z = this._zoomHeld && this.enabled ? 1 : 0; this.zoom += (z - this.zoom) * damp(9, dt); if (Math.abs(z - this.zoom) < 0.002) this.zoom = z;
+    const z = this._zoomHeld && this.enabled ? 1 : this._pinch; this.zoom += (z - this.zoom) * damp(this._pinch ? 16 : 9, dt); if (Math.abs(z - this.zoom) < 0.002) this.zoom = z;
 
     let ix = this.axis.x + this.stick.dx, iy = this.axis.y - this.stick.dy;
     if (K.has('KeyD')) ix++; if (K.has('KeyA')) ix--; if (K.has('KeyW') || K.has('ArrowUp')) iy++; if (K.has('KeyS') || K.has('ArrowDown')) iy--;
@@ -355,21 +359,22 @@ export class Walker {
     on(d, 'contextmenu', e => e.preventDefault());
 
     // Moving the mouse turns the head, no button needed. A click on the picture asks for the mouse (pointer lock).
+    const coarse = matchMedia('(pointer: coarse)').matches, finger = e => e.pointerType === 'touch' || (coarse && e.pointerType === 'pen');
     on(d, 'pointerdown', e => {
       if (!this.enabled) return; d.focus?.({ preventScroll: true });
-      if (e.pointerType === 'touch') { this._touchDown(e); return; }
+      if (finger(e)) { this._touchDown(e); return; }
       if (e.button === 2) { this._zoomHeld = true; return; }
       if (e.button === 0 && !this.locked) this.engage();
     });
     on(d, 'pointermove', e => {
-      if (e.pointerType === 'touch') { this._touchMove(e); return; }
+      if (finger(e)) { this._touchMove(e); return; }
       if (this.locked) return;
       const q = this._ptr; this._ptr = { x: e.clientX, y: e.clientY };
       if (this.free && q && this.enabled) this._mouse(e.clientX - q.x, e.clientY - q.y);
     });
-    const up = e => { if (e.pointerType === 'touch') this._touchUp(e); };
+    const up = e => { if (finger(e)) this._touchUp(e); };
     on(d, 'pointerup', up); on(d, 'pointercancel', up); on(d, 'lostpointercapture', up);
-    on(d, 'pointerleave', e => { if (e.pointerType !== 'touch') this._ptr = null; });       // over a button or outside: the head rests
+    on(d, 'pointerleave', e => { if (!finger(e)) this._ptr = null; });       // over a button or outside: the head rests
     on(window, 'mouseup', e => { if (e.button === 2) this._zoomHeld = false; });
     on(document, 'mousedown', e => { if (this.locked && e.button === 2) this._zoomHeld = true; });
     on(document, 'mousemove', e => { if (this.locked && this.enabled && Math.abs(e.movementX) < 500 && Math.abs(e.movementY) < 500) this._mouse(e.movementX, e.movementY); });   // some drivers report a wild jump now and then
@@ -407,19 +412,37 @@ export class Walker {
     this.lockRefused = true; this._setFree(true); this.emit('lockRefused');
   }
 
+  // Touch. One finger on the left half walks: a stick appears where it lands. One on the right half looks around. Two fingers that land together,
+  // or side by side on the right half, look closer: spread them, or draw them together to step back.
   _touchDown(e) {
     try { this.dom.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
-    if (e.clientX < innerWidth / 2 && !this.stick.active) { this.stick = { active: true, id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, full: false }; this.emit('stick', this.stick); }
-    else if (!this._lt) this._lt = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    const F = this._fingers, now = performance.now(), q = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: now, at: now, v: 0, role: '' }, right = e.clientX >= innerWidth / 2; this._spin = 0;
+    if ([...F.values()].some(o => o.role === 'pinch')) return; F.set(q.id, q);
+    const mate = [...F.values()].find(o => o !== q && o.role && ((now - o.t < 260 && Math.hypot(o.x - o.x0, o.y - o.y0) < 18) || (right && o.role === 'look' && o.x0 >= innerWidth / 2)));
+    if (mate) { if (mate.role === 'walk') this._stickEnd(); mate.role = q.role = 'pinch'; this._pair = { a: mate, b: q, d: Math.max(30, Math.hypot(mate.x - q.x, mate.y - q.y)), m: 1 - 0.6 * this.zoom }; }
+    else if (!right && !this.stick.active) { q.role = 'walk'; this.stick = { active: true, id: q.id, x0: q.x, y0: q.y, dx: 0, dy: 0, full: false }; this.emit('stick', this.stick); }
+    else if (![...F.values()].some(o => o.role === 'look')) q.role = 'look';
   }
   _touchMove(e) {
-    const s = this.stick, l = this._lt;
-    if (s.active && s.id === e.pointerId) {
-      const R = 52, x = (e.clientX - s.x0) / R, y = (e.clientY - s.y0) / R, n = Math.hypot(x, y), k = n > 1 ? 1 / n : 1, dead = n < 0.12 ? 0 : 1;
+    const s = this.stick, q = this._fingers.get(e.pointerId); if (!q) return; const dx = e.clientX - q.x, dy = e.clientY - q.y, now = performance.now(), k = this._rad(); q.x = e.clientX; q.y = e.clientY;
+    if (q.role === 'walk') {
+      const R = 52, x = (q.x - s.x0) / R, y = (q.y - s.y0) / R, n = Math.hypot(x, y), k = n > 1 ? 1 / n : 1, dead = n < 0.12 ? 0 : 1;
       s.dx = x * k * dead; s.dy = y * k * dead; s.full = n > 1.5; this.emit('stick', s);       // pushing well past the ring = faster
-    } else if (l && l.id === e.pointerId) { const k = this._rad() * 1.5; this._touchLook = true; this.look(-(e.clientX - l.x) * k, -(e.clientY - l.y) * k); l.x = e.clientX; l.y = e.clientY; }
+    } else if (q.role === 'look') {                  // slow: exact, as if one held the picture; quick: a short swipe of the thumb turns far
+      const v = Math.abs(dx) / Math.max(now - q.at, 4), g = 1.25 + 1.75 * clamp((v - 0.25) / 1.4, 0, 1), turn = dx * k * g; q.v += ((now - q.at > 80 ? 0 : turn / Math.max(now - q.at, 4) * 1000) - q.v) * 0.5; q.at = now;
+      this._touchLook = true; this.look(-turn, -dy * k * 1.25);
+    } else if (q.role === 'pinch') {
+      const { a, b, d, m } = this._pair, z = clamp((1 - m * d / Math.max(30, Math.hypot(a.x - b.x, a.y - b.y))) / 0.6, 0, 1); this._pinch = z < 0.04 ? 0 : z; this._touchLook = true; this.look(-dx * k * 0.5, -dy * k * 0.5); this.emit('zoom', this._pinch);
+    }
   }
-  _touchUp(e) { if (this.stick.active && this.stick.id === e.pointerId) this._stickEnd(); if (this._lt?.id === e.pointerId) this._lt = null; }
+  _touchUp(e) {
+    const F = this._fingers, q = F.get(e.pointerId); if (!q) return; F.delete(e.pointerId);
+    if (q.role === 'walk') this._stickEnd();
+    else if (q.role === 'look') { if (!this.reduced && performance.now() - q.at < 60 && Math.abs(q.v) > 0.6) this._spin = clamp(q.v, -3.2, 3.2); }                 // the head swings on after a flick
+    else if (q.role === 'pinch') { const o = q === this._pair.a ? this._pair.b : this._pair.a; if (F.has(o.id)) { o.role = 'look'; o.at = performance.now(); o.v = 0; } this._pair = null; }
+  }
+  // Back to the ordinary view.
+  unzoom() { this._pinch = 0; this.emit('zoom', 0); }
   _stickEnd() { if (!this.stick.active) return; this.stick = { active: false, x0: 0, y0: 0, dx: 0, dy: 0, full: false }; this.emit('stick', this.stick); }
 
   dispose() { for (const [t, e, f, o] of this._l || []) t.removeEventListener(e, f, o); if (document.pointerLockElement === this.dom) document.exitPointerLock(); }

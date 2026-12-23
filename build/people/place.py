@@ -3,6 +3,7 @@ Rules: nobody on stairs with rails, under the fountain, in the free zones of the
 0.44 m distance (couples closer); copies of one figure stay far apart. Facing 0 looks along +Z. Names d*: on the deck."""
 import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 import json, sys, re, math, os, numpy as np
+if sys.argv[1:2] == ['4']: import crowd_place; crowd_place.run(); sys.exit()                 # the true plan has a script of its own; what follows is for plan 1 (and shows how plan 4 was filled at first)
 W = ROOT+'/'; PLAN = sys.argv[1]; info = json.load(open(W + 'build/people/cache/looks.json')); rng = np.random.default_rng(11); L = json.load(open(W + ('build/layout.json' if PLAN == '1' else 'build/layout_v4.json'))); D2R = math.pi / 180
 FREE = ['m3', 'm4', 'm5', 'm8', 'm9', 'm10', 'w1', 'w5', 'w6', 'w7', 'w9', 'm2', 'w2', 'w8']            # stand in open water
 SEAT = ['m2', 'w2', 'w3', 'w7', 'm10', 'm8', 'w5', 'w9', 'm7', 'm3']                                    # sit on steps or a bench, arms in the water

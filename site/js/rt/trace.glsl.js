@@ -14,7 +14,7 @@
 // Uniforms: { ...lighting.uniforms, ...rtScene.uniforms }. Four texture units of its own, eight with the shadow atlas and the light volumes
 // (seven with #define RT_LEAN).
 // Written for Direct3D's compiler: one loop per walk, no derivatives, no texture() inside loops, a stack of plain uints.
-import { LIGHT_GLSL, SPOT_N } from '../lighting.js';
+import { LIGHT_GLSL, SPOT_N, BODY_N, STICK_N } from '../lighting.js';
 import LAYOUT from '../layout.js';
 import { WINDOW_SCALE } from './skin.js';
 import { GRID, WIDTH_LOG2, RT_MAT, FIRST_BAKED, MAT_N } from './unpack.js';
@@ -75,7 +75,7 @@ uniform highp sampler2DArray uRtTex;    // colour of the building, painted by it
 uniform highp sampler2DArray uRtLight;  // lightmaps: 0 ground, 1 walls
 uniform highp sampler2D uRtSky;         // the sky as an octahedral map, below it the pools from above
 uniform highp ivec3 uRtAt;              // first texel of the triangles, of their corners, of the vertices
-uniform vec4 uRtMat[${MAT_N * 2}];            // per material: light it gives off, sheen | roughness, metalness, kind, layer of the building (-1: colour stands in the vertices)
+uniform vec4 uRtMat[${MAT_N * 2}];            // per material: light it gives off (building: factor of its picture), sheen | roughness, metalness, kind, layer of the building (-1: colour stands in the vertices)
 uniform vec3 uRtEnv[6];                 // light from everywhere as the raster materials see it: irradiance on faces +x -x +y -y +z -z
 uniform vec4 uRtTexel;                  // texels per metre: colour of ground, walls; lightmap of ground, walls
 uniform float uRtLmScale, uEnvRef;
@@ -113,13 +113,38 @@ vec3 rtAmbient(vec3 p, vec3 n){
 }
 uvec2 rtVertex(uint i){ uvec4 v = texelFetch(uRtScene, rtAt(uint(uRtAt.z) + (i >> 1u)), 0); return (i & 1u) == 0u ? v.xy : v.zw; }
 
+// Guests who walk and swim are not in the tree: each is a ball (centre, radius), a colour of cloth (w: number of sticks + 32 x who he is) and rounded
+// sticks (from, radius, to, tone 0 skin, 1 cloth, 2 hair and dark things), new in every picture (walkers.js).
+uniform vec4 uRtBody[${BODY_N * (2 + 2 * STICK_N)}]; uniform int uRtBodyN;
+bool rtWalkers(vec3 ro, vec3 rd, inout float t, out vec3 n, out vec3 tone){
+  bool hit = false; n = -rd; tone = vec3(0.0);
+  for (int g = 0; g < ${BODY_N}; g++){
+    if (g >= uRtBodyN) break;
+    int at = g * ${2 + 2 * STICK_N}; vec4 ball = uRtBody[at], col = uRtBody[at + 1]; vec3 o = ro - ball.xyz; float ob = dot(o, rd), oc = dot(o, o) - ball.w * ball.w;
+    if (ob * ob - oc <= 0.0 || (oc > 0.0 && (ob > 0.0 || -ob - ball.w > t))) continue;
+    int who = int(col.w + 0.5), m = who & 31;
+    for (int k = 0; k < ${STICK_N}; k++){
+      if (k >= m) break;
+      vec4 A = uRtBody[at + 2 + k * 2], E = uRtBody[at + 3 + k * 2]; vec3 ba = E.xyz - A.xyz, oa = ro - A.xyz;
+      float bb = max(dot(ba, ba), 1e-6), bd = dot(ba, rd), bo = dot(ba, oa), a = max(bb - bd * bd, 1e-6), q = bb * dot(rd, oa) - bo * bd, h = q * q - a * (bb * dot(oa, oa) - bo * bo - A.w * A.w * bb);
+      if (h <= 0.0) continue;
+      float s = (-q - sqrt(h)) / a, y = bo + s * bd;
+      if (y <= 0.0 || y >= bb){ vec3 e = y <= 0.0 ? oa : ro - E.xyz; float u = dot(rd, e), v = u * u - dot(e, e) + A.w * A.w; if (v <= 0.0) continue; s = -u - sqrt(v); }      // the round ends
+      if (s <= 0.0 || s >= t) continue;                                      // a ray that starts inside belongs to his own skin
+      vec3 p = ro + rd * s - A.xyz; t = s; hit = true; n = normalize(p - ba * clamp(dot(p, ba) / bb, 0.0, 1.0)); liveSelf = who >> 5; tone = E.w < 0.5 ? vec3(0.42, 0.27, 0.20) : E.w < 1.5 ? col.rgb : vec3(0.03, 0.025, 0.02);
+    }
+  }
+  return hit;
+}
+
 bool rtHit(vec3 ro, vec3 rd, float tmax, out RtHit h){
   h.t = tmax; h.n = -rd; h.albedo = vec3(0.0); h.rough = 1.0; h.emit = vec3(0.0); h.irr = vec3(0.0); h.mat = -1;
   // The water is a flat plate. It needs no outline: everywhere else the ground lies above it.
   float t = tmax, tw = rd.y < -1e-5 ? (${f(LAYOUT.water_y)} - ro.y) / rd.y : -1.0;
   bool wet = tw > 0.0 && tw < tmax && abs(ro.x + rd.x * tw) < ${f(-POOL_MAP.x0)} && abs(ro.z + rd.z * tw) < ${f(-POOL_MAP.z0)};
   if (wet) t = tw;
-  vec2 bc; uint id = rtWalk(ro, rd, t, bc);
+  vec2 bc; uint id = rtWalk(ro, rd, t, bc); liveSelf = -1;
+  if (uRtBodyN > 0){ vec3 bn, tone; if (rtWalkers(ro, rd, t, bn, tone)){ if (dot(bn, rd) > 0.0) bn = -bn; h.t = t; h.n = rtGeoN = bn; h.rough = 0.6; h.mat = ${RT_MAT.skin}; h.albedo = tone; h.irr = rtAmbient(ro + rd * t + bn * 0.25, bn); return true; } }
   vec3 p = ro + rd * t;
   if (id == 0u){
     if (wet){ h.t = t; h.n = rtGeoN = vec3(0.0, 1.0, 0.0); h.rough = 0.05; h.mat = ${RT_MAT.water};
@@ -144,7 +169,7 @@ bool rtHit(vec3 ro, vec3 rd, float tmax, out RtHit h){
   if (M1.w >= 0.0){
     vec2 lm = (rtHalves(v0.x) * w.x + rtHalves(v1.x) * w.y + rtHalves(v2.x) * w.z) / 65535.0; bool wall = M1.w > 0.5;
     vec2 lod = log2(max(t * rtCone * (wall ? uRtTexel.yw : uRtTexel.xz), vec2(1.0)));
-    col = textureLod(uRtTex, vec3(lm, M1.w), lod.x).rgb;
+    col = textureLod(uRtTex, vec3(lm, M1.w), lod.x).rgb * M0.rgb;
     h.irr = textureLod(uRtLight, vec3(lm, M1.w), lod.y).rgb * uRtLmScale;
   } else { vec4 c = rtBytes(v0.x) * w.x + rtBytes(v1.x) * w.y + rtBytes(v2.x) * w.z; col = c.rgb; h.irr = rtAmbient(pv, n) * c.a; }
   if (M1.z > ${f(RT_KIND.window - 0.5)}){ h.emit = col * ${f(WINDOW_SCALE)}; col = vec3(0.0); }
@@ -166,6 +191,6 @@ vec3 rtFloods(vec3 p, vec3 n){
   }
   return E;
 }
-vec3 rtShade(RtHit h, vec3 p, vec3 rd){ return h.emit + h.albedo / RT_PI * (h.irr + rtFloods(p, h.n)); }     // water, lamps and windows have no albedo
+vec3 rtShade(RtHit h, vec3 p, vec3 rd){ liveNow = uLiveN > 0 ? liveAll(p) : vec4(1.0); return h.emit + h.albedo / RT_PI * (h.irr + rtFloods(p, h.n)); }     // water, lamps and windows have no albedo
 #endif
 `;

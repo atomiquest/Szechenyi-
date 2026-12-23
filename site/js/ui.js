@@ -1,6 +1,7 @@
 // Title screen, captions, viewpoints, panel "Light and steam", touch controls. Plain DOM over the canvas; styles in ui.css, words in text.js.
 import layout from './layout.js';
 import { T, lang, onLang, t, say, both, num } from './text.js';
+import { DAY, REFERENCE, NIGHT, hhmm } from './evening.js';
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=Forum&family=Golos+Text:wght@400;500&display=swap';
 const TITLE_FONT = 'Forum, "Cormorant", "Palatino Linotype", Palatino, Georgia, serif';
@@ -15,13 +16,13 @@ function el(tag, props = {}, ...kids) {
 
 export class UI {
   // views: [{ name, text }] with { ru, en } or plain strings, spots: [id from layout.js, or a plain name], state: { quality, density, wind, beams, exposure, spots[], showSources, sound }
-  constructor({ onEnter, onView, onParam, onPhoto, onSave, views = [], spots = [], state = {}, root = document.body } = {}) {
-    Object.assign(this, { onEnter, onView, onParam, onPhoto, onSave, views, state });
+  constructor({ onEnter, onView, onParam, onPhoto, onSave, onNightfall, views = [], spots = [], state = {}, root = document.body } = {}) {
+    Object.assign(this, { onEnter, onView, onParam, onPhoto, onSave, onNightfall, views, state });
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches; this.coarse = matchMedia('(pointer: coarse)').matches;
     this.running = false; this.timers = {}; this.words = [];
     if (!document.querySelector('link[data-bath-fonts]')) document.head.append(el('link', { rel: 'stylesheet', href: FONTS, 'data-bath-fonts': '' }));
-    this.root = el('div', { class: 'ui' }); root.append(this.root); this._word(() => { this.root.lang = lang; });
-    if (this.coarse) this.root.classList.add('is-touch');
+    this.root = el('div', { class: 'ui' }); root.append(this.root); document.getElementById('first')?.remove(); this._word(() => { this.root.lang = lang; });
+    if (this.coarse) { this.root.classList.add('is-touch'); document.documentElement.classList.add('touch'); for (const n of ['gesturestart', 'gesturechange']) document.addEventListener(n, e => e.preventDefault(), { passive: false }); }      // no zooming of the page
     this._title(); this._hud(spots); this._keys();
     onLang(() => { for (const f of this.words) f(); if (this.running) this._current(this.current || 0); });
   }
@@ -66,7 +67,7 @@ export class UI {
   _drawBeam() {
     const W = innerWidth, H = innerHeight, k = Math.min(1, 900 / Math.max(W, H)), w = Math.ceil(W * k), h = Math.ceil(H * k), cv = this.beam; cv.width = w; cv.height = h;
     const c = cv.getContext('2d'), t = this.h1.getBoundingClientRect(); if (!t.width) return;
-    const lx = (t.left + t.width * 0.30) * k, ly = (Math.min(H * 0.985, t.bottom + H * 0.42)) * k, R = Math.hypot(w, h);
+    const lx = (t.left + t.width * 0.30) * k, foot = this.coarse && W < 700 && this.title.lastChild.getBoundingClientRect().top, ly = Math.min(H * 0.985, t.bottom + H * 0.42, foot > t.bottom ? foot - 12 : H) * k, R = Math.hypot(w, h);
     const sky = c.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#060e19'); sky.addColorStop(0.62, '#0a1826'); sky.addColorStop(1, '#0a202b'); c.fillStyle = sky; c.fillRect(0, 0, w, h);
     const cone = document.createElement('canvas'); cone.width = w; cone.height = h; const d = cone.getContext('2d');
     const g = d.createRadialGradient(lx, ly, 0, lx, ly, R * 0.98);
@@ -113,7 +114,8 @@ export class UI {
   _enter() {
     if (this.running) return; this.running = true; if (!this.coarse) this.walker?.engage(); this.enterBtn.blur(); this.title.inert = true; this.title.classList.add('is-gone'); this.hud.hidden = false; removeEventListener('resize', this._onResize);
     this._later('title', this.reduced ? 0 : 1500, () => { this.title.hidden = true; });
-    this._current(0); this.onEnter?.(); this.showHints(12000); this._wake(9000);
+    if (this.coarse) this.showHints(10000);         // a small screen: first how to move, then what one sees
+    this._current(0); this.onEnter?.(); if (!this.coarse) this.showHints(12000); this._wake(9000);
   }
 
   // ---------------------------------------------------------------- heads-up layer
@@ -127,8 +129,12 @@ export class UI {
     this.btnWave = el('button', { class: 'act', type: 'button', 'aria-pressed': 'false' }, el('kbd', { textContent: 'F' }), this._t(el('span'), 'arms')); if (!this.coarse) this._t(this.btnWave, 'armsTip', 'title');
     const wave = on => { this.walker?.setWave(on, 'button'); this.btnWave.setAttribute('aria-pressed', on); }; this._wave = wave;
     this.btnWave.addEventListener('pointerdown', e => { try { this.btnWave.setPointerCapture(e.pointerId); } catch { /* synthetic */ } wave(true); });
-    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) this.btnWave.addEventListener(t, () => wave(false));
+    let down = 0; this.btnWave.addEventListener('pointerdown', () => { down = performance.now(); clearTimeout(this.timers.wave); });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) this.btnWave.addEventListener(t, () => { if (this.coarse && t === 'pointerup' && performance.now() - down < 400) { down = 0; this._later('wave', 3200, () => wave(false)); } else if (down || !this.coarse) wave(false); });      // a tap: three seconds; as long as one likes while the finger stays
     this.btnWave.addEventListener('keydown', e => { if (!e.repeat && (e.code === 'Space' || e.code === 'Enter')) wave(true); }); this.btnWave.addEventListener('keyup', () => wave(false)); this.btnWave.addEventListener('contextmenu', e => e.preventDefault());
+
+    // nightfall: a button that starts and stops the clock and shows its time while it runs
+    this.btnDusk = el('button', { class: 'act dusk', type: 'button', 'aria-pressed': 'false', onclick: () => this.onNightfall?.() }, el('kbd', { textContent: 'N' }), this.duskText = el('span')); this._t(this.btnDusk, 'nightfallTip', 'title');
 
     // ray-traced photo: a button that starts it, and a strip that shows how far the picture has come
     this.btnPhoto = el('button', { class: 'act', type: 'button', hidden: true, onclick: () => this.onPhoto?.() }, el('kbd', { textContent: 'P' }), this._t(el('span'), 'photo')); this._t(this.btnPhoto, 'photoTip', 'title');
@@ -141,13 +147,13 @@ export class UI {
     this.strip = el('div', { class: 'views-scroll' }, this.viewBtns); const strip = el('div', { class: 'views-strip' }, this.strip);
     this.places = this._t(el('button', { class: 'places', type: 'button', 'aria-expanded': 'true', onclick: () => { this._wake(9000); this.viewBtns[this.current || 0]?.focus({ preventScroll: true }); } }), 'places');
     this.viewsNav = this._t(el('nav', { class: 'views' }, strip, this.places), 'placesAll', 'aria-label');
-    this.dock = el('div', { class: 'dock' }, this.cap, el('div', { class: 'acts' }, this.btnWater, this.btnWave, this.btnPhoto), this.viewsNav);
+    this.dock = el('div', { class: 'dock' }, this.cap, el('div', { class: 'acts' }, this.btnWater, this.btnWave, this.btnDusk, this.btnPhoto), this.viewsNav);
 
     // panel
-    const slider = (name, min, max, step, fmt, { get = v => v, set = v => v } = {}) => {
+    const slider = (name, min, max, step, fmt, { get = v => v, set = v => v, home = 1 } = {}) => {      // home: where a double click leads
       const out = el('output'), inp = el('input', { type: 'range', min, max, step }), show = () => { const v = +inp.value, f = (v - min) / (max - min); inp.style.setProperty('--f', f); out.textContent = fmt(v); inp.setAttribute('aria-valuetext', fmt(v)); };
-      inp.value = get(S[name] ?? set(1)); this._word(show); inp.addEventListener('input', () => { show(); P(name, set(+inp.value)); });
-      inp.addEventListener('dblclick', () => { inp.value = get(1); show(); P(name, 1); });
+      inp.value = get(S[name] ?? set(home)); this._word(show); inp.addEventListener('input', () => { show(); P(name, set(+inp.value)); });
+      inp.addEventListener('dblclick', () => { inp.value = get(home); show(); P(name, home); });
       const adj = on => { this.panel.classList.toggle('is-adjusting', on); row.classList.toggle('is-held', on); }; inp.addEventListener('pointerdown', () => adj(true)); for (const t of ['pointerup', 'pointercancel', 'blur', 'change']) inp.addEventListener(t, () => adj(false));
       const row = el('label', { class: 'slider' }, this._t(el('span'), name), out, inp); this.sync[name] = v => { inp.value = get(v); show(); }; return row;
     }; this.sync = {};
@@ -164,7 +170,7 @@ export class UI {
     if (full) { const f = () => { full.textContent = t(document.fullscreenElement ? 'fullOff' : 'fullOn'); }; this._word(f); document.addEventListener('fullscreenchange', f); }
     this.panel = el('section', { class: 'panel plate', id: 'bath-panel', hidden: true },
       el('header', {}, this._t(el('h2'), 'panel'), this._t(el('button', { class: 'close', type: 'button', onclick: () => this.togglePanel(false) }, el('i', { 'aria-hidden': 'true' })), 'close', 'aria-label')),
-      slider('density', 0, 2.5, 0.05, pct), slider('wind', 0, 3, 0.05, pct), slider('beams', 0, 2.5, 0.05, pct),
+      slider('clock', DAY, NIGHT, 0.25, hhmm, { home: REFERENCE }), slider('density', 0, 2.5, 0.05, pct), slider('wind', 0, 3, 0.05, pct), slider('beams', 0, 2.5, 0.05, pct),
       slider('exposure', -2, 2, 0.1, ev, { get: v => Math.log2(v || 1), set: v => 2 ** v }),
       el('fieldset', { class: 'lamps' }, this._t(el('legend'), 'lamps'), el('div', { class: 'grid' }, lamps)),
       check('sources', !!S.showSources, v => P('showSources', v), 'plain'), this.rayBox, q,
@@ -172,15 +178,16 @@ export class UI {
     this._t(this.panel, 'panel', 'aria-label');
     this.panelBtn = el('button', { class: 'open-panel', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'bath-panel', onclick: () => this.togglePanel() }, this._t(el('span'), 'panel'), this.coarse ? null : el('kbd', { textContent: 'L' }));
     this.stickEl = el('div', { class: 'stick', hidden: true, 'aria-hidden': 'true' }, el('i'));
-    this.hud = el('div', { class: 'hud', hidden: true }, this.stickEl, this.hints, this.relook, this.photoStrip, this.dock, this.panelBtn, this.panel); this.root.append(this.veil, this.hud); this.root.append(this.title);
+    this.zoomBtn = this._t(el('button', { class: 'zoomed', type: 'button', hidden: true, onclick: () => this.walker?.unzoom() }), 'zoomBack', 'aria-label');
+    this.hud = el('div', { class: 'hud', hidden: true }, this.stickEl, this.hints, this.zoomBtn, this.relook, this.photoStrip, this.dock, this.panelBtn, this.panel); this.root.append(this.veil, this.hud); this.root.append(this.title);
     // the row of places comes back when the pointer nears the bottom edge
     addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && !e.buttons && e.clientY > innerHeight * 0.74) this._wake(5000); }, { passive: true });
     this.dock.addEventListener('focusin', () => this._wake(9000));
   }
   _hintText() {                                    // E and F are named on their own buttons
     const K = k => el('kbd', { textContent: k }), row = (k, ...t) => el('li', {}, el('span', { class: 'k' }, k.map(K)), el('span', {}, t));
-    this.hints.replaceChildren(this.coarse ? el('ul', { class: 'touch' }, el('li', { textContent: t('touchWalk') }), el('li', { textContent: t('touchLook') }))
-      : el('ul', {}, row(['W', 'A', 'S', 'D'], t('hintWalk')), row([t('mouse')], t('hintLook')), row([t('right')], t('hintZoom')), row([`1–${this.views.length || 6}`], t('hintPlaces')), row(['L'], t('hintPanel')), this.hasRays ? row(['P'], t('hintPhoto')) : null, row(['Esc'], t('hintFree')), row(['H'], t('hintHelp') + ' ', K('M'), ' ' + t('hintSound'))));
+    this.hints.replaceChildren(this.coarse ? el('ul', { class: 'touch' }, el('li', { class: 'walk', textContent: t('touchWalk') }), el('li', { class: 'look', textContent: t('touchLook') }), el('li', { class: 'pinch', textContent: t('touchPinch') }))
+      : el('ul', {}, row(['W', 'A', 'S', 'D'], t('hintWalk')), row([t('mouse')], t('hintLook')), row([t('right')], t('hintZoom')), row([`1–${this.views.length || 6}`], t('hintPlaces')), row(['L'], t('hintPanel')), row(['N'], t('hintNightfall')), this.hasRays ? row(['P'], t('hintPhoto')) : null, row(['Esc'], t('hintFree')), row(['H'], t('hintHelp') + ' ', K('M'), ' ' + t('hintSound'))));
   }
   _keys() {
     addEventListener('keydown', e => {
@@ -224,18 +231,21 @@ export class UI {
     this.title.querySelector('.title-text').append(make()); this.panel.insertBefore(make(), this.fps);
   }
   showHints(ms = 12000) { this.hints.classList.add('is-on'); clearTimeout(this.timers.hints); if (ms) this._later('hints', ms, () => this.hideHints()); }
-  hideHints() { this.hints.classList.remove('is-on'); clearTimeout(this.timers.hints); }
+  hideHints() { this.hints.classList.remove('is-on'); clearTimeout(this.timers.hints); if (this._held) { this._held = false; this._recap(); } }
   _wake(ms = 6000) { this.viewsNav.classList.remove('is-away'); this.root.classList.remove('is-idle'); this.places.setAttribute('aria-expanded', 'true'); this._later('views', ms, () => { if (this.dock.contains(document.activeElement) && document.activeElement?.matches(':focus-visible')) return this._wake(ms); this.viewsNav.classList.add('is-away'); this.root.classList.add('is-idle'); this.places.setAttribute('aria-expanded', 'false'); }); }
   _current(i) { this.current = i; this.viewBtns.forEach((b, k) => k === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')); const b = this.viewBtns[i]; if (b) this.strip.scrollTo?.({ left: b.offsetLeft - (this.strip.clientWidth - b.offsetWidth) / 2, behavior: this.reduced ? 'auto' : 'smooth' }); }
 
   // Goes to viewpoint i through a breath of steam (a plain cut with reduced motion).
-  go(i) {
-    this._current(i); this._wake(6000);
-    if (this.reduced) { this.onView?.(i); return; }
-    this.veil.classList.add('is-on'); this._later('veil', 260, () => { this.onView?.(i); requestAnimationFrame(() => requestAnimationFrame(() => this.veil.classList.remove('is-on'))); setTimeout(() => this.veil.classList.remove('is-on'), 400); });
+  go(i) { if (this.coarse && this.running) { this._held = false; this.hideHints(); } this._current(i); this._wake(6000); this.through(() => this.onView?.(i)); }
+  // Does something while the picture is hidden behind that steam.
+  through(change) {
+    if (this.reduced) { change(); return; }
+    this.veil.classList.add('is-on'); this._later('veil', 260, () => { change(); requestAnimationFrame(() => requestAnimationFrame(() => this.veil.classList.remove('is-on'))); setTimeout(() => this.veil.classList.remove('is-on'), 400); });
   }
   // text: { ru, en } or a plain string
   caption(text, ms) {
+    if (this.coarse && text && this.hints.classList.contains('is-on')) { this._text = this._cap = text; this._held = true; this.cap.classList.remove('is-on'); return; }      // one plate at a time
+    this._said = performance.now();
     this._text = this._cap = text; const s = this._capWords(); this.cap.classList.toggle('is-on', !!s);
     if (s) this._later('cap', ms ?? 5000 + s.length * 70, () => this.cap.classList.remove('is-on'));
   }
@@ -256,7 +266,21 @@ export class UI {
     w.on('lock', () => this._steer()); w.on('lockRefused', () => this._steer()); this._steer();
     w.on('near', near); w.on('enterWater', near); w.on('leaveWater', near); w.on('teleport', near); near();
     w.on('stick', s => { this.stickEl.hidden = !s.active; if (s.active) { this.stickEl.style.transform = `translate(${s.x0}px, ${s.y0}px)`; this.stickEl.firstChild.style.transform = `translate(${s.dx * 44}px, ${s.dy * 44}px)`; this.stickEl.classList.toggle('is-fast', !!s.full); } });
+    w.on('zoom', z => { this.zoomBtn.hidden = !(z > 0); this.zoomBtn.textContent = `${num(1 / (1 - 0.6 * z), 1)}\u00d7`; });
+    if (this.coarse) {
+      // a touch on the picture closes the panel; whoever moves has understood the hints, and has read the words by then
+      w.dom.addEventListener('pointerdown', () => { if (!this.panel.hidden) this.togglePanel(false); if (this.hints.classList.contains('is-on')) this._later('hints', 1500, () => this.hideHints()); else if (performance.now() - (this._said || 0) > 6000) this._later('cap', 900, () => this.cap.classList.remove('is-on')); });
+      const fit = () => { this.strip.classList.toggle('is-long', this.strip.scrollWidth > this.strip.clientWidth + 4); if (this.running) this._current(this.current || 0); }; addEventListener('resize', () => this._later('fit', 250, fit)); w.on('teleport', () => this._later('fit', 60, fit));
+    }
     return this;
   }
-  _waterWords() { this.waterText.textContent = t(this.walker?.inWater ? 'waterOut' : 'waterIn'); }
+  // The clock of the evening: the slider follows it, the button shows the time while it runs, and a few words say what happens.
+  bindEvening(e) {
+    let on = false, said = -1; const show = () => {
+      const run = e.playing || e.waiting, now = hhmm(e.clock); this.sync.clock?.(e.clock); this.state.clock = e.clock; this.duskText.textContent = e.waiting ? t('nightfallWait') : run ? now : t('nightfall'); this.btnDusk.setAttribute('aria-pressed', !!run);
+      if (e.playing) { const i = T.en.dusk.findLastIndex(([from]) => e.clock >= from); if (i !== said) { said = i; const keep = this._text; this.caption(T.en.dusk[i][1], 7000); this._text = keep; } } else if (on) { said = -1; if (!run) this.cap.classList.remove('is-on'); }
+      on = run; };
+    e.on(show); show();
+  }
+  _waterWords() { this.waterText.textContent = t((this.walker?.inWater ? 'waterOut' : 'waterIn') + (this.coarse ? 'Short' : '')); }
 }

@@ -50,6 +50,7 @@ def write_glb(path, nodes, materials):
         for p in parts:
             at = dict(POSITION=acc(np.asarray(p['P'], '<f4'), 'VEC3', 5126, mm=True), NORMAL=acc(np.asarray(p['N'], '<f4'), 'VEC3', 5126), TEXCOORD_0=acc(np.asarray(p['UV'], '<f4'), 'VEC2', 5126))
             if p.get('UV2') is not None: at['TEXCOORD_1'] = acc(np.asarray(p['UV2'], '<f4'), 'VEC2', 5126)
+            if p.get('J') is not None: at['JOINTS_0'] = acc(np.asarray(p['J'], 'u1'), 'VEC4', 5121); at['WEIGHTS_0'] = acc(np.asarray(p['WT'], '<f4'), 'VEC4', 5126)      # bones of the walking guests (motion_pack.py)
             if p.get('C') is not None: c = p['C']; c = np.concatenate([c, np.ones((len(c), 1))], 1) if c.shape[1] == 3 else c; at['COLOR_0'] = acc((np.clip(c, 0, 1) * 255 + .5).astype('u1'), 'VEC4', 5121, norm=True)
             F = np.asarray(p['F']); ix = acc(F.astype('<u2' if len(p['P']) < 65535 else '<u4').ravel(), 'SCALAR', 5123 if len(p['P']) < 65535 else 5125, target=34963); pr.append(dict(attributes=at, indices=ix, material=names.index(p['mat'])))
         M.append(dict(name=n, primitives=pr)); N.append(dict(name=n, mesh=len(M) - 1))

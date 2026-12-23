@@ -25,7 +25,7 @@ Run them from the top of the repository. The order matters for the first run; la
 | 1 | `python3 build/gen_layout_v4.py` | the plan for scripts and page, from `build/plan/plan.json`: `build/layout_v4.json`, `site/js/layout_v4.js` |
 | 2 | `python3 build/arch/arch.py --final` | buildings and ground: `build/bake/arch_raw.glb`, `build/arch/colliders.json` |
 | 3 | `python3 build/props/props.py --maps`<br>`cp build/props/cache/props_tmp.glb build/bake/props_new.glb` | statues, glass pavilions, railings: also `site/assets/statues/` |
-| 4 | `python3 build/props/v3/build.py part all`<br>`python3 build/props/v3/build.py glb` | lamps, furniture, plants, signs and the sculpted groups (`venus.py`, `bather2.py`, `tritons.py`, 2 to 4 minutes each), joined with the models of step 3: `build/props/v3/props_v3.glb` |
+| 4 | `python3 build/props/v3/build.py part all`<br>`python3 build/props/v3/build.py glb` | lamps, furniture, plants, signs and the sculpted groups (`leda2.py` with its fit to the photographs in `leda2_data.npz`, `venus.py`, `bather2.py`, `tritons.py`, 2 to 5 minutes each), joined with the models of step 3: `build/props/v3/props_v3.glb` |
 | 5 | `python3 build/props/v3/place_v4.py js` | where these things stand: a block of `site/js/scene_data_v4.js` |
 | 6 | `build/pack4.sh` | compressed models: `site/assets/arch_v4*.json`, `props_v4*.json`, `colliders_v4.json` |
 | 7 | `build/tex/build_all.sh windows`<br>`python3 build/tojson.py` | textures, noise, rooms behind the windows: `site/tex/` |
@@ -35,6 +35,16 @@ Run them from the top of the repository. The order matters for the first run; la
 | 11 | `PLAN=4 python3 build/bake/light.py all final` | light: `site/tex/lm4_ground.webp`, `lm4_walls.webp`, `light_volume_v4.json` |
 | 12 | `build/rt/build.sh 4` | the scene for ray tracing: `site/assets/rt_v4.json` |
 | 13 | `python3 build/freeze4.py /tmp/page page` | a finished page in `/tmp/page`, to replace `site/`: only the files it uses, small first pictures (`tex/small.json`), sizes for the loading bar (`js/manifest.js`) |
+
+Added for the second version (run after the steps above, each can be repeated alone):
+
+| Command | Makes |
+| --- | --- |
+| `python3 build/arch/after.py` (after step 2) | corrections on the finished model that keep the light map layout: statue pedestals, domes, ends of the cascade, balusters |
+| `build/people/crowd_pack.sh` (after `pack.sh`), `python3 build/people/place.py 4 --write` | the larger crowd: more figures (`crowd_cast.py`, `crowd_build.py`) and their places (`crowd_place.py`) |
+| `python3 build/people/motion_build.py`, `python3 build/people/motion_pack.py` | the guests that walk and swim: `site/assets/walkers.json`; their routes are in `site/js/routes.js` (`motion_routes.py` checks them) |
+| `build/bake/evening.sh` | light of other times of day: the sky traced alone, packed with the lamp groups into `site/tex/ev_*` (`evening.py`, `evening_pack.py`) |
+| `python3 build/phone/pack.py site` (also called by `freeze4.py`) | what phones load instead: `site/assets/ph_*`, `site/tex/ph_*` |
 
 Every script finds the repository from its own place (`ROOT` in the first lines). Temporary files go to `/tmp` and to folders
 that git ignores. The lettering of the signs is drawn by `props/v3/signs.py`: `atlas('signs.webp')`, called in its own folder.

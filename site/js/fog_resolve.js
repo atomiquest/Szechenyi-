@@ -22,6 +22,16 @@ vec4 fogNear(vec4 F, vec4 aux){ vec2 a = fogUnpack(aux.z), b = fogUnpack(aux.w);
 vec3 fogSpan(vec4 aux){ vec2 s = fogUnpack(aux.y); float d = abs(aux.x); return vec3(d, d * s.x * s.x, s.y); }   // far and near distance; centre of the light between them, 0..1
 `;
 
+// Some phones cannot draw into 32-bit float textures. There the second texture holds the same bits as whole numbers (FOG_INT).
+const BITS = /* glsl */`
+#ifdef FOG_INT
+#define FOG_AUX highp usampler2D
+#define FOG_READ(t, p) uintBitsToFloat(texelFetch(t, p, 0))
+#else
+#define FOG_AUX sampler2D
+#define FOG_READ(t, p) texelFetch(t, p, 0)
+#endif
+`;
 // ---------------------------------------------------------------- final composite
 /*
   vec4 fogUpsample(sampler2D fogTex, sampler2D fogAux, float sceneDist, vec2 uv)
@@ -31,10 +41,10 @@ vec3 fogSpan(vec4 aux){ vec2 s = fogUnpack(aux.y); float d = abs(aux.x); return 
     uv         0..1 over the picture
   Use: colour = colour * fog.a + fog.rgb
 */
-export const FOG_APPLY_GLSL = /* glsl */`
+export let FOG_APPLY_GLSL = /* glsl */`
 #ifndef BATH_FOG_APPLY
 #define BATH_FOG_APPLY
-${PACK}
+${BITS}${PACK}
 float fogSceneDist(float depth, vec2 uv, mat4 projInv){
   vec4 v = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
   return length(v.xyz / v.w);
@@ -53,10 +63,10 @@ vec4 fogCell(vec4 F, vec4 a, float d, out float trust){
   float Tm = clamp(F.a / max(N.a, 1e-4), 1e-4, 1.0), o = 1.0 - Tm, t = pow(Tm, s);
   return vec4(N.rgb + (F.rgb - N.rgb) * (o > 1e-3 ? (1.0 - t) / o : s), N.a * t);
 }
-vec4 fogUpsample(sampler2D fogTex, sampler2D fogAux, float sceneDist, vec2 uv){
+vec4 fogUpsample(sampler2D fogTex, FOG_AUX fogAux, float sceneDist, vec2 uv){
   ivec2 size = textureSize(fogTex, 0);
   float d = min(sceneDist, ${f(FOG_FAR)});
-  vec4 mid = texelFetch(fogAux, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0);
+  vec4 mid = FOG_READ(fogAux, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1));
   if (mid.x > 0.0 && abs(min(mid.x, ${f(FOG_FAR)}) - d) < 0.12 * d + 0.05) return textureLod(fogTex, uv, 0.0);   // no edge near: one filtered read
   vec2 p = uv * vec2(size) - 0.5, fr = fract(p);
   ivec2 b = ivec2(floor(p));
@@ -65,7 +75,7 @@ vec4 fogUpsample(sampler2D fogTex, sampler2D fogAux, float sceneDist, vec2 uv){
   for (int k = 0; k < 4; k++){
     ivec2 o = ivec2(k & 1, k >> 1), q = clamp(b + o, ivec2(0), size - 1);
     float trust;
-    vec4 c = fogCell(texelFetch(fogTex, q, 0), texelFetch(fogAux, q, 0), d, trust);
+    vec4 c = fogCell(texelFetch(fogTex, q, 0), FOG_READ(fogAux, q), d, trust);
     float w = ((o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y) + 0.01) * trust;
     sum += c * w; wSum += w;
   }
@@ -77,11 +87,17 @@ vec4 fogUpsample(sampler2D fogTex, sampler2D fogAux, float sceneDist, vec2 uv){
 // ---------------------------------------------------------------- blur and past
 const RESOLVE = /* glsl */`
 precision highp float; precision highp int; precision highp sampler2D;
+${BITS}
 in vec2 vUv;
 layout(location = 0) out vec4 outFog;      // far layer
+#ifdef FOG_INT
+layout(location = 1) out highp uvec4 outBits;
+vec4 outAux;
+#else
 layout(location = 1) out vec4 outAux;      // see fogUpsample()
+#endif
 layout(location = 2) out vec4 outCount;    // how many pictures went into the far and into the near layer
-uniform sampler2D tFar, tNear, tDist, tHist, tHistAux, tHistCount;
+uniform sampler2D tFar, tNear, tDist, tHist, tHistCount; uniform FOG_AUX tHistAux;
 uniform mat4 uProjInv, uCamWorld, uPrevViewProj;
 uniform vec3 uEye, uPrevEye, uMove;        // uMove: how far the steam travelled since the last picture
 uniform vec2 uSize;
@@ -105,7 +121,7 @@ vec2 before(vec3 v, float t, out bool ok){
 }
 void recall(ivec2 q, float d, float w, inout vec4 sum, inout float n, inout float all){
   q = clamp(q, ivec2(0), ivec2(uSize) - 1);
-  vec4 F = texelFetch(tHist, q, 0), a = texelFetch(tHistAux, q, 0); vec2 c = texelFetch(tHistCount, q, 0).xy; float fit;
+  vec4 F = texelFetch(tHist, q, 0), a = FOG_READ(tHistAux, q); vec2 c = texelFetch(tHistCount, q, 0).xy; float fit;
   bool near = nearer(fogSpan(a).xy, d, fit); w *= fit;
   sum += enc(near ? fogNear(F, a) : F) * w; n += (near ? c.y : c.x) * w; all += w;
 }
@@ -188,6 +204,9 @@ void main(){
     if (x > 1e-4) centre = clamp(((x * rep.x - y * rep.y) / (x - y) - z.y) / max(z.x - z.y, 0.01), 0.03, 0.97);
   } else nN = n;
   outFog = F; outAux = vec4(calm ? D.x : -D.x, fogPack(vec2(sqrt(D.y / max(D.x, 1e-3)), centre)), fogPack(part.rg), fogPack(part.ba)); outCount = vec4(n, nN, 0.0, 0.0);
+#ifdef FOG_INT
+  outBits = floatBitsToUint(outAux);
+#endif
 }
 `;
 const VERT = /* glsl */`
@@ -196,16 +215,16 @@ void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0,
 `;
 
 export class FogResolve {
-  constructor() {
-    const u = v => ({ value: v });
+  constructor(renderer) {
+    const u = v => ({ value: v }), ints = !!renderer && !renderer.extensions.has('EXT_color_buffer_float'); if (ints && !FOG_APPLY_GLSL.startsWith('#define')) FOG_APPLY_GLSL = '#define FOG_INT\n' + FOG_APPLY_GLSL;
     this.keep = new THREE.Vector4(12, 0.5, 2.6, 1.5);
-    this.material = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: RESOLVE, depthTest: false, depthWrite: false, toneMapped: false, uniforms: {
+    this.material = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: RESOLVE, defines: ints ? { FOG_INT: 1 } : {}, depthTest: false, depthWrite: false, toneMapped: false, uniforms: {
       tFar: u(null), tNear: u(null), tDist: u(null), tHist: u(null), tHistAux: u(null), tHistCount: u(null), uProjInv: u(new THREE.Matrix4()), uCamWorld: u(new THREE.Matrix4()), uPrevViewProj: u(new THREE.Matrix4()),
       uEye: u(new THREE.Vector3()), uPrevEye: u(new THREE.Vector3()), uMove: u(new THREE.Vector3()), uSize: u(new THREE.Vector2()), uKeep: u(this.keep), uMode: u(0) } });
     const target = tune => { const t = new THREE.WebGLRenderTarget(4, 4, { count: 3, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }); tune(t.textures); return t; };
     const sharp = t => { t.minFilter = t.magFilter = THREE.NearestFilter; };
     this.raw = target(t => t.forEach(sharp));                                             // the march draws here
-    this.hist = [0, 1].map(() => target(t => { sharp(t[1]); sharp(t[2]); t[1].type = THREE.FloatType; t[2].format = THREE.RGFormat; }));
+    this.hist = [0, 1].map(() => target(t => { sharp(t[1]); sharp(t[2]); t[1].type = ints ? THREE.UnsignedIntType : THREE.FloatType; if (ints) t[1].format = THREE.RGBAIntegerFormat; t[2].format = THREE.RGFormat; }));
     this.cur = 0; this.fresh = true; this.view = new THREE.Matrix4();
   }
   setSize(x, y) { for (const t of [this.raw, ...this.hist]) t.setSize(x, y); this.material.uniforms.uSize.value.set(x, y); this.fresh = true; }

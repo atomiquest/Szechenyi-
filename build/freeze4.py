@@ -13,6 +13,7 @@ if not page: src['index.html']=R+'lab.html'
 js=''.join(open(q).read() for p,q in src.items() if p.endswith('.js') and p!='js/manifest.js')
 def used(p):
     if not p.startswith(('tex/','assets/')): return True
+    if os.path.basename(p).startswith('ph_'): return True                     # light files for phones, made again below
     if p.startswith('tex/wx_'): return p.endswith('_v4.jpg')                  # surfaces.js puts the name together
     if p.startswith('tex/people_'): return os.path.basename(p)[7:] in js
     b=os.path.basename(p); stem=re.sub(r'_(a|n|o|orm|ao|normal)\.(jpg|webp|png)$','',b)
@@ -36,8 +37,9 @@ for p,f in(('tex/noise3d.json',greys.noise),('tex/light_volume_v4.json',greys.vo
     if C.get(p)!=k or not os.path.exists(o): print(p,'as a picture: bytes, error (rms, largest)',f(src[p],o)); C[p]=k; json.dump(C,open(c,'w'))
     shutil.copyfile(o,D+p)
 subprocess.run([sys.executable,ROOT+'/build/small.py',D],check=True); few=json.load(open(D+'tex/small.json'))
-M={p:os.path.getsize(D+p) for p in sorted(list(src)+['tex/small.json']) if p.startswith(('assets/','tex/')) and p not in few and not p.startswith('tex/people_') and p not in('assets/colliders_v4.json','assets/rt_v4.json','assets/arch_v4_fine.glb.json','assets/people.glb.json','assets/props_v4_more.glb.json')}
+M={p:os.path.getsize(D+p) for p in sorted(list(src)+['tex/small.json']) if p.startswith(('assets/','tex/')) and '/ph_' not in p and p not in few and not p.startswith(('tex/people_','tex/ev_')) and p not in('assets/colliders_v4.json','assets/walkers.json','assets/rt_v4.json','assets/arch_v4_fine.glb.json','assets/people.glb.json','assets/props_v4_more.glb.json')}
 open(D+'js/manifest.js','w').write('// Sizes in bytes, for the loading bar. Generated.\nexport const MANIFEST = '+json.dumps(M,indent=1)+';\n')
+subprocess.run([sys.executable,ROOT+'/build/phone/pack.py',D],check=True)      # what phones load instead; adds PHONE to js/manifest.js
 bad=0
 for p in src:
     if p.endswith('.js'):

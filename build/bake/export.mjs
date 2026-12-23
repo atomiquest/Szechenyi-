@@ -9,12 +9,14 @@ globalThis.self = globalThis; if (process.env.PLAN) globalThis.BATH_PLAN = proce
 const THREE = await import(R + 'node_modules/three/build/three.module.js'), { GLTFLoader } = await import(R + 'node_modules/three/examples/jsm/loaders/GLTFLoader.js'), { MeshoptDecoder } = await import(R + 'node_modules/three/examples/jsm/libs/meshopt_decoder.module.js');
 const get = f => import(pathToFileURL(SITE + 'js/' + f));
 const bytes = p => { const b = Buffer.from(JSON.parse(fs.readFileSync(SITE + p, 'utf8')).data, 'base64'); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); };
+const raw = p => (b => b.buffer.slice(b.byteOffset, b.byteOffset + b.length))(fs.readFileSync(p)), PROPS = process.env.PROPS || '';      // PROPS=file.glb: all furniture from the modellers' file, before it is packed
 const loader = { tex: async p => { const t = new THREE.Texture({ width: 1, height: 1 }); t.name = p; return t; }, volume: async () => new THREE.Data3DTexture(new Uint8Array(4), 1, 1, 1), packed: async p => bytes(p), bytes: async p => bytes(p),
-  glb: async p => { const l = new GLTFLoader(); l.setMeshoptDecoder(MeshoptDecoder); return (await l.parseAsync(p === MODEL && RAW ? (b => b.buffer.slice(b.byteOffset, b.byteOffset + b.length))(fs.readFileSync(RAW)) : bytes(p), '')).scene; } };
+  glb: async p => { const l = new GLTFLoader(), f = layout.files || {}; l.setMeshoptDecoder(MeshoptDecoder); if (PROPS && p === f.propsMore) return new THREE.Group(); if (PROPS && p === f.props) return (await l.parseAsync(raw(PROPS), '')).scene; return (await l.parseAsync(p === MODEL && RAW ? raw(RAW) : bytes(p), '')).scene; } };
 const layout = (await get('layout.js')).default, D = await get('scene_data.js'), W = await get('world.js'), { localLights, allLights } = await get('local_lights.js');
 // The page's copy of the model may lack the lightmap UVs or hold back its fine parts; the raw file of the modellers has everything.
 const MODEL = layout.files?.arch || 'assets/arch.glb.json', RAW = process.env.ARCH ?? (process.env.PLAN === '4' && fs.existsSync(R + 'build/bake/arch_raw.glb') ? R + 'build/bake/arch_raw.glb' : '');
-const { root } = await W.buildWorld(loader, { uniforms: {}, spots: layout.spots, layout }, layout, { ground: () => ({}), lightmaps: { ground: 'lm/ground', walls: 'lm/walls', scale: 8 }, scans: D.SCANS, bathers: D.BATHERS ?? {}, extra: D.EXTRA });
+const world = await W.buildWorld(loader, { uniforms: {}, spots: layout.spots, layout }, layout, { ground: () => ({}), lightmaps: { ground: 'lm/ground', walls: 'lm/walls', scale: 8 }, scans: D.SCANS, bathers: D.BATHERS ?? {}, extra: D.EXTRA }), root = world.root;
+await world.things?.();                       // the furniture that the page loads after its start
 root.updateMatrixWorld(true);
 const bin = [], parts = []; let at = 0; const put = a => { const o = at / 4; bin.push(Buffer.from(a.buffer, a.byteOffset, a.byteLength)); at += a.byteLength; return o; };
 const seen = new Map(), v = new THREE.Vector3(), M = new THREE.Matrix4(), n3 = new THREE.Matrix3();

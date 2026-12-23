@@ -28,12 +28,22 @@ def compiled():
     import importlib.util, glob
     lib = glob.glob(os.path.join(os.path.dirname(os.path.dirname(importlib.util.find_spec('embreex').origin)), 'embreex.libs', 'libembree4*'))[0]; so, src = B + 'lb.so', B + 'lb.cpp'
     if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-        subprocess.run(['g++', '-O3', '-march=native', '-ffast-math', '-fno-finite-math-only', '-std=c++17', '-shared', '-fPIC', '-o', so, src, lib, '-Wl,-rpath,' + os.path.dirname(lib), '-lpthread'], check=True)
+        subprocess.run(['g++', '-O3', '-march=native', '-ffast-math', '-fno-finite-math-only', '-std=c++17', '-shared', '-fPIC', '-o', so + '.new', src, lib, '-Wl,-rpath,' + os.path.dirname(lib), '-lpthread'], check=True); os.replace(so + '.new', so)      # a bake that is running keeps its own
     return ctypes.CDLL(so)
 
 def ptr(a): return None if a is None else a.ctypes.data_as(ctypes.c_void_p)
 def cut(q): a, b = (math.sin(math.radians(v)) for v in q.get('cut', [0, 0])); return (a, 1 / (b - a)) if 'cut' in q else (0, 0)
 def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
+class Parts:
+    """Finished pieces of a long loop on disk: a run that was killed for lack of memory goes on where it was. key: whatever must be the same"""
+    def __init__(s, name, *key): s.at = f'{CACHE}part_{name}'; s.key = repr(key)
+    def get(s, i):
+        try: z = np.load(f'{s.at}_{i}.npz'); return z if str(z['key']) == s.key else None
+        except Exception: return None
+    def put(s, i, **a): np.savez(f'{s.at}_new.npz', key=s.key, **a); os.replace(f'{s.at}_new.npz', f'{s.at}_{i}.npz')
+    def clear(s):
+        import glob
+        for f in glob.glob(f'{s.at}_*.npz'): os.remove(f)
 C = ctypes
 
 class Baker:
@@ -105,6 +115,7 @@ class Baker:
     def gather(s, P, Ng, Ns, J=None, X=None, spp=64, mask=ALL, seed=1, near=None):
         E = np.empty((len(P), NC), 'f4'); H = np.empty(len(P), 'f4'); ok = np.empty(len(P), 'f4'); A = np.empty(len(P), 'f4') if near is None else near; s.lib.lb_gather(C.c_size_t(len(P)), ptr(P), ptr(Ng), ptr(Ns), ptr(J), ptr(X), spp, C.c_uint(mask), C.c_uint32(seed), C.c_float(REACH), ptr(E), ptr(H), ptr(ok), ptr(A)); return E, H, ok
     def raster(s, m, R, grow=1.5, r0=0, r1=None):
+        if r1 is None and R > 512: T = [s.raster(m, R, grow, a, min(R, a + 512)) for a in range(r0, R, 512)]; return {k: R if k == 'R' else np.concatenate([t[k] for t in T]) for k in T[0]}      # band by band: less memory
         r1 = r1 or R; n = R * (r1 - r0); tri = np.empty(n, 'i4'); P, Ng, Ns = (np.empty((n, 3), 'f4') for _ in range(3)); J = np.empty((n, 6), 'f4')
         s.lib.lb_raster(m, R, r0, r1, C.c_float(grow), ptr(tri), ptr(P), ptr(Ng), ptr(Ns), ptr(J)); i = np.flatnonzero(tri >= 0); T = dict(idx=i + r0 * R, tri=tri[i], P=np.ascontiguousarray(P[i]), Ng=np.ascontiguousarray(Ng[i]), Ns=np.ascontiguousarray(Ns[i]), J=np.ascontiguousarray(J[i]), R=R)
         X = np.empty((len(i), 4), 'f4'); s.lib.lb_extent(C.c_size_t(len(i)), ptr(T['P']), ptr(T['Ng']), ptr(T['J']), C.c_uint(ALL), ptr(X)); T['X'] = X; return T
@@ -136,24 +147,31 @@ class Baker:
         r = np.load(f'{CACHE}Bt.npy'); s.set_tri(int(s.base[1]), r)
 
     # ---- step 2: one lightmap. Direct light at full size R, everything else at size Rg (its detail comes from contacts only)
-    def lightmap(s, m, R, spp, Rg=None, samples=12, smooth=.12, rmax=.35):
+    def lightmap(s, m, R, spp, Rg=None, samples=12, smooth=.12, rmax=.35, direct=True):              # direct=False: keep the crisp shadows of the run before
         name = {1: 'ground', 2: 'walls'}[m]; Rg = Rg or R; t0 = time.time(); K = 1 << 20
         def run(f, T, out): 
             for a in range(0, len(T['P']), K):
                 q = {k: (T[k][a:a + K]) for k in ('P', 'Ng', 'Ns', 'J', 'X')}; f(q, a, out)
         g = s.lights[:, 15]; L, soft = s.lights[g == 0], s.lights[(g > 0) & (g != 7)]                # small lamps: crisp shadows. The floodlights' own light is computed live
         I, D = [], []
-        for r in range(0, R, 512):                                                                   # band by band: a 4096 map does not fit in memory at once
+        for r in range(0, R if direct else 0, 512):                                                  # band by band: a 4096 map does not fit in memory at once
             T = s.raster(m, R, 1.25, r, min(R, r + 512)); I.append(T['idx']); D.append(s.direct(T['P'], T['Ng'], T['Ns'], T['J'], T['X'], samples=samples, cut=.0015, seed=31 + m + r, lights=L)[:, :3].astype('f2') if len(T['idx']) else np.empty((0, 3), 'f2'))
-        I = np.concatenate(I); log(name, R, len(I), 'texels, lamps', round(time.time() - t0, 1), 's'); np.savez(f'{CACHE}{name}_direct.npz', idx=I, E=np.concatenate(D), R=R); del D, I, T
-        G = s.raster(m, Rg, 1.25); n = len(G['P']); E = np.empty((n, NC), 'f2'); H = np.empty(n, 'f4'); ok = np.empty(n, 'f4'); near = np.empty(n, 'f4')
+        if direct: I = np.concatenate(I); log(name, R, len(I), 'texels, lamps', round(time.time() - t0, 1), 's'); np.savez(f'{CACHE}{name}_direct.npz', idx=I, E=np.concatenate(D), R=R); del D, I, T
+        G = s.raster(m, Rg, 1.25); n = len(G['P']); direct or s.lib.lb_no_normals(); E = np.empty((n, NC), 'f2'); H = np.empty(n, 'f4'); ok = np.empty(n, 'f4'); near = np.empty(n, 'f4')
         def fg(q, a, out): e, h, o = s.gather(**q, spp=spp, seed=57 + m + a, near=near[a:a + len(q['P'])]); e += s.direct(**q, samples=8, cut=.004, seed=91 + m + a, lights=soft); k = slice(a, a + len(e)); out[k] = e; H[k] = h; ok[k] = o
-        run(fg, G, E); log('gather', round(time.time() - t0, 1), 's'); step = np.maximum(np.linalg.norm(G['J'][:, :3], axis=1), np.linalg.norm(G['J'][:, 3:], axis=1))
+        P = None if direct else Parts('late_' + name, R, Rg, spp, n)
+        if P:
+            for a in range(0, n, 1 << 16):
+                b = min(n, a + (1 << 16)); z = P.get(a)
+                if z is None: fg({k: G[k][a:b] for k in ('P', 'Ng', 'Ns', 'J', 'X')}, a, E); P.put(a, E=E[a:b], H=H[a:b], ok=ok[a:b], near=near[a:b]); log(name, 'gather', round(b / n, 2), round(time.time() - t0, 1), 's')
+                else: E[a:b], H[a:b], ok[a:b], near[a:b] = (z[k] for k in ('E', 'H', 'ok', 'near'))
+        else: run(fg, G, E)
+        log('gather', round(time.time() - t0, 1), 's'); step = np.maximum(np.linalg.norm(G['J'][:, :3], axis=1), np.linalg.norm(G['J'][:, 3:], axis=1))
         rmin = np.ascontiguousarray(np.clip(step * 1.6, .01, rmax * .9).astype('f4')); w = np.ascontiguousarray(np.where(ok > .3, ok, 0).astype('f4')); O = np.empty((n, NC), 'f2')
         for a in range(0, NC, 6):                                                                    # six channels at a time keep the memory small
             e = np.ascontiguousarray(E[:, a:a + 6].astype('f4')); o = np.empty_like(e); s.lib.lb_smooth(C.c_size_t(n), ptr(G['P']), ptr(G['Ns']), ptr(w), ptr(H), ptr(rmin), C.c_float(smooth), C.c_float(rmax), ptr(e), ptr(o), 6); O[:, a:a + 6] = o
         def smoothed(v): e = np.ascontiguousarray(v[:, None].astype('f4')); o = np.empty_like(e); s.lib.lb_smooth(C.c_size_t(n), ptr(G['P']), ptr(G['Ns']), ptr(w), ptr(H), ptr(rmin), C.c_float(smooth * .6), C.c_float(rmax * .5), ptr(e), ptr(o), 1); return o[:, 0].astype('f2')
-        log('smooth', round(time.time() - t0, 1), 's'); np.savez(f'{CACHE}{name}_gather.npz', idx=G['idx'], E=O, ok=ok, near=smoothed(near), R=Rg)
+        log('smooth', round(time.time() - t0, 1), 's'); np.savez(f'{CACHE}{name}_gather.npz', idx=G['idx'], E=O, ok=ok, near=smoothed(near), R=Rg); P and P.clear()
     # ---- step 3: light volume
     def volume(s, groups=24, rays=32):
         t0 = time.time(); c = s.court; m = c['m']; cell = VOL['cell']; lo, hi = (np.array([c['X'][m.any(0)][i], c['Z'][m.any(1)][i]]) for i in (0, -1)); lo = np.floor((lo - 1) / 2 / cell) * 2 * cell; nx, nz = (int(math.ceil((hi[i] + 1 - lo[i]) / 2 / cell)) * 2 for i in (0, 1)); ny = VOL['ny']

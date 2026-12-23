@@ -7,6 +7,8 @@ import { VisitorShadow, VISITOR_GLSL } from './visitor.js';
 
 export const SPOT_N = 6;      // floodlights with shadow maps
 export const SHADOW_LAYER = 1; // objects on this layer cast floodlight shadows
+export const BODY_N = 5, STICK_N = 12;                     // guests on the move whom the traced rays see, rounded sticks each of them consists of (walkers.js, rt/trace.glsl.js)
+export const TREAD_N = 24;     // places where walking guests darken the ground under them: two for each foot, one for the body (walkers.js)
 
 // Light volume: x and z evenly spaced, y denser near the ground. The baked file brings its own box; this one is for the stand-in.
 const VOL = { min: [-72, -0.25, -32], size: [144, 14.25, 64], warp: 1.2 };
@@ -27,7 +29,7 @@ uniform highp sampler3D uLampVol;    // rgb: all light but the direct beams of t
 uniform highp sampler3D uLampDir;    // xyz: mean direction towards that light, length = how directional (packed 0..1)
 uniform highp sampler3D uLampDirB;   // the same for its blue part, which comes from the sky and the pools
 uniform vec3 uVolMin, uVolSize;
-uniform vec2 uVolWarp;               // the levels of the volume lie closer together near the ground
+uniform vec2 uVolWarp;               // the levels of the volume lie closer together near the ground; they are the depth of these textures
 uniform float uLampGain;
 
 // Falloff of floodlight i at p without shadow. L points from p to the light.
@@ -76,7 +78,7 @@ float spotShadowSoft(int i, vec3 p, float bias, float radius){
 }
 
 // Light volume (baked with shadows and bounces, see build/bake/light.py). Explicit levels: this runs inside loops and branches.
-vec3 volAt(vec3 p){ vec3 c = p - uVolMin; return vec3(c.x / uVolSize.x, log2(1.0 + max(c.y, 0.0) * uVolWarp.x) * uVolWarp.y, c.z / uVolSize.z); }
+vec3 volAt(vec3 p){ vec3 c = p - uVolMin; return vec3(c.x / uVolSize.x, c.z / uVolSize.z, log2(1.0 + max(c.y, 0.0) * uVolWarp.x) * uVolWarp.y); }
 vec3 volDir(vec3 packedDir){ return packedDir * 2.007874 - 1.007874; }
 // All light except the floodlights' direct beams at p, from every side together. dir: towards it, length 0..1.
 vec3 lampLight(vec3 p, out vec3 dir){
@@ -132,6 +134,18 @@ void rtFetch(vec3 n, float dist, vec2 slope){
 #endif
 `;
 
+// Light that lamps and sky still bring to the ground under the feet of a guest who walks there. The baked light knows nothing of him.
+const TREAD_GLSL = /* glsl */`
+#ifdef USE_LIGHTMAP
+uniform vec4 uTread[${TREAD_N}]; uniform int uTreadN;      // x, z, reach in metres, strength
+float treadShade(vec3 p, vec3 n){
+  float a = 1.0; if (uTreadN < 1 || n.y < 0.6) return a;
+  for (int k = 0; k < ${TREAD_N}; k++){ if (k >= uTreadN) break; vec4 t = uTread[k]; vec2 d = (p.xz - t.xy) / t.z; a *= 1.0 - t.w * exp(-dot(d, d)); }
+  return a;
+}
+#endif
+`;
+
 // ---------------------------------------------------------------- CPU side
 export class Lighting {
   constructor(renderer, layout, { tile = 2048 } = {}) {
@@ -165,6 +179,8 @@ export class Lighting {
       uVolMin: { value: new THREE.Vector3(...VOL.min) }, uVolSize: { value: new THREE.Vector3(...VOL.size) },
       uVolWarp: { value: new THREE.Vector2(1 / VOL.warp, 1 / Math.log2(1 + VOL.size[1] / VOL.warp)) },
       uLampGain: { value: 1 },
+      uTread: { value: Array.from({ length: TREAD_N }, () => new THREE.Vector4(0, 0, 1, 0)) }, uTreadN: { value: 0 },
+      uRtBody: { value: new Float32Array(BODY_N * (2 + 2 * STICK_N) * 4) }, uRtBodyN: { value: 0 },
     };
     this.visitor = new VisitorShadow(renderer, this.spots, { waterY: layout.water_y }); Object.assign(this.uniforms, this.visitor.uniforms);
     this.updateSpots();
@@ -182,7 +198,7 @@ export class Lighting {
   }
   setVolume({ dim, col, dirA, dirB, min = VOL.min, size = VOL.size, warp = VOL.warp }) {
     const [nx, ny, nz] = dim, u = this.uniforms, tex = (d, f, t) => {
-      const q = new THREE.Data3DTexture(d, nx, ny, nz); q.format = f; q.type = t; q.minFilter = q.magFilter = THREE.LinearFilter;
+      const q = new THREE.Data3DTexture(d, nx, nz, ny); q.format = f; q.type = t; q.minFilter = q.magFilter = THREE.LinearFilter;
       q.wrapS = q.wrapT = q.wrapR = THREE.ClampToEdgeWrapping; q.unpackAlignment = 4; q.needsUpdate = true; return q;
     };
     for (const k of ['uLampVol', 'uLampDir', 'uLampDirB']) u[k].value?.dispose();
@@ -191,7 +207,7 @@ export class Lighting {
     // brightness where the environment map is taken (main.js, bake): reflections are scaled by the light of the place they are seen at
     u.uVolMin.value.fromArray(min); u.uVolSize.value.fromArray(size); u.uVolWarp.value.set(1 / warp, 1 / Math.log2(1 + size[1] / warp));
     const i = Math.floor((8 - min[0]) / size[0] * nx), k = Math.floor((13 - min[2]) / size[2] * nz), j = Math.floor(Math.log2(1 + (2.2 - min[1]) / warp) * u.uVolWarp.value.y * ny);
-    const v = col[i + nx * (j + ny * k)], m = 2 ** ((v >>> 27) - 24); u.uEnvRef.value = Math.max(1e-3, m * (0.3 * (v & 511) + 0.6 * (v >>> 9 & 511) + 0.1 * (v >>> 18 & 511)));
+    const v = col[i + nx * (k + nz * j)], m = 2 ** ((v >>> 27) - 24); u.uEnvRef.value = Math.max(1e-3, m * (0.3 * (v & 511) + 0.6 * (v >>> 9 & 511) + 0.1 * (v >>> 18 & 511)));
   }
 
   // Call after moving, dimming or toggling a floodlight (spots[i].on / .gain).
@@ -201,7 +217,7 @@ export class Lighting {
       s.cam.updateMatrixWorld();
       u.uSpotPos.value[i].copy(s.cam.position);
       s.cam.getWorldDirection(u.uSpotDir.value[i]);
-      u.uSpotCol.value[i].set(...s.color).multiplyScalar(s.power * s.on * s.gain / 10);
+      u.uSpotCol.value[i].set(...s.color).multiplyScalar(s.power * s.on * s.gain / 10); if (s.tint) u.uSpotCol.value[i].multiply(s.tint);      // tint: a lamp that is warming up (evening.js)
       const h = THREE.MathUtils.degToRad(s.half);
       u.uSpotCone.value[i].set(Math.cos(h), Math.cos(h * 0.55), s.far, u.uSpotCone.value[i].w);
       const cx = i % 3, cy = Math.floor(i / 3), e = 1.5 / this.tile;
@@ -265,7 +281,7 @@ function volumeOf(h, read) {
     const out = new Float32Array(N), t = new Uint8Array(nx * nz);
     for (let k = 0; k < ny; k++) {
       const w = k < h.fine ? nx : hx, d = k < h.fine ? nz : hz; read(p, k, w, d, t);
-      for (let z = 0; z < nz; z++) for (let x = 0, q = nx * (k + ny * z); x < nx; x++, q++) {
+      for (let z = 0, q = nx * nz * k; z < nz; z++) for (let x = 0; x < nx; x++, q++) {
         if (w === nx) { out[q] = t[z * w + x]; continue; }
         const X = Math.max(0, Math.min(w - 1.001, x / 2 - 0.25)), Z = Math.max(0, Math.min(d - 1.001, z / 2 - 0.25)), i = X | 0, j = Z | 0, a = X - i, b = Z - j, r = j * w + i;
         out[q] = (t[r] * (1 - a) + t[r + 1] * a) * (1 - b) + (t[r + w] * (1 - a) + t[r + w + 1] * a) * b;
@@ -292,7 +308,7 @@ function fallbackVolume(L) {
     pool(h.cx + h.side * Math.cos(a) * r, h.cz + Math.sin(a) * r, 55, h === P.thermal ? [0.6, 0.85, 0.8] : [0.55, 0.9, 1.0]);
   }
   const col = new Uint32Array(N), dirA = new Uint8Array(N * 4), dirB = new Uint8Array(N * 4), S = VOL.size, M = VOL.min;
-  for (let k = 0, o = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++, o++) {
+  for (let j = 0, o = 0; j < ny; j++) for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++, o++) {
     const x = M[0] + (i + 0.5) / nx * S[0], y = M[1] + VOL.warp * ((1 + S[1] / VOL.warp) ** ((j + 0.5) / ny) - 1), z = M[2] + (k + 0.5) / nz * S[2];
     const c = [0.35, 0.30, 0.62], d = [0, 0.10, 0, 0, 0.30, 0];     // sky and what the walls send back
     for (const s of src) {
@@ -325,7 +341,7 @@ export function patchMaterial(mat, lighting, opts = {}) {
           vBathPos = (modelMatrix * bw).xyz; vBathN = normalize(mat3(modelMatrix) * bn); }
         ${opts.vertexMain || ''}`);
     sh.fragmentShader = '#if defined(BATH_RT) && BATH_RT > 1\n#undef USE_ENVMAP\n#endif\n' + sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight, uEnvRef;\nfloat bathRelief = 1.0, bathLocal = 1.0;\n' + LIGHT_GLSL + RT_GLSL + (opts.extraPars || ''))
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight, uEnvRef;\nfloat bathRelief = 1.0, bathLocal = 1.0;\n' + LIGHT_GLSL + RT_GLSL + TREAD_GLSL + (opts.extraPars || ''))
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + (opts.afterNormal || ''))
       .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
         {
@@ -334,6 +350,7 @@ export function patchMaterial(mat, lighting, opts = {}) {
             float rtDist = distance(vBathPos, cameraPosition); rtShare = 1.0 - smoothstep(0.46, 0.55, material.roughness);
             rtFetch(inverseTransformDirection(geometryNormal, viewMatrix), rtDist, vec2(dFdx(rtDist), dFdy(rtDist)));
           #endif
+          if (uLiveN > 0) liveNow = liveAll(vBathPos);      // guests who stand in the light, see visitor.js
           for (int i = 0; i < ${SPOT_N}; i++){
             vec3 L; float ds; float at = spotAtten(i, vBathPos, L, ds);
             if (at <= 1e-5) continue;
@@ -375,7 +392,11 @@ export function patchMaterial(mat, lighting, opts = {}) {
             reflectedLight.directDiffuse = keep;
           }
         }`)
-      .replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', 'irradiance += lightMapIrradiance * bathRelief;') + `
+      .replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps.replace('irradiance += lightMapIrradiance;', `float tread = treadShade(vBathPos, vBathN);
+#if defined(BATH_RT) && BATH_RT > 1
+tread = mix(1.0, tread, 0.5);      // rays bring the wider part of this shade
+#endif
+irradiance += lightMapIrradiance * (bathRelief * tread);`) + `
         #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
           iblIrradiance = vec3(0.0);               // the environment map is one picture from one place: good for reflections, not for soft light in corners
           radiance *= bathLocal;

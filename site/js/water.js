@@ -13,7 +13,7 @@ import LAYOUT from './layout.js';
 import { LIGHT_GLSL, SPOT_N, patchMaterial } from './lighting.js';
 import { FRAME } from './frame.js';
 import { localLights } from './local_lights.js';
-import { POOL_GLSL as MAP_GLSL, POOL_UNIFORMS, drawPoolMap, insideOf } from './poolmap.js';
+import { POOL_GLSL as MAP_GLSL, POOL_UNIFORMS, drawPoolMap, insideOf, polyEdge } from './poolmap.js';
 import { FAN, fans, fanReach } from './fountains.js';
 
 const G = 9.81;
@@ -29,20 +29,22 @@ float wNoise(vec2 p){ vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 * 
 
 // ================================================================== waves
 
-// Tile A holds ripples of 5 cm to 1.3 m, tile B undulations of 1 to 6 m, tile C (strong cards) the finest ones, 3 to 13 cm.
+// Tile A holds ripples of 15 cm to 1.3 m, tile B undulations of 0.6 to 6 m, tile C (strong cards) the finest ones, 3.4 to 12 cm.
 // Each wave runs at the speed that real water gives its length (gravity plus surface tension). Texel: slope x, slope z, squared
 // slope, height. The mipmaps of the squared slope tell the shader how much steepness a pixel has averaged away (LEAN mapping).
-// Slopes are scaled to rms 1.
-// From tile A follows the net of light on the floor of the swim pool: every patch of the surface throws its light to one side,
+// Slopes are scaled to rms 1. The photographs, laid flat onto the water, show how steep it really is (MEDIA.slope).
+// Part of the waves comes in trains: a few of nearly the same length and direction. They beat against each other, so here and there
+// long parallel ripples run through water that lies still elsewhere, as behind a swimmer who has long passed.
+// From the ripples follows the net of light on the floor of the swim pool: every patch of the surface throws its light to one side,
 // a mesh carries the light along, and where the mesh folds the light adds up.
-const WAVE_N = 64, TILE_A = 4.6, TILE_B = 19.3, TILE_C = 1.63;
-function waveSet(tile, l0, l1, n, seed) {
-  let s = seed; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, out = [], seen = new Set();
+const WAVE_BIAS = -0.5, WAVE_N = 64, TILE_A = 4.6, TILE_B = 19.3, TILE_C = 2.1, UNF = 2.0;      // UNF: the lower levels have no tile for the finest ripples; the first tile, drawn so many times smaller, stands in for them
+function waveSet(tile, l0, l1, n, seed, trains = 0, long = 1) {      // long: strength of the longest waves relative to those up to three times l0
+  let s = seed; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, out = [], seen = new Set(), T = Array.from({ length: trains }, () => [rnd() * 2 * Math.PI, 0.12 + 0.76 * rnd()]);
   for (let i = 0; i < n; i++) for (let t = 0; t < 30; t++) {
-    const l = l0 * Math.pow(l1 / l0, (i + rnd()) / n), a = rnd() * 2 * Math.PI, x = Math.round(Math.cos(a) * tile / l), y = Math.round(Math.sin(a) * tile / l), key = x + ',' + y;
+    const q = trains && i % 5 < 3 ? T[(i / 5 | 0) % trains] : null, l = l0 * Math.pow(l1 / l0, q ? q[1] + 0.09 * (rnd() - 0.5) : (i + rnd()) / n), a = q ? q[0] + 0.24 * (rnd() + rnd() - 1) : rnd() * 2 * Math.PI, x = Math.round(Math.cos(a) * tile / l), y = Math.round(Math.sin(a) * tile / l), key = x + ',' + y;
     if ((!x && !y) || seen.has(key) || seen.has(-x + ',' + -y)) continue;
     seen.add(key); const k = 2 * Math.PI * Math.hypot(x, y) / tile;
-    out.push({ x, y, k, w: Math.sqrt(G * k + 7.3e-5 * k ** 3), p: rnd() * 2 * Math.PI, a: 0.5 + 0.5 * Math.min(1, Math.log2(l / l0) / 1.2) }); break;
+    out.push({ x, y, k, w: Math.sqrt(G * k + 7.3e-5 * k ** 3), p: rnd() * 2 * Math.PI, a: 1 + (long - 1) * Math.min(1, Math.max(0, Math.log(l / l0 / 3) / Math.log(l1 / l0 / 3))) }); break;
   }
   const r = Math.sqrt(out.reduce((q, w) => q + w.a * w.a / 2, 0)); for (const w of out) w.a /= r;
   return { waves: out, height: Math.sqrt(out.reduce((q, w) => q + (w.a / w.k) ** 2 / 2, 0)) };
@@ -58,8 +60,8 @@ export class Waves {
         gl_FragColor = vec4(s, dot(s, s), h * uInv.y); }`,
       uniforms: { uW: { value: Array.from({ length: WAVE_N }, () => new THREE.Vector4()) }, uInv: { value: new THREE.Vector2() } } });
     this.netMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquation: THREE.AddEquation,
-      uniforms: { uWaves: { value: null }, uBend: { value: 0.0060 }, uLevel: { value: 1 }, uArea: { value: 1 } },
-      vertexShader: 'uniform highp sampler2DArray uWaves; uniform float uBend, uLevel; varying vec2 o; void main(){ o = position.xy; vec2 q = o - textureLod(uWaves, vec3(o, 0.0), uLevel).xy * uBend; gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0); }',
+      uniforms: { uWaves: { value: null }, uBend: { value: new THREE.Vector3() }, uArea: { value: 1 } },      // uBend: how far a slope of 1 throws the light (in tiles), layer of the ripples, mipmap
+      vertexShader: 'uniform highp sampler2DArray uWaves; uniform vec3 uBend; varying vec2 o; void main(){ o = position.xy; vec2 q = o - textureLod(uWaves, vec3(o, uBend.y), uBend.z).xy * uBend.x; gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0); }',
       fragmentShader: 'varying vec2 o; uniform float uArea; void main(){ vec2 a = dFdx(o), b = dFdy(o); gl_FragColor = vec4(min(abs(a.x * b.y - a.y * b.x) * uArea, 14.0)); }' });
     this.scene = fullScreen(this.mat); this.cam = new THREE.Camera(); this.time = 0; this.drawn = NaN; this.net = new THREE.Scene();
     this.uniforms = { uWaves: { value: null }, uWaveTime: { value: 0 }, uCaustics: { value: null } };
@@ -69,11 +71,11 @@ export class Waves {
   setQuality(fine) {
     if (this.fine === fine) return; this.fine = fine; this.drawn = NaN; this.tiles?.dispose(); this.light?.dispose();
     const n = fine ? 512 : 256, m = fine ? 200 : 110, how = { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping };
-    this.sets = [fine ? waveSet(TILE_A, 0.048, 1.3, 64, 11) : waveSet(TILE_A, 0.075, 1.3, 44, 11), waveSet(TILE_B, 1.1, 6.5, 22, 5)]; if (fine) this.sets.push(waveSet(TILE_C, 0.028, 0.13, 60, 23));
+    this.sets = [fine ? waveSet(TILE_A, 0.115, 1.0, 64, 11, 5, 0.15) : waveSet(TILE_A, 0.075, 1.3, 50, 11, 4, 0.8), waveSet(TILE_B, 0.62, 6.5, 28, 5, 3, 0.35)]; if (fine) this.sets.push(waveSet(TILE_C, 0.034, 0.12, 64, 23));
     this.tiles = new THREE.WebGLArrayRenderTarget(n, n, this.sets.length, { ...how, format: THREE.RGBAFormat }); this.tiles.texture.anisotropy = fine ? 16 : 8;
     this.light = new THREE.WebGLRenderTarget(n, n, { ...how, format: THREE.RedFormat }); this.light.texture.anisotropy = fine ? 8 : 4;
     this.uniforms.uWaves.value = this.netMat.uniforms.uWaves.value = this.tiles.texture; this.uniforms.uCaustics.value = this.light.texture;
-    this.netMat.uniforms.uLevel.value = fine ? 2 : 1; this.netMat.uniforms.uArea.value = n * n;
+    this.netMat.uniforms.uBend.value.set(...(fine ? [0.0042, 2, 1] : [0.0060, 0, 1])); this.netMat.uniforms.uArea.value = n * n;
     this.net.children[0]?.geometry.dispose(); this.net.clear();
     const g = new THREE.PlaneGeometry(1.12, 1.12, m, m); g.translate(0.5, 0.5, 0); const o = new THREE.Mesh(g, this.netMat); o.frustumCulled = false; this.net.add(o);      // a margin around the tile: light also comes in from the neighbours
   }
@@ -182,7 +184,7 @@ export class PlanarReflection {
     const shown = hideList.map(o => o.visible); hideList.forEach(o => { o.visible = false; });
     for (const l of this.lods) if (l.mesh.geometry === l.high) l.mesh.geometry = l.low;
     const rt0 = renderer.getRenderTarget(), auto = renderer.autoClear;
-    renderer.autoClear = true; renderer.setRenderTarget(this.rt); renderer.render(scene, v);
+    renderer.autoClear = true; renderer.setRenderTarget(this.rt); CUT.value = MIRROR_TOP; renderer.render(scene, v); CUT.value = 0;
     renderer.setRenderTarget(rt0); renderer.autoClear = auto;
     for (const l of this.lods) if (l.mesh.geometry === l.low) l.mesh.geometry = l.high;
     hideList.forEach((o, i) => { o.visible = shown[i]; });
@@ -202,6 +204,19 @@ export class PlanarReflection {
     }
   }
   dispose() { this.rt.dispose(); this.black.dispose(); this.waves.dispose(); }
+}
+// Lamps are cut off at MIRROR_TOP in the mirror image, or its mipmaps would smear their enormous brightness over everything around; the water draws them itself (lampGlitter).
+// By how much each was cut goes into the alpha channel, so that the wet paving still gets all of their light.
+const MIRROR_TOP = 2.2, CUT = { value: 0 };
+export function cutLamps(root) {
+  const done = new Set();
+  root?.traverse?.(o => {
+    const m = o.material; if (!o.isMesh || done.has(m) || m.userData?.cut || !/glass_lamp|flood_lens/.test(m?.name || '')) return; done.add(m); m.userData.cut = true;
+    const compile = m.onBeforeCompile, key = m.customProgramCacheKey;
+    m.onBeforeCompile = (s, r) => { compile.call(m, s, r); s.uniforms.uMirrorCut = CUT; s.fragmentShader = s.fragmentShader.replace('void main() {', 'uniform float uMirrorCut;\nvoid main() {')
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n  if (uMirrorCut > 0.0){ float m = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b)); if (m > uMirrorCut) gl_FragColor = vec4(gl_FragColor.rgb * (uMirrorCut / m), m / uMirrorCut); }'); };
+    m.customProgramCacheKey = () => key.call(m) + '|cut'; m.needsUpdate = true;
+  });
 }
 const _plane = new THREE.Plane(), _v4 = new THREE.Vector4(), _q4 = new THREE.Vector4();
 
@@ -232,7 +247,7 @@ export const REFLECTION_GLSL = /* glsl */`
 uniform sampler2D uReflTex;
 uniform mat4 uReflMat;
 uniform vec4 uReflInfo;
-// sigma: rms slope (per axis) of the waviness inside the pixel, top: brightest value taken from the image
+// sigma: rms slope (per axis) of the waviness inside the pixel, top: brightest value taken from the image. Above ${f(MIRROR_TOP)} the lamps count with their full light (cutLamps).
 vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
   if (uReflInfo.w < 0.5) return vec3(0.0);
   vec3 I = p - cameraPosition; float D = length(I); I /= D;
@@ -248,7 +263,8 @@ vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
     float t = (float(i) + 0.5) / float(REFLECTION_TAPS), x = (t * 2.0 - 1.0) * 1.7, g = exp(-0.5 * x * x) * mix(w0, w1, t);
     vec2 uv = mix(a, b, t), o = abs(uv - 0.5) * 2.0;
     float l = lod + clamp((max(o.x, o.y) - 0.97) * 30.0, 0.0, 5.0);                                 // soft beyond the edge of the image
-    sum += g * min(textureLod(uReflTex, clamp(uv, 0.004, 0.996), l).rgb, vec3(top)); w += g;
+    vec4 c = textureLod(uReflTex, clamp(uv, 0.004, 0.996), l); if (top > ${f(MIRROR_TOP)}) c.rgb += max(c.a - 1.0, 0.0) * vec3(${f(MIRROR_TOP)}, ${f(MIRROR_TOP * 0.81)}, ${f(MIRROR_TOP * 0.47)});
+    sum += g * min(c.rgb, vec3(top)); w += g;
   }
   return sum / w;
 }
@@ -280,20 +296,21 @@ function outlines(L) {
 // Optical properties. Swim pool: clear, tiled, short of red. Thermal pools: mineral water full of fine particles; light wanders
 // about in it and comes back as a luminous mint turquoise, bodies fade out within an arm's length, tiles show on the upper steps.
 //   absorb, haze  per metre   milk   share of the light that the water body returns   sky   light of the evening sky and of the
-//   bright walls around   wash   power of the floodlights on the roof opposite   flood   share of the other floodlight that enters   slope   rms slope of ripples, of undulations, near walls   fine   of the finest ripples
-//   lights   underwater lamps: distance along the wall, depth, colour, power
+//   bright walls around   day   how the pool answers to one unit of daylight (photographs of 15:09: the warm pools as bright as the sky, the swim pool deep cyan)   wash   power of the floodlights on the roof opposite   flood   share of the other floodlight that enters   slope   rms slope of ripples, of undulations, near walls   fine   of the finest ripples
+//   lights   underwater lamps: distance along the wall (step) or places on it (at: [x, z] of the wall nearest to them), depth, colour, power
 const MEDIA = {
-  swim: { absorb: [0.26, 0.062, 0.022], haze: 0.15, milk: [0.14, 0.40, 0.62], sky: [0.36, 0.57, 1.04], wash: 350, flood: 0.24, caustics: 0.20, slope: [0.046, 0.014, 0.8, 0], fine: 0.066,
-    lights: { step: 5, depth: 0.42, color: [0.15, 0.55, 1.0], power: 7.5 } },
-  thermal: { absorb: [0.60, 0.12, 0.16], haze: 1.05, milk: [0.36, 0.70, 0.65], sky: [1.22, 1.34, 1.52], flood: 0.80, caustics: 0.30, slope: [0.072, 0.020, 0.7, 1], fine: 0.036,
+  swim: { absorb: [0.72, 0.070, 0.026], haze: 0.15, milk: [0.02, 0.27, 0.55], sky: [0.33, 0.52, 1.00], day: [1.0, 1.10, 0.99], wash: 290, mist: 0.022, flood: 0.24, caustics: 0.70, slope: [0.0170, 0.0070, 1.15, 0], fine: 0.0180,
+    lights: { at: [[13.4, -8.85], [-13.4, -8.85], [23.2, -7.9], [-23.2, -7.9], [13.4, 9], [-13.4, 9], [23.2, 7.3], [-23.2, 7.3]], depth: 0.42, color: [0.03, 0.25, 1.0], power: 9 } },
+  thermal: { absorb: [0.60, 0.12, 0.16], haze: 1.05, milk: [0.36, 0.70, 0.62], sky: [1.22, 1.34, 1.59], day: [1.58, 1.70, 1.66], flood: 0.80, caustics: 0.30, slope: [0.050, 0.018, 0.7, 1], fine: 0.010,
     lights: { step: 3.6, depth: 0.45, color: [0.84, 1.0, 0.92], power: 1.7 } },
-  leisure: { absorb: [0.62, 0.11, 0.06], haze: 0.90, milk: [0.23, 0.63, 0.76], sky: [0.92, 1.18, 1.42], flood: 0.80, caustics: 0.30, slope: [0.064, 0.018, 0.7, 0.7], fine: 0.034,
+  leisure: { absorb: [0.62, 0.11, 0.06], haze: 0.90, milk: [0.23, 0.63, 0.76], sky: [0.92, 1.18, 1.42], day: [1.64, 1.60, 1.38], flood: 0.80, caustics: 0.30, slope: [0.046, 0.017, 0.7, 0.7], fine: 0.010,
     lights: { step: 3.6, depth: 0.45, color: [0.56, 0.96, 1.06], power: 1.7 } },
 };
 
 // Underwater lamps: [x, z, direction into the water x, z, depth, share of the power]. They sit in the upright walls, a few also at the foot
 // of the steps of the round pools; the cascade has none.
 function fixtures(P, S, swim) {
+  if (S.at) return S.at.map(([x, z]) => { const e = polyEdge(P, x, z); return [e.ex, e.ez, -e.nx, -e.nz, S.depth, 1]; }).slice(0, FIX_N);      // polyEdge: nearest point of the outline, normal out of the water
   const out = [], runs = [], n = P.pts.length; let run = null, last = null;
   for (let i = 0; i < n; i++) {
     const a = P.pts[i], b = P.pts[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 1e-6) continue; const t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l], kind = swim && a[1] < 0 && Math.abs(a[0] + b[0]) < 24.4 && l < 8 ? 2 : a[2] || 0;
@@ -314,6 +331,20 @@ const FIX_N = 24;
 
 // Every small warm lamp of the courtyard that one can see: { pos, color (x intensity), r }. root: the finished world, whose lamps are looked up.
 const lampList = (L, root) => localLights(L, root).filter(l => l.kind === 'lamp' || l.kind === 'lantern');
+// The lit glass of the floodlights: far from their beam it lights nothing any more, but it stays the brightest thing in sight, and in the photographs it draws the strongest columns
+// into the swim pool. Panes that belong together count as one. power: radiant intensity far outside the beam. n: the way it faces.
+const LENS = { color: [1.0, 0.77, 0.38], power: 70 };
+function lensList(root) {
+  const quads = [], out = [], M = new THREE.Matrix4(), I = new THREE.Matrix4(), [a, b, c, n] = [0, 0, 0, 0].map(() => new THREE.Vector3());
+  root?.updateMatrixWorld?.(true);
+  root?.traverse?.(o => {
+    if (!o.isMesh || !/flood_lens/.test(o.material?.name || '')) return; const P = o.geometry.attributes.position, ix = o.geometry.index, m = (ix ? ix.count : P.count) / 3;
+    for (let k = 0; k < (o.isInstancedMesh ? o.count : 1); k++) { M.copy(o.matrixWorld); if (o.isInstancedMesh) { o.getMatrixAt(k, I); M.multiply(I); }
+      for (let t = 0; t < m; t++) { [a, b, c].forEach((v, j) => v.fromBufferAttribute(P, ix ? ix.getX(t * 3 + j) : t * 3 + j).applyMatrix4(M)); n.crossVectors(b.sub(a), c.sub(a)); quads.push({ p: a.clone().addScaledVector(b, 1 / 3).addScaledVector(c, 1 / 3), n: n.clone().multiplyScalar(0.5) }); } }
+  });
+  for (const q of quads) { const A = q.n.length(), g = out.find(g => g.p.distanceTo(q.p) < 1.0); if (g) { g.p.lerp(q.p, A / (g.A + A)); g.A += A; g.n.add(q.n); } else out.push({ p: q.p, n: q.n, A }); }
+  return out.filter(g => g.A > 0.03).map(g => ({ kind: 'lens', pos: g.p.toArray(), n: g.n.normalize().toArray(), r: 0.5 * Math.sqrt(g.A / Math.PI), color: LENS.color.map(v => v * LENS.power * Math.min(1, g.A / 0.34)) }));
+}
 
 // Light that never changes, baked once per 25 cm of water. Thermal pools: light arriving at the water body (from the lamps above
 // and, by diffusion, from the lights below). Swim pool: light arriving at the floor, alpha: the part that comes from the lights below.
@@ -347,39 +378,45 @@ function bakePoolLight(L, pools, lamps) {
 // A lamp glitters only in a narrow strip of water between it and the visitor. The water around the visitor is divided into 128
 // directions and 10 distances; every cell lists the four lamps that matter there. The list depends on the visitor's position only.
 // Ten rows of the table: lamp numbers per cell (-1: none), then a row of positions and radii, then one of colour x intensity.
-const DIRS = 128, RINGS = 10, RING0 = 1.5, BODY_X = 208, BODY_Z = 88;      // the lists share one table with the map of the bathers
+// steep: no wave is steeper than this (four and a half deviations of the slope), in the swim pool and in the warm pools.
+const MOVERS = 4, LIMBS = 12, FACETS = 6, STEEP = 4.6, DIRS = 128, RINGS = 10, RING0 = 1.5, BODY_X = 208, BODY_Z = 88;      // the lists share one table with the map of the bathers
 class LampGrid {
   constructor(L, lamps) {
-    this.lamps = lamps.map(l => ({ x: l.pos[0], y: l.pos[1], z: l.pos[2], r: l.r, color: l.color, I: Math.max(...l.color), seen: 1 })).slice(0, BODY_X); this.y0 = L.water_y; 
+    this.lamps = lamps.map(l => ({ x: l.pos[0], y: l.pos[1], z: l.pos[2], r: l.r, color: l.color, I: Math.max(...l.color), n: l.n, seen: 1, on: 1 })).slice(0, BODY_X); this.y0 = L.water_y; this.steep = [0.08, 0.2];
     // round things that hide the mirror image of a lamp: x, z, radius, height
     const A = L.court?.apse; this.blocks = [A ? [...A.slice(0, 2), A[2] + 0.4, 30] : [0, -30, 15.2, 30], ...L.statues.filter(s => /thermal|leisure/.test(s.node)).map(s => [s.x, s.z, L.platform ? L.platform.drum[2] : 1.35, s.pedestal_h])]; this.old = !A;
-    this.data = new Float32Array(BODY_X * (BODY_Z + RINGS + 2) * 4); this.weight = new Float32Array(BODY_X * RINGS * 4); this.eye = new THREE.Vector3(NaN, 0, 0);
-    this.texture = new THREE.DataTexture(this.data, BODY_X, BODY_Z + RINGS + 2, THREE.RGBAFormat, THREE.FloatType); this.texture.minFilter = this.texture.magFilter = THREE.NearestFilter;
-    this.lamps.forEach((l, i) => this.data.set([l.x, l.y, l.z, l.r], ((BODY_Z + RINGS) * BODY_X + i) * 4));
+    this.data = new Float32Array(BODY_X * (BODY_Z + RINGS + 3) * 4); this.weight = new Float32Array(BODY_X * RINGS * 4); this.eye = new THREE.Vector3(NaN, 0, 0);
+    this.texture = new THREE.DataTexture(this.data, BODY_X, BODY_Z + RINGS + 3, THREE.RGBAFormat, THREE.FloatType); this.texture.minFilter = this.texture.magFilter = THREE.NearestFilter; this.all = true; this.texture.onUpdate = () => { this.all = false; };
+    this.lamps.forEach((l, i) => this.data.set([l.x, l.y, l.z, l.r * 0.72], ((BODY_Z + RINGS) * BODY_X + i) * 4));                                   // the bright heart of a globe; its rim is darker
   }
+  // The table goes to the graphics card as a whole when lamps or bathers have changed, and only its last row when just the moving guests have.
+  changed() { this.all = true; this.texture.clearUpdateRanges(); this.texture.needsUpdate = true; }
+  limbs(i, list, n) { const at = ((BODY_Z + RINGS + 2) * BODY_X + i * LIMBS * 2) * 4; for (let k = 0; k < n * 8; k++) this.data[at + k] = list[k]; if (!this.all) this.texture.addUpdateRange(at, n * 8); this.texture.needsUpdate = true; }
   static around(x, z) { const m = Math.abs(x) + Math.abs(z) + 1e-9; return z >= 0 ? 1 - x / m : 3 + x / m; }   // 0..4 once around, no trigonometry
   // Does the mirror image of the lamp show, or is the apse, the loggia or a pedestal in the way?
   visible(l, eye) {
     const y = 2 * this.y0 - eye.y, dx = l.x - eye.x, dz = l.z - eye.z, a = dx * dx + dz * dz;
+    const face = l.n ? THREE.MathUtils.smoothstep((-dx * l.n[0] + (y - l.y) * l.n[1] - dz * l.n[2]) / Math.hypot(dx, y - l.y, dz), 0.05, 0.30) : 1; if (!face) return 0;      // a floodlight seen from behind
     const hit = (cx, cz, r, top) => { const t = Math.min(1, Math.max(0, ((cx - eye.x) * dx + (cz - eye.z) * dz) / a)), ox = eye.x + dx * t - cx, oz = eye.z + dz * t - cz, s = r * r - ox * ox - oz * oz;
       return s > 0 && t < 1 && y + (l.y - y) * Math.min(1, t + Math.sqrt(s / a)) < top; };
     if (this.blocks.some(b => hit(...b))) return 0;
     if (this.old && dz > 0 && eye.z < 21.5 && l.z > 21.5) { const t = (21.5 - eye.z) / dz, x = eye.x + dx * t; if (Math.abs(x) < 11) return 0; }
-    return 1;
+    return face;
   }
+  setLamps(f) { for (const l of this.lamps) { const v = f ? f(l.x, l.z, l.y) : 1; if (v !== l.on) { l.on = v; this.dirty = true; } } }
   update(eye, dt) {
     let ease = false; const k = Math.min(1, dt * 6);
     for (const l of this.lamps) { const v = this.visible(l, eye); if (Math.abs(v - l.seen) > 0.004) { l.seen += (v - l.seen) * (Number.isNaN(this.eye.x) ? 1 : k); ease = true; } else l.seen = v; }
-    if (!ease && this.eye.distanceToSquared(eye) < 0.0016) return;
+    if (!ease && !this.dirty && this.eye.distanceToSquared(eye) < 0.0016) return; this.dirty = false;
     this.eye.copy(eye); const D = this.data, W = this.weight, base = BODY_Z * BODY_X * 4, h = Math.max(eye.y - this.y0, 0.05); D.fill(-1, base, base + BODY_X * RINGS * 4); W.fill(0);
     this.lamps.forEach((l, i) => {
-      const I = l.I * l.seen; D.set([...l.color.map(c => c * l.seen), l.seen], ((BODY_Z + RINGS + 1) * BODY_X + i) * 4); if (I < 0.02) return;
-      const x = l.x - eye.x, z = l.z - eye.z, R = Math.hypot(x, z) + 1e-3, zl = l.y - this.y0, a = Math.atan2(z, x);
+      const s = l.seen * l.on, I = l.I * s; D.set([...l.color.map(c => c * s), s], ((BODY_Z + RINGS + 1) * BODY_X + i) * 4); if (I < 0.02) return;
+      const x = l.x - eye.x, z = l.z - eye.z, R = Math.hypot(x, z) + 1e-3, zl = l.y - this.y0, a = Math.atan2(z, x), steep = d => this.steep[Math.abs(eye.x + x / R * d) < 27.4 ? 0 : 1];
       for (let r = 0; r < RINGS; r++) {
         const d0 = r ? RING0 * 2 ** (r / 2) : 0.2, d1 = RING0 * 2 ** ((r + 1) / 2); let spread = 0, w = 0;
         for (const d of [d0, (d0 + d1) / 2, d1]) {
-          const g = R - d, ev = Math.hypot(d, h), el = Math.hypot(g, zl), sy = h / ev + zl / el, s = Math.abs((d / ev - g / el) / sy); if (s > 0.34) continue;
-          spread = Math.max(spread, Math.sqrt(1 - (s / 0.36) ** 2) * 0.27 * sy * el / R + l.r / R); w = Math.max(w, I / (el * el) * Math.exp(-s * s / 0.012));
+          const g = R - d, ev = Math.hypot(d, h), el = Math.hypot(g, zl), sy = h / ev + zl / el, S = Math.max(steep(d0), steep(d1)) + l.r / el / sy, s = Math.abs((d / ev - g / el) / sy); if (s > S) continue;
+          spread = Math.max(spread, Math.sqrt(1 - (s / S) ** 2) * S * sy * el / R + l.r / R); w = Math.max(w, I / (el * el) * Math.exp(-3 * (s / S) ** 2));
         }
         if (!w) continue;
         const cell = v => Math.floor(LampGrid.around(Math.cos(v), Math.sin(v)) * DIRS / 4), all = spread > 2.6, c0 = all ? 0 : cell(a - Math.min(spread, 2.6)), n = all ? DIRS : ((cell(a + spread) - c0 + DIRS) % DIRS) + 1;
@@ -389,7 +426,7 @@ class LampGrid {
         }
       }
     });
-    this.texture.needsUpdate = true;
+    this.changed();
   }
 }
 
@@ -404,15 +441,19 @@ varying vec3 vW;
 uniform vec4 uSlope;                 // rms slope of ripples, of undulations, share left near the walls, welling up of warm water
 uniform vec4 uStep;                  // steps under water: how many, width and height of one; depth of the floor
 uniform vec4 uRound;                 // half pools: centre x, z and radius of the round side; +1 thermal pool, -1 leisure pool
-uniform vec3 uAbsorb, uMilk, uSky, uGlowCol;
-uniform float uDepth, uHaze, uFlood, uWash, uCausAmp, uDay, uTime, uFocal;
+uniform vec3 uAbsorb, uMilk, uSky, uGlowCol, uDayIn;      // uDayIn: how this pool answers to daylight; only the strength of uSkyIn counts, the colour is that of the pool
+uniform vec3 uDay, uSkyIn, uPoolOn;       // time of day (evening.js), 1, 0, 1 at 16:19: share of uSky that is there, daylight on top of it; lamps above, lamps below the surface, floodlights on the roof opposite
+uniform float uDepth, uHaze, uFlood, uWash, uCausAmp, uTime, uFocal;
 uniform vec4 uFix[${FIX_N}]; uniform int uFixN;     // underwater lamps: x, z, depth
 uniform vec4 uSimWin;                // simulated patch: origin x, z, 1 / size, on
 uniform highp sampler2DArray uWaves;  // layers: ripples, undulations, finest ripples
 uniform sampler2D uSim, uBake, uCaustics;
-uniform float uFineSlope;            // rms slope of the ripples under 13 cm
+uniform float uFineSlope;            // rms slope of the ripples under 16 cm
+uniform float uMist;                  // mist that lies on the water: extinction x height
+uniform vec2 uGlare;                 // glints: strength, brightest value of a slice
 uniform sampler2D uSteam; uniform mat4 uSteamMat; uniform float uSteamOn;      // steam of the picture before: light, share that passes; world -> its place
-uniform highp sampler2D uTable;      // rows 0..87: nearest bather per half metre of water, then the lamp lists of LampGrid
+uniform vec4 uMover[${MOVERS}], uMoverTo[${MOVERS}]; uniform int uMovers;      // guests who move (setMovers): x, z, radius, limbs; direction x, z, speed, kick
+uniform highp sampler2D uTable;      // rows 0..87: nearest bather per half metre of water, then the lamp lists of LampGrid, last row: the limbs of the guests who move
 ${LIGHT_GLSL}
 ${REFLECTION_GLSL}
 ${MAP_GLSL}
@@ -420,6 +461,7 @@ ${NOISE_GLSL}
 const float PI = 3.14159265;
 const float WY = ${f(L.water_y)};
 vec4 here = vec4(0.0);                         // poolMap() at this pixel
+float lampsOn(vec4 bake){ return mix(uPoolOn.x, uPoolOn.y, clamp(bake.a / max(bake.g, 1e-4), 0.0, 1.0)); }      // uBake holds the light of the lamps above and below: how much of it burns
 
 float fresnel(float c){              // unpolarised, air to water (n = 1.33)
   float g = sqrt(0.7769 + c * c), a = (g - c) / (g + c), b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
@@ -432,7 +474,7 @@ vec3 waterReflection(vec3 p, vec3 dir, vec3 n, float rough){
   // Distance to what is mirrored: the coping when the ray leaves the pool low, else something farther away.
   float hl = max(length(dir.xz), 1e-3), a = max(-here.x, 0.0) + 0.05; vec2 h = dir.xz / hl;
   float d1 = max(-poolMap(p.xz + h * a).x, 0.0), b = a + d1 + 0.05, d2 = max(-poolMap(p.xz + h * b).x, 0.0), te = b + d2 * (b - a) / max(d1 - d2, 0.25 * (b - a)), lift = te * dir.y / hl;
-  vec3 c = mirrorSmear(p, n, rough, min(te, 14.0) + 0.1 + 9.0 * smoothstep(0.12, 0.7, lift), 2.2);
+  vec3 c = mirrorSmear(p, n, rough, min(te, 14.0) + 0.1 + 9.0 * smoothstep(0.12, 0.7, lift), ${f(MIRROR_TOP)});
   // Steam is laid over the finished picture, so the mirror image has none. What one sees at the same height above the horizon serves instead.
   if (uSteamOn > 0.5){
     vec4 q = uSteamMat * vec4(p + dir * 20.0, 1.0); vec2 uv = q.xy / max(q.w, 0.1) * 0.5 + 0.5, o = abs(uv - 0.5) * 2.0;
@@ -441,59 +483,109 @@ vec3 waterReflection(vec3 p, vec3 dir, vec3 n, float rough){
   }
   return c;
 }
+// A breath of mist lies on the water, thinner than the steam of fog.js and lower than the eye. The mirrored ray creeps through it, the flatter the farther: walls lose some of their colour in it, as in the photographs.
+vec3 lowMist(vec3 c, float up, vec3 light){ return mix(light, c, exp(-uMist / max(up, 0.02))); }      // light: what the mist itself sends to the eye
 
-// Radiance towards V per unit of light from direction L that arrives on a plane facing it. The waves in the pixel have mean slope s
-// and slope variance v per axis (Gaussian). nv: cosine of V to the calm surface.
-float waveLobe(vec3 V, vec3 L, vec2 s, float v, float nv){
-  vec3 H = V + L; float hy = max(H.y, 0.02), h2 = dot(H, H), c2 = hy * hy / h2; vec2 q = H.xz / hy + s;
-  return exp(-0.5 * dot(q, q) / v) / (6.2832 * v) * fresnel(clamp(dot(V, H) * inversesqrt(h2), 0.0, 1.0)) / (4.0 * nv * c2 * c2);
+// ---- glitter
+// A lamp shows wherever a piece of the surface happens to have just the slope that throws it into the eye. Seen at a slant a pixel is narrow
+// but long: it holds several such pieces, one behind the other. So the shader looks at a few of them instead of a mean. Side by side the pieces of neighbouring pixels belong to the same
+// waves, up and down they do not: the lamp falls into crisp horizontal slices, as in the photographs.
+// The pieces lie on circles around the visitor that are spaced like the rows of the picture (evenly in 1 / distance). They stay where they are when he turns his head and when taa.js shifts the
+// picture by a part of a pixel; a pixel only weighs them anew. So nothing twinkles that does not move in the water.
+const int FACETS = ${FACETS};
+vec4 facet[FACETS]; float facetAll = 1.0;      // slope x, z, variance per axis, weight; sum of the weights
+vec3 facetAt(vec2 x, float size, float amp, float ampC){        // slope and variance of a piece of water, size: its width
+  float n = float(textureSize(uWaves, 0).x) * size;
+#ifdef FINE
+  vec4 q = textureLod(uWaves, vec3(x * ${f(1 / TILE_A)}, 0.0), log2(max(n * ${f(1 / TILE_A)}, 1.0))); vec3 r = vec3(amp * q.xy, amp * amp * max(q.z - dot(q.xy, q.xy), 0.0));
+  q = textureLod(uWaves, vec3(vec2(0.6 * x.x + 0.8 * x.y, -0.8 * x.x + 0.6 * x.y) * ${f(1 / TILE_C)}, 2.0), log2(max(n * ${f(1 / TILE_C)}, 1.0)));
+  r += vec3(ampC * vec2(0.6 * q.x - 0.8 * q.y, 0.8 * q.x + 0.6 * q.y), ampC * ampC * max(q.z - dot(q.xy, q.xy), 0.0));
+#else
+  // one lookup has to do: the small ripples as the pixel itself sees them (main), with the strength of all
+  vec4 q = textureLod(uWaves, vec3(vec2(0.83 * x.x + 0.5578 * x.y, -0.5578 * x.x + 0.83 * x.y) * ${f(UNF / TILE_A)} + 0.37, 0.0), log2(max(n * ${f(UNF / TILE_A)}, 1.0))); float a2 = amp * amp + ampC * ampC;
+  vec3 r = vec3(sqrt(a2) * vec2(0.83 * q.x - 0.5578 * q.y, 0.5578 * q.x + 0.83 * q.y), a2 * max(q.z - dot(q.xy, q.xy), 0.0));
+#endif
+  r.z *= 0.5; return r;
 }
-
-// The same for a round lamp of radius R (in slopes): its mirror image in the waves is a disc with a clear edge.
-float discLobe(vec3 V, vec3 L, vec2 s, float v, float R, float nv){
-  vec3 H = V + L; float hy = max(H.y, 0.02), h2 = dot(H, H), c2 = hy * hy / h2, q = max(length(H.xz / hy + s) - R, 0.0);
-  return exp(-0.5 * q * q / (v + 0.01 * R * R)) / (PI * (R * R + 2.5 * R * sqrt(v) + 2.0 * v)) * fresnel(clamp(dot(V, H) * inversesqrt(h2), 0.0, 1.0)) / (4.0 * nv * c2 * c2);
+// Slope that throws light from direction L to V (both upwards, away from the water), and how much of it the water mirrors at that angle.
+vec3 aim(vec3 V, vec3 L){ vec3 H = V + L; return vec3(-H.xz / max(H.y, 0.02), fresnel(clamp(dot(V, H) * inversesqrt(dot(H, H)), 0.0, 1.0))); }
+// The image of a round lamp in the slices of this pixel. need: the slope for it, rho: its angular radius, light: its radiance after the mirror. Tilting a facet along the view (to) moves the
+// mirror image twice as far, tilting it sideways only by the sine of the view: in slopes the lamp is a flat spot, a few times wider across than along. The slopes inside a slice cover an even range.
+// Lamps are hundreds of times brighter than white, and a camera (or the eye) sees every glint as white and no more: each slice is cut off by itself, so thin slices stay thin and gaps stay dark.
+vec3 seen(vec2 need, float rho, float up, vec2 to, vec3 light){
+  float sum = 0.0, m = max(max(light.r, max(light.g, light.b)), 1e-4), g = sqrt(m) * uGlare.x; vec2 R = vec2(0.5 * rho, rho / max(up, 0.10));
+  for (int i = 0; i < FACETS; i++){ vec2 o = need - facet[i].xy, h = vec2(1.732 * sqrt(facet[i].z)), q = clamp(R + h - abs(vec2(dot(o, to), o.x * to.y - o.y * to.x)), vec2(0.0), 2.0 * min(R, h)) / (2.0 * h); sum += facet[i].w * min(q.x * q.y * g, uGlare.y); }
+  return light * (sum / (facetAll * m));
 }
-
-vec3 hash3(vec2 p){ vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
-
-// Farther away a pixel holds several facets of the waves. Whether one of them happens to face the lamp changes from moment to
-// moment: small dashes that light up and die away. They have a fixed size of some pixels and live in directions as seen from the
-// eye, so they neither crawl when the head turns nor fall below the size of a pixel. The mean is 1. n: facets expected per dash.
-float twinkle(vec2 q, float n){
-  q.x += 7.31 * fract(sin(floor(q.y) * 12.9898) * 437.585);                       // no columns
-  vec2 c = floor(q); vec3 h = hash3(c); vec2 d = q - c - 0.5 - (h.xy - 0.5) * vec2(0.56, 0.40);
-  float t = fract(h.z * 7.31 + uTime * (1.5 + 2.2 * h.x)), life = 4.0 * t * (1.0 - t), on = clamp(n, 0.12, 1.0);
-  float g = step(h.z, on) / on * life * life * 11.5 * exp(-dot(d * d, vec2(22.0, 16.0)));
-  return mix(g, 1.0, smoothstep(1.0, 9.0, n));
+// The lamps that matter here (LampGrid).
+vec4 lampsAt(vec2 rel){
+  float d = length(rel), m = abs(rel.x) + abs(rel.y) + 1e-5, q = rel.y >= 0.0 ? 1.0 - rel.x / m : 3.0 + rel.x / m;
+  return texelFetch(uTable, ivec2(int(q * ${f(DIRS / 4)}) & ${DIRS - 1}, ${BODY_Z} + clamp(int(2.0 * log2(max(d, ${f(RING0)}) / ${f(RING0)})), 0, ${RINGS - 1})), 0);
 }
-
-vec3 lampGlitter(vec3 P, vec3 V, vec2 s, float v, float vAll, float nv, float footS, float footL){
-  vec2 rel = P.xz - cameraPosition.xz; float d = length(rel), m = abs(rel.x) + abs(rel.y) + 1e-5, q = rel.y >= 0.0 ? 1.0 - rel.x / m : 3.0 + rel.x / m;
-  vec4 list = texelFetch(uTable, ivec2(int(q * ${f(DIRS / 4)}) & ${DIRS - 1}, ${BODY_Z} + clamp(int(2.0 * log2(max(d, ${f(RING0)}) / ${f(RING0)})), 0, ${RINGS - 1})), 0);
-  if (list.x < 0.0) return vec3(0.0);
-  vec3 sum = vec3(0.0); float cell = 9.0 * footS * footL / 0.0030, un = clamp(1.6 * v / vAll - 0.35, 0.0, 1.0);
+vec3 lampGlitter(vec3 P, vec3 V, vec2 to, vec4 list, vec2 rest, float reach2){      // rest: slope of what is not in the facets, reach2: square of the steepest slope that occurs
+  vec3 sum = vec3(0.0);
   for (int k = 0; k < 4; k++){
     float id = k == 0 ? list.x : k == 1 ? list.y : k == 2 ? list.z : list.w;
     if (id < 0.0) break;
     vec4 a = texelFetch(uTable, ivec2(int(id), ${BODY_Z + RINGS}), 0), c = texelFetch(uTable, ivec2(int(id), ${BODY_Z + RINGS + 1}), 0);
     vec3 L = a.xyz - P; float d2 = dot(L, L); L *= inversesqrt(d2);
-    float g = discLobe(V, L, s, v, a.w * inversesqrt(d2) / max(V.y + L.y, 0.10), nv);
-    if (un > 0.0){
-      vec2 to = normalize(a.xz - cameraPosition.xz); vec3 H = V + L; vec2 h = H.xz / max(H.y, 0.02);
-      float n = cell * exp(-0.5 * dot(h, h) / vAll);
-      g *= mix(1.0, twinkle(vec2((rel.x * to.y - rel.y * to.x) / d * uFocal / 5.0 + id * 17.0, V.y * uFocal / 1.8), n), un);
-    }
-    sum += c.rgb * vec3(2.2, 2.4, 2.5) * (g / d2);
+    vec3 n = aim(V, L); vec2 o = n.xy - rest; if (dot(o, o) > reach2) continue;
+    sum += seen(n.xy, a.w * inversesqrt(d2), V.y + L.y, to, c.rgb * vec3(2.2, 2.4, 2.5) * (0.165 * n.z / (a.w * a.w)));
   }
   return sum;
 }
 
-float caustic(vec2 p, vec2 gx, vec2 gy){
-  // the net of the wave tile, laid two ways that take turns in patches: no repetition shows. Mean 1.
-  const float k = ${f(1 / TILE_A)}; const mat2 r = mat2(0.74, -0.48, 0.48, 0.74);
-  float a = textureGrad(uCaustics, p * k, gx * k, gy * k).r, b = textureGrad(uCaustics, r * p * k + 0.4, r * gx * k, r * gy * k).r;
-  return mix(a, b, smoothstep(0.38, 0.62, wNoise(p * 0.45)));
+// The net of light under the waves (Waves), once as it is and once wider and turned, so that small meshes lie in large ones and no repetition shows. Mean 1. size: metres over which it is blurred.
+float caustic(vec2 p, float size){
+#ifdef FINE
+  const float k = ${f(1 / TILE_C)}, wide = 0.41;
+#else
+  const float k = ${f(1 / TILE_A)}, wide = 0.71;
+#endif
+  const mat2 r = mat2(0.74, -0.6726, 0.6726, 0.74) * (k * wide); float l = log2(max(size * k * float(textureSize(uCaustics, 0).x), 1.0));
+  return mix(1.0, textureLod(uCaustics, p * k, l).r, 0.70) * mix(1.0, textureLod(uCaustics, r * p + 0.4, max(l - 1.29, 0.0)).r, 0.60);
+}
+
+// ---- guests who move: swimmers, somebody who wades. Their limbs are capsules; everything here is worked out from them, so it is there at any distance.
+int who = 0; float whoFar = 99.0;              // the nearest of them, metres to the circle that holds him
+// One end of limb i (e = 0, with the radius) or the other (e = 1, with its kind: 0 skin, 1 dark cloth, 2 white cloth).
+vec4 limbEnd(int i, int e){ return texelFetch(uTable, ivec2(who * ${LIMBS * 2} + i * 2 + e, ${BODY_Z + RINGS + 2}), 0); }
+// Nearest limb on the way of the refracted ray d from the surface point p, at most reach away. at: normal, kind.
+float limbHit(vec3 p, vec3 d, float reach, out vec4 at){
+  at = vec4(0.0); int n = int(uMover[who].w);
+  for (int i = 0; i < ${LIMBS}; i++){
+    if (i >= n) break; vec4 a = limbEnd(i, 0), b = limbEnd(i, 1); vec3 e = b.xyz - a.xyz, q = p - a.xyz;
+    float ee = max(dot(e, e), 1.0e-6), ed = dot(e, d), eq = dot(e, q), A = max(ee - ed * ed, 1.0e-6), B = ee * dot(d, q) - eq * ed, D = B * B - A * (ee * (dot(q, q) - a.w * a.w) - eq * eq);
+    float t = (-B - sqrt(max(D, 0.0))) / A, y = eq + t * ed;                            // the long side, or else the round end
+    vec3 r = y > 0.0 ? p - b.xyz : q; float k = dot(d, r), D2 = k * k - dot(r, r) + a.w * a.w; bool side = y > 0.0 && y < ee;
+    if (!side) t = -k - sqrt(max(D2, 0.0));
+    if (D > 0.0 && (side || D2 > 0.0) && t > 0.0 && t < reach){ reach = t; at = vec4((p + d * t - a.xyz - e * clamp(y / ee, 0.0, 1.0)) / a.w, b.w); }
+  }
+  return reach;
+}
+vec3 limbColor(float kind){ return kind < 0.5 ? vec3(0.58, 0.36, 0.27) : kind < 1.5 ? vec3(0.04, 0.05, 0.08) : vec3(0.72, 0.72, 0.70); }
+// Metres to the nearest limb that breaks the surface.
+float limbEdge(vec2 p){
+  float best = 9.0; int n = int(uMover[who].w);
+  for (int i = 0; i < ${LIMBS}; i++){
+    if (i >= n) break; vec4 a = limbEnd(i, 0), b = limbEnd(i, 1); float ya = a.y - WY, dy = b.y - a.y, h = abs(dy) < 1.0e-3 ? 1.0e-3 : dy, t1 = (-0.95 * a.w - ya) / h, t2 = (0.95 * a.w - ya) / h;
+    vec2 e = b.xz - a.xz; float t = clamp(clamp(dot(p - a.xz, e) / max(dot(e, e), 1.0e-6), min(t1, t2), max(t1, t2)), 0.0, 1.0), y = ya + h * t, c = a.w * a.w - y * y;      // only the part of the limb that is at the surface
+    if (c > 0.0) best = min(best, length(p - a.xz - e * t) - sqrt(c));
+  }
+  return best;
+}
+// What the guests who move do to the surface at p: slope, foam. best: limbEdge().
+vec3 movers(vec2 p, float best){
+  vec3 r = vec3(0.0);
+  if (best < 3.0){ vec2 o = p - uMover[who].xy; float q = max(best, 0.0); r.xy = o / (length(o) + 1.0e-3) * ((0.05 + 0.10 * uMoverTo[who].z) * exp(-q * 2.2) * cos(q * 34.0 - uTime * 18.5)); }              // rings from the skin
+  for (int m = 0; m < ${MOVERS}; m++){
+    if (m >= uMovers) break; vec4 F = uMoverTo[m]; vec2 o = p - uMover[m].xy; float u = -dot(o, F.xy), w = o.x * F.y - o.y * F.x, v = max(F.z, 0.05), back = max(u, 0.0);
+    // The wake stands still behind the swimmer: two arms at 19.5 degrees with the short waves of that speed, longer ones across between them.
+    float k0 = 9.81 / (v * v), g = min(k0 * 1.5, 70.0), arm = (abs(w) - 0.354 * u - 0.12) / (0.10 + 0.09 * back), fade = smoothstep(-0.3, 0.3, u) * exp(-back * 0.55) * F.z;
+    r.xy += (0.8165 * F.xy + 0.5774 * sign(w) * vec2(F.y, -F.x)) * (0.16 * fade * exp(-arm * arm) * cos(g * (0.5774 * abs(w) - 0.8165 * u))) + F.xy * (0.05 * fade * exp(-w * w / (0.03 + 0.09 * back * back)) * cos(min(k0, 40.0) * u));
+    vec2 q = o + F.xy * 0.9, q2 = o + F.xy * 1.35; r.z = max(r.z, F.w * (exp(-dot(q, q) / 0.09) + 0.45 * exp(-dot(q2, q2) / 0.22)));                                      // the feet beat air into the water
+  }
+  return r;
 }
 
 // ---- below the surface
@@ -541,12 +633,12 @@ float ropeAt(vec2 x){ float z = clamp(floor((x.y - ${f(ROPE_Z[0])}) / ${f(ROPE_Z
 // Light from direction L on its way to the floor at x, "down" metres below the surface: did it have to pass a rope? 1 = no.
 float ropeShade(vec2 x, float down, vec3 L){ float si = 0.7519 * sqrt(max(1.0 - L.y * L.y, 0.0)); return 0.22 + 0.78 * smoothstep(0.010, 0.185, ropeAt(x + normalize(L.xz) * (down * si / sqrt(1.0 - si * si)))); }
 // The tiled basin seen along d from the surface point p. q: where that ends, E: light from above that has entered the water, foot: size of the pixel.
-vec3 basin(vec3 p, vec3 d, Hit q, vec3 E, float foot, vec2 gx, vec2 gy){
+vec3 basin(vec3 p, vec3 d, Hit q, vec3 E, float foot){
   vec3 h = vec3(p.x, WY, p.z) + d * q.t; float down = WY - h.y;
   vec4 fl = textureLod(uBake, (h.xz - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(BAKE.d)}), 0.0);
-  vec2 uv = h.xz, g1 = gx, g2 = gy; vec3 lit;
-  if (q.kind > 0.5){ vec2 n = wallNormal(h.xz); uv = vec2(abs(n.x) > 0.7 ? h.z : h.x, down); g1 = vec2(foot * 0.7, 0.0); g2 = g1.yx; }
-  float ca = mix(1.0, caustic(uv, g1 + sign(g1) * 0.03, g2 + sign(g2) * 0.03), uCausAmp);
+  fl.rgb *= lampsOn(fl); vec2 uv = h.xz; vec3 lit;
+  if (q.kind > 0.5){ vec2 n = wallNormal(h.xz); uv = vec2(abs(n.x) > 0.7 ? h.z : h.x, down); }
+  float ca = mix(1.0, caustic(uv, foot + 0.010), uCausAmp);
   vec3 alb = mosaic(uv, foot);
   lit = E * exp(-uAbsorb * down * 1.12) * ca + fl.rgb * mix(1.0, ca, 0.6);
 #ifdef INTERIOR_FULL
@@ -559,11 +651,15 @@ vec3 basin(vec3 p, vec3 d, Hit q, vec3 E, float foot, vec2 gx, vec2 gy){
     alb = mix(vec3(0.10, 0.26, 0.42), alb, smoothstep(0.24 - foot, 0.24 + foot, down)) * (0.75 + 0.25 * smoothstep(0.0, 0.012 + foot, abs(fract(uv.x / 0.15) - 0.5) * 0.15));
     float r2 = 1e3; for (int i = 0; i < ${FIX_N}; i++){ if (i >= uFixN) break; vec2 o = h.xz - uFix[i].xy; r2 = min(r2, dot(o, o) + (down - uFix[i].z) * (down - uFix[i].z)); }
     float r = sqrt(r2), aa = foot * 0.7 + 0.004;
-    lit = lit * 0.8 + uGlowCol * exp(-uAbsorb * r) * (0.55 / (r2 + 0.10) * exp(-r * 0.9));
+    lit = lit * 0.8 + uGlowCol * exp(-uAbsorb * r) * (uPoolOn.y * 0.07 / (r2 + 0.05) * exp(-r * 1.4));
     float lens = (1.0 - smoothstep(0.08 - aa, 0.08 + aa, r)) * min(1.0, 0.011 / (aa * aa + 0.011));
-    alb = mix(alb, vec3(0.35), lens); lit += lens * (uGlowCol + vec3(0.35, 1.6, 1.0)) * 55.0;
+    alb = mix(alb, vec3(0.35), lens); lit += lens * vec3(1.0, 13.0, 16.0) * (22.0 * uPoolOn.y);
   }
 #endif
+  if (whoFar < 1.3){                                                         // somebody swims between the surface and the floor
+    vec4 at; float t = limbHit(p, d, q.t, at);
+    if (t < q.t){ q.t = t; down = -d.y * t; alb = limbColor(at.w); lit = E * exp(-uAbsorb * down * 1.12) * (mix(1.0, caustic(p.xz + d.xz * t, foot + 0.02), 0.5 * uCausAmp) * (0.45 + 0.55 * max(at.y, 0.0))) + fl.rgb * (0.65 - 0.35 * at.y); }
+  }
   vec3 k = exp(-(uAbsorb + uHaze) * q.t);
   return alb * lit / PI * k + uMilk * (E + fl.rgb * 0.7) / PI * (1.0 - exp(-uHaze * q.t));
 }
@@ -592,7 +688,7 @@ void ringHit(vec2 p, vec3 d, vec4 a, float top, inout Hit h, inout vec2 uv){
 
 // The mineral water seen along d from the surface point p: the glow of the water itself, and through it what is near: steps, walls,
 // floor, and the bather B (bl, bAx: place and half axes in his own frame). E: light on the water, net: how sharply the waves focus it.
-vec3 mineral(vec3 p, vec3 d, vec3 E, float net, float foot, vec2 gx, vec2 gy, vec4 B, vec2 bl, vec2 bAx){
+vec3 mineral(vec3 p, vec3 d, vec3 E, float net, float foot, vec4 B, vec2 bl, vec2 bAx){
   Hit h = under(p, d); vec2 uv = vec2(0.0);
 #ifdef POOL_WHIRL
   if (dot(p.xz - WC, p.xz - WC) < 42.0){ ringHit(p.xz, d, ${ring(L.whirl, 0, 0.42) || 'vec4(1.0), 9.0'}, h, uv); ringHit(p.xz, d, ${ring(L.whirl, 1, 0.10) || 'vec4(1.0), 9.0'}, h, uv); }
@@ -602,13 +698,17 @@ vec3 mineral(vec3 p, vec3 d, vec3 E, float net, float foot, vec2 gx, vec2 gy, ve
     vec3 x = p + d * t; float deep = WY - x.y, w = uStep.y, steps = uStep.x * w, shade = 1.0, lit = 1.0, c = fract(h.s / w) * w;
     if (h.kind < 0.5){                                                       // treads and floor
       bool tread = h.s < steps; uv = tread ? vec2(alongEdge(x.xz), h.s) : x.xz; shade = 1.0 - 0.34 * exp(-9.0 * (tread ? c : h.s - steps));
-      lit = mix(1.0, caustic(x.xz, gx, gy), 0.8 * uCausAmp);
+      lit = mix(1.0, caustic(x.xz, foot + 0.03), 0.8 * uCausAmp);
     } else if (h.kind < 2.5){ uv = vec2(alongEdge(x.xz), deep); lit = 0.62; shade = 1.0 - 0.30 * exp(-8.0 * max(uDepth - deep, 0.0)); }
     else if (h.kind > 3.5) lit = 0.62;
     vec3 alb = tiles(uv, foot);
     if (h.kind < 0.5 && h.s < steps) alb = mix(alb, vec3(0.09, 0.15, 0.15), 0.85 * nosing(c, w, uv.x, foot));       // dark strip along the edge of each step
     if (h.kind > 1.5 && h.kind < 2.5) alb = mix(vec3(0.16, 0.24, 0.24), alb, 0.45 + 0.55 * smoothstep(0.02, 0.10, deep));          // dirt and lime at the water line
     col = mix(light, alb * E * (exp(-0.42 * deep) * shade * lit) / PI, exp(-ext * t));
+  }
+  if (whoFar < 1.3){
+    vec4 at; float th = limbHit(p, d, t, at);
+    if (th < t){ col = mix(light, limbColor(at.w) * E * (exp(-0.42 * th * down) * (0.55 + 0.45 * at.y)) / PI, exp(-ext * th)); t = th; }
   }
   if (B.w > 0.0){
     // the bather goes on below the surface: chest, hips and legs, broken up by the waves
@@ -661,28 +761,55 @@ void main(){
     rings = b / (length(b) + 1e-3) * a * cos(r * 38.0 - uTime * 20.0);
   }
 
+  vec3 stirred = vec3(0.0);
+  if (uMovers > 0){
+    for (int m = 0; m < ${MOVERS}; m++){ if (m >= uMovers) break; float d = length(p - uMover[m].xy) - uMover[m].z; if (d < whoFar){ whoFar = d; who = m; } }
+    if (whoFar < 6.0){ float best = whoFar < 0.5 ? limbEdge(p) : 9.0; if (best < touch){ touch = best; hard = 0.35; } stirred = movers(p, best); rings += stirred.xy * exp(-footL * footL * 90.0); }
+  }
+
   // ---- shape of the surface: mean slope of the pixel, and variance of the waves inside it
-  vec4 wb = texture(uWaves, vec3(p * ${f(1 / TILE_B)}, 1.0));
-  float near = mix(uSlope.z, 1.0, smoothstep(0.0, 1.8, edge)), amp = uSlope.x * near * (1.0 + 0.22 * wb.w) * (1.0 + 1.5 * churn), ampB = uSlope.y * near * (1.0 + 1.2 * churn);
+  // SHARP: the pictures before add detail (taa.js), so each of them may look closer than one pixel.
+  const float SHARP = ${f(WAVE_BIAS)};
+#ifdef FINE
+  const float A2_SCALE = ${f(0.71 / TILE_A)};
+#else
+  const float A2_SCALE = ${f(UNF / TILE_A)};
+#endif
+  vec4 wb = texture(uWaves, vec3(p * ${f(1 / TILE_B)}, 1.0), SHARP);
+  float near = mix(uSlope.z, 1.0, smoothstep(0.0, 1.8, edge)), stir = wNoise(p * 0.27 + vec2(uTime * 0.040, -uTime * 0.031)); stir = mix(stir, wNoise(p * 0.74 - vec2(uTime * 0.05, uTime * 0.06)), 0.4);      // 0..1: here somebody has just swum by, there it lies still
+#ifdef POOL_RECT
+  float amp = uSlope.x * near * (0.30 + 1.45 * stir) * (1.0 + 0.22 * wb.w), ampB = uSlope.y * near * (0.5 + stir);
+#else
+  float amp = uSlope.x * near * (1.0 + 0.22 * wb.w) * (1.0 + 1.5 * churn), ampB = uSlope.y * near * (1.0 + 1.2 * churn);
+#endif
 #ifdef POOL_HALF
   { float b = wNoise(p * 0.8 + vec2(uTime * 0.22, -uTime * 0.17)); amp *= 1.0 + uSlope.w * (1.3 * b * b * b - 0.12); }        // warm water welling up here and there
 #endif
-  vec4 a1 = texture(uWaves, vec3(p * ${f(1 / TILE_A)}, 0.0)), a2 = texture(uWaves, vec3(vec2(0.83 * p.x + 0.5578 * p.y, -0.5578 * p.x + 0.83 * p.y) * ${f(0.71 / TILE_A)} + 0.37, 0.0));
-  vec2 s = amp * (0.8 * a1.xy * (1.0 + 0.22 * a1.w) + 0.6 * (1.0 + 0.22 * a2.w) * vec2(0.83 * a2.x - 0.5578 * a2.y, 0.5578 * a2.x + 0.83 * a2.y)) + ampB * wb.xy + rings;      // steep crests, flat troughs
-  float var = amp * amp * (0.64 * max(a1.z - dot(a1.xy, a1.xy), 0.0) + 0.36 * max(a2.z - dot(a2.xy, a2.xy), 0.0)) + ampB * ampB * max(wb.z - dot(wb.xy, wb.xy), 0.0);
-  float ampC = uFineSlope * (0.45 + 0.75 * wNoise(p * 0.7 + vec2(-uTime * 0.11, uTime * 0.07))) * (0.6 + 0.4 * near) * (1.0 + 1.6 * churn);
+  // Without FINE (lower levels) there is no tile for the finest ripples: the second look at the first tile is taken ${f(UNF)} times smaller and stands in for them, at no cost.
+  // (As a mere variance they would blur every lamp into one smooth pale column.)
+  vec4 a1 = texture(uWaves, vec3(p * ${f(1 / TILE_A)}, 0.0), SHARP), a2 = texture(uWaves, vec3(vec2(0.83 * p.x + 0.5578 * p.y, -0.5578 * p.x + 0.83 * p.y) * A2_SCALE + 0.37, 0.0), SHARP);
+  vec2 a2r = vec2(0.83 * a2.x - 0.5578 * a2.y, 0.5578 * a2.x + 0.83 * a2.y); float a1v = max(a1.z - dot(a1.xy, a1.xy), 0.0), a2v = max(a2.z - dot(a2.xy, a2.xy), 0.0);
 #ifdef FINE
-  { float k = 1.0 - smoothstep(0.05, 0.16, footL); vec4 c1 = texture(uWaves, vec3(vec2(0.6 * p.x + 0.8 * p.y, -0.8 * p.x + 0.6 * p.y) * ${f(1 / TILE_C)}, 2.0)), c2 = texture(uWaves, vec3(vec2(0.2 * p.x - 0.9798 * p.y, 0.9798 * p.x + 0.2 * p.y) * ${f(0.73 / TILE_C)} + 0.41, 2.0));
-    s += ampC * k * (0.75 * vec2(0.6 * c1.x - 0.8 * c1.y, 0.8 * c1.x + 0.6 * c1.y) + 0.66 * vec2(0.2 * c2.x + 0.9798 * c2.y, -0.9798 * c2.x + 0.2 * c2.y));
-    var += ampC * ampC * mix(1.0, 0.56 * max(c1.z - dot(c1.xy, c1.xy), 0.0) + 0.44 * max(c2.z - dot(c2.xy, c2.xy), 0.0), k * k); }
+  vec2 rest = ampB * wb.xy + rings, s = amp * (0.8 * a1.xy + 0.6 * a2r);
+  float var = amp * amp * (0.64 * a1v + 0.36 * a2v) + ampB * ampB * max(wb.z - dot(wb.xy, wb.xy), 0.0);
 #else
-  var += ampC * ampC;
+  vec2 rest = ampB * wb.xy + rings, s = amp * a1.xy;
+  float var = amp * amp * a1v + ampB * ampB * max(wb.z - dot(wb.xy, wb.xy), 0.0);
+#endif
+  vec2 broad = s;
+  float ampC = uFineSlope * (0.62 + 0.36 * stir + 0.40 * wNoise(p * 0.7 + vec2(-uTime * 0.11, uTime * 0.07))) * near * (1.0 + 1.6 * churn);
+#ifdef FINE
+  { vec4 c1 = texture(uWaves, vec3(vec2(0.6 * p.x + 0.8 * p.y, -0.8 * p.x + 0.6 * p.y) * ${f(1 / TILE_C)}, 2.0), SHARP), c2 = texture(uWaves, vec3(vec2(0.2 * p.x - 0.9798 * p.y, 0.9798 * p.x + 0.2 * p.y) * ${f(0.73 / TILE_C)} + 0.41, 2.0), SHARP);
+    s += ampC * (0.75 * vec2(0.6 * c1.x - 0.8 * c1.y, 0.8 * c1.x + 0.6 * c1.y) + 0.66 * vec2(0.2 * c2.x + 0.9798 * c2.y, -0.9798 * c2.x + 0.2 * c2.y));
+    var += ampC * ampC * (0.56 * max(c1.z - dot(c1.xy, c1.xy), 0.0) + 0.44 * max(c2.z - dot(c2.xy, c2.xy), 0.0)); }
+#else
+  s += ampC * a2r; var += ampC * ampC * a2v;
 #endif
   vec2 sq = (p - uSimWin.xy) * uSimWin.z, sb = smoothstep(vec2(0.0), vec2(0.12), sq) * (1.0 - smoothstep(vec2(0.88), vec2(1.0), sq)) * uSimWin.w;
-  vec2 sw = clamp(textureLod(uSim, clamp(sq, 0.0, 1.0), 0.0).zw, -0.6, 0.6) * (sb.x * sb.y); float sa = exp(-120.0 * footL * footS);
-  s += sw * sa; var += dot(sw, sw) * (1.0 - sa * sa);
-  vec2 d1 = dFdx(s), d2 = dFdy(s);
-  float v = 0.5 * var + 0.30 * (dot(d1, d1) + dot(d2, d2)) + 1.5e-5, vAll = 0.5 * (amp * amp + ampB * ampB + ampC * ampC) + v * 0.2 + 1e-5;      // the lobe is never narrower than the change from pixel to pixel
+  vec2 sw = clamp(textureLod(uSim, clamp(sq, 0.0, 1.0), 0.0).zw, -0.6, 0.6) * (sb.x * sb.y); float sa = exp(-120.0 * footL * footS), sv = dot(sw, sw) * (1.0 - sa * sa);
+  rest += sw * sa; var += sv; vec2 own = s; s += rest;
+  vec2 d1 = dFdx(sw), d2 = dFdy(sw);                      // the simulated rings have no mipmaps: what changes from this pixel to the next stands for their variance
+  float v = 0.5 * var + 0.10 * (dot(d1, d1) + dot(d2, d2)) * sa + 4.0e-6, vAll = 0.5 * (amp * amp + ampB * ampB + ampC * ampC + sv) + 1.0e-5;
   s *= min(1.0, 0.55 / (length(s) + 1e-4));
 
   vec3 N = normalize(vec3(-s.x, 1.0, -s.y)); float c0 = dot(N, V);
@@ -692,10 +819,8 @@ void main(){
   vec3 refl = waterReflection(P, R, N, rough);
 
 #ifdef POOL_RECT
-  // What lies below is seen through the broad waves only; small ripples would shred every edge down there.
-  vec4 ab = textureLod(uWaves, vec3(p * ${f(1 / TILE_A)}, 0.0), max(log2(max(3.0 * footL, 0.14) * float(textureSize(uWaves, 0).x) * ${f(1 / TILE_A)}), 0.0));
-  vec2 sr = 0.9 * amp * ab.xy + ampB * wb.xy + sw * sa * 0.5;
-  vec3 T = refract(-V, normalize(vec3(-sr.x, 1.0, -sr.y)), 0.7519); T.y = min(T.y, -0.3); T = normalize(T);
+  // What lies below is seen mostly through the broader waves; the finest would fray every edge down there.
+  vec2 sr = mix(broad, own, 0.35) + rest; vec3 T = refract(-V, normalize(vec3(-sr.x, 1.0, -sr.y)), 0.7519); T.y = min(T.y, -0.3); T = normalize(T);
 #ifdef INTERIOR_FULL
   Hit bed = under(P, T);
 #else
@@ -704,34 +829,49 @@ void main(){
 #endif
 
   // ---- lamps: glitter, and light that goes in
-  vec3 glint = lampGlitter(P, V, s, v, vAll, nv, footS, footL), flood = vec3(0.0), onTop = vec3(0.0);
+  vec2 to = -V.xz / max(length(V.xz), 1e-3); vec4 list = lampsAt(p - cameraPosition.xz); vec3 glint = vec3(0.0), flood = vec3(0.0), onTop = vec3(0.0);
+  float reach2 = 2.0 * vAll * ${f(STEEP * STEEP / 2)}; bool lit = list.x >= 0.0, beam = false;
+  for (int i = 0; i < ${SPOT_N}; i++){ vec3 Ld; float ds; if (spotAtten(i, P, Ld, ds) > 1e-5 && Ld.y >= 0.0){ beam = true; vec2 o = aim(V, Ld).xy - rest; lit = lit || dot(o, o) < reach2; } }
+  liveNow = vec4(1.0); if (uLiveN > 0 && beam) liveNow = liveAll(P);      // guests who stand in a floodlight throw their shadow on the water (visitor.js): looked up once, and only where a floodlight reaches
+  if (lit){
+    // Close by all pieces of a pixel are the same bit of water and carry its true slope.
+    vec2 rel = p - cameraPosition.xz; float r = max(length(rel), 0.05), far = smoothstep(0.012, 0.045, footL), q = footS * ${f(2 * Math.PI / 0.065)}, least = 6.0e-7 + (0.018 * ampC * ampC + 0.0010 * amp * amp) * min(q * q, 2.0) + 0.5 * sv;
+    float k = inversesqrt(far * far + (1.0 - far) * (1.0 - far)); vec2 h = rest + own * ((1.0 - far) * k);
+    float K = exp2(0.5 * floor(2.0 * log2(max(cameraPosition.y - WY, 0.05) * uFocal) + 0.5)) * 3.5, u = K / r, du = 0.6 * footL * u / r, j0 = floor(u - ${f(FACETS / 2 - 0.5)}), all = 0.0;      // u: number of the circle, du: circles that half a pixel (and a bit) covers
+    for (int i = 0; i < FACETS; i++){
+      float j = max(j0 + float(i), 0.5), w = clamp(min(j + 0.5, u + du) - max(j - 0.5, u - du), 1.0e-3, 1.0); vec3 q = facetAt(cameraPosition.xz + rel * (K / j / r), footS * 0.7, amp, ampC);
+      all += w; facet[i] = vec4(h + q.xy * (far * k), mix(v, q.z + least, far), w);
+    }
+    facetAll = all;
+    if (list.x >= 0.0) glint = lampGlitter(P, V, to, list, rest, reach2);
+  }
   for (int i = 0; i < ${SPOT_N}; i++){
     vec3 Ld; float ds, at = spotAtten(i, P, Ld, ds);
     if (at < 1e-5 || Ld.y < 0.0) continue;
     float sh = spotShadowSoft(i, P + vec3(0.0, 0.015, 0.0), 0.00002, D > 30.0 ? 0.0 : SHADOW_BLUR);
     if (sh <= 0.0) continue;
-    vec3 E = uSpotCol[i] * (at * sh);
-    glint += min(E * waveLobe(V, Ld, s, v + 0.012 / (ds * ds * max((V.y + Ld.y) * (V.y + Ld.y), 0.01)), nv), vec3(40.0));
+    vec3 E = uSpotCol[i] * (at * sh), n = aim(V, Ld); vec2 o = n.xy - rest;
+    if (dot(o, o) < reach2) glint += seen(n.xy, 0.16 / ds, V.y + Ld.y, to, E * (12.0 * ds * ds * n.z));
 #ifdef POOL_RECT
     E *= ropeShade(P.xz + T.xz * bed.t, -T.y * bed.t, Ld);
 #endif
     onTop += E * Ld.y; flood += E * (max(mix(Ld.y, dot(N, Ld), 0.65), 0.0) * (1.0 - fresnel(Ld.y)));      // slopes that face the lamp take in more
   }
-  glint *= 14.0 / (14.0 + max(glint.r, max(glint.g, glint.b)));
 
   // ---- the body of the water
-  vec3 sky = uSky * uDay, E = sky + flood * uFlood, body;
+  vec3 dayE = uDayIn * dot(uSkyIn, vec3(0.3333)), sky = uSky * uDay + dayE, E = sky + flood * uFlood, body;
 #ifdef POOL_RECT
   // The rows of floodlights on the roof opposite the cascade shine on the whole pool. They are too many for shadow maps; the ropes throw shadows on the floor.
-  for (int i = 0; i < 2; i++){ vec3 Ld = (i == 0 ? ${ROOF(L)[0]} : ${ROOF(L)[1]}) - P; float d2 = dot(Ld, Ld); Ld *= inversesqrt(d2); E += vec3(1.0, 0.86, 0.66) * (uWash * Ld.y / d2 * ropeShade(P.xz + T.xz * bed.t, -T.y * bed.t, Ld)); }
+  for (int i = 0; i < 2; i++){ vec3 Ld = (i == 0 ? ${ROOF(L)[0]} : ${ROOF(L)[1]}) - P; float d2 = dot(Ld, Ld); Ld *= inversesqrt(d2); E += vec3(1.0, 0.86, 0.66) * (uWash * uPoolOn.z * Ld.y / d2 * ropeShade(P.xz + T.xz * bed.t, -T.y * bed.t, Ld)); }
 #endif
 #ifdef POOL_RECT
-  body = basin(P, T, bed, E, sqrt(footL * footS) + rough * uDepth * 0.25, gx * (1.0 + rough * 4.0), gy * (1.0 + rough * 4.0));
+  body = basin(P, T, bed, E, sqrt(footL * footS) + rough * uDepth * 0.25);
 #else
   vec3 T = refract(-V, N, 0.7519); T.y = min(T.y, -0.35); T = normalize(T);
   vec4 st = textureLod(uBake, (p + T.xz * (0.35 / -T.y) - vec2(${f(BAKE.x0)}, ${f(BAKE.z0)})) / vec2(${f(BAKE.w)}, ${f(BAKE.d)}), 0.0);          // the glow of the lamps below wavers with the surface
+  st.rgb *= lampsOn(st);
   E = (E + st.rgb) * (1.0 + 0.06 * wb.w + 0.12 * (wNoise(p * 0.55 + vec2(uTime * 0.03, 0.0)) - 0.5));                       // clouds of minerals
-  float blur = max(footL * 3.0, 0.14); body = mineral(P, T, E, caustic(p, vec2(blur, 0.0), vec2(0.0, blur)), sqrt(footL * footS) + rough * 0.3, gx * (1.0 + rough * 3.0), gy * (1.0 + rough * 3.0), B, bl, bAx);
+  body = mineral(P, T, E, caustic(p, max(footL * 3.0, 0.14)), sqrt(footL * footS) + rough * 0.3, B, bl, bAx);
   if (B.w > 0.0) body *= 1.0 - 0.18 * exp(-max(touch, 0.0) * 6.0);                                                    // the body shades the haze around it
 
   // ---- foam and bubbles where the fountain comes down
@@ -748,10 +888,15 @@ void main(){
   }
 #endif
 
+  if (stirred.z > 0.01){                                  // white water behind a kick
+    float n = 0.55 * wNoise(p * 7.0 + vec2(0.0, uTime * 1.3)) + 0.45 * wNoise(p * 23.0 - vec2(uTime * 2.1, 0.0)), a = smoothstep(0.62 - 0.5 * stirred.z, 0.95 - 0.45 * stirred.z, n) * min(stirred.z * 2.0, 0.85);
+    body = mix(body, vec3(0.80, 0.86, 0.90) * E * 1.1 / PI, a); F *= 1.0 - 0.8 * a; glint *= 1.0 - 0.6 * a;
+  }
+  refl = lowMist(refl, V.y, max(E - dayE, 0.0) * vec3(0.56, 0.40, 0.19) + dayE * 0.28);      // the angle of the calm water, or the mist would even out the ripples. At dusk the lamps and the lit walls colour the mist (far water in his photographs: 0.29 / 0.25 / 0.20), by day it is thin and grey
   // ---- contact line: the water climbs whatever stands in it. A dark wet line, and the bright edge of the meniscus.
   float w = min(fwidth(touch), 2.0 * footL) + 1e-4, rim = exp(-max(touch, 0.0) / (0.020 + 0.5 * w)) * step(-0.05, touch), men = hard * 0.010 / (0.010 + w), md = (touch - 0.016) / (0.007 + 0.6 * w);
   body *= 1.0 - 0.45 * rim; refl *= 1.0 - 0.35 * rim;
-  vec3 col = mix(body, refl, F) + glint + (E * vec3(0.24, 0.20, 0.16) + 0.05) * (men * exp(-md * md));
+  vec3 col = mix(body, refl, F) + glint + (E * vec3(0.20, 0.21, 0.20) + 0.05) * (men * exp(-md * md));
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -788,14 +933,15 @@ export class Water {
     this.lighting = lighting; this.layout = layout; this.reflection = reflection; this.waves = reflection.waves; this.pools = outlines(layout);
     this.opts = { choppy: 1, interior: 'full', ...opts };
     this.sim = { a: simTarget(), b: simTarget(), org: new THREE.Vector2(NaN, NaN), next: new THREE.Vector2(), acc: 0, drops: [] };
-    const lamps = lampList(layout, this.opts.root); this.grid = new LampGrid(layout, lamps);
+    cutLamps(this.opts.root); const lamps = this.opts.lamps || lampList(layout, this.opts.root); this.grid = new LampGrid(layout, [...lamps, ...(this.opts.lenses || lensList(this.opts.root))]);
     for (const [k, P] of Object.entries(this.pools)) this.pools[k] = { ...P, lamps: fixtures(P, MEDIA[k].lights, k === 'swim') };
     const u = this.uniforms = {
       ...lighting.uniforms, ...reflection.uniforms, ...POOL_UNIFORMS,
       uTime: { value: 0 }, uFocal: { value: 600 },
       uBake: { value: bakePoolLight(layout, this.pools, lamps) }, uTable: { value: this.grid.texture },
       uSim: { value: this.sim.a.texture }, uSimWin: { value: new THREE.Vector4(0, 0, 1 / (SIM_N * SIM_DX), 0) },
-      uDay: { value: 1 },
+      uDay: { value: new THREE.Vector3(1, 1, 1) }, uSkyIn: { value: new THREE.Vector3() }, uPoolOn: { value: new THREE.Vector3(1, 1, 1) },
+      uMover: { value: Array.from({ length: MOVERS }, () => new THREE.Vector4()) }, uMoverTo: { value: Array.from({ length: MOVERS }, () => new THREE.Vector4()) }, uMovers: { value: 0 },
       uSteam: { value: null }, uSteamMat: { value: new THREE.Matrix4() }, uSteamOn: { value: 0 },
     };
     this.simMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: FULL_VERT, fragmentShader: SIM_FRAG,
@@ -814,7 +960,7 @@ export class Water {
       const M = MEDIA[name], S = M.lights, swim = name === 'swim', V3 = a => ({ value: new THREE.Vector3(...a) }), n = P.step_n || 0;
       const mat = new THREE.ShaderMaterial({ name: 'water_' + name, vertexShader: WATER_VERT, fragmentShader: ROPE_GLSL + WATER_FRAG(layout),
         defines: { [swim ? 'POOL_RECT' : 'POOL_HALF']: 1, REFLECTION_TAPS: 5, SHADOW_BLUR: swim ? '1.4' : '2.6', ...(name === 'leisure' && layout.whirl ? { POOL_WHIRL: 1 } : {}) },
-        uniforms: { ...u, uDepth: { value: P.depth }, uAbsorb: V3(M.absorb), uHaze: { value: M.haze }, uMilk: V3(M.milk), uSky: V3(M.sky), uFineSlope: { value: M.fine * this.opts.choppy }, uFlood: { value: M.flood }, uWash: { value: M.wash || 0 }, uCausAmp: { value: M.caustics },
+        uniforms: { ...u, uDepth: { value: P.depth }, uAbsorb: V3(M.absorb), uHaze: { value: M.haze }, uMilk: V3(M.milk), uSky: V3(M.sky), uDayIn: V3(M.day || [1, 1, 1]), uFineSlope: { value: M.fine * this.opts.choppy }, uMist: { value: M.mist || 0 }, uGlare: { value: new THREE.Vector2(2.6, 15) }, uFlood: { value: M.flood }, uWash: { value: M.wash || 0 }, uCausAmp: { value: M.caustics },
           uSlope: { value: new THREE.Vector4(M.slope[0] * this.opts.choppy, M.slope[1] * this.opts.choppy, M.slope[2], M.slope[3]) }, uGlowCol: V3(S.color.map(c => c * S.power)),
           uStep: { value: new THREE.Vector4(n, P.step_w || 0.38, P.depth / (n + 1), P.depth) }, uRound: { value: new THREE.Vector4(P.cx || 0, P.cz || 0, P.r || 1, P.side || 1) },
           uFix: { value: Array.from({ length: FIX_N }, (_, i) => new THREE.Vector4(...(P.lamps[i] ? [P.lamps[i][0], P.lamps[i][1], P.lamps[i][4], 1] : [0, 999, 0, 0]))) }, uFixN: { value: P.lamps.length } } });
@@ -830,7 +976,7 @@ export class Water {
 
   // reflectionScale: mirror image size relative to the picture. interior 'simple': floor of the swim pool only, no walls or fixtures.
   // fine: shorter waves and a denser net of light (default: when the mirror image is large). taps: lookups per reflection.
-  setQuality({ reflectionScale, interior, taps = reflectionScale && (reflectionScale > 0.45 ? 9 : 5), fine = reflectionScale && reflectionScale > 0.45 } = {}) {
+  setQuality({ reflectionScale, interior, taps = reflectionScale && (reflectionScale > 0.45 ? 7 : 5), fine = reflectionScale && reflectionScale > 0.45 } = {}) {
     if (fine !== undefined) { this.waves.setQuality(!!fine); this.reflection.setDetail(!!fine); }
     if (reflectionScale) { this.reflection.scale = reflectionScale; if (this.reflection.full) this.reflection.setSize(...this.reflection.full); }
     for (const m of this.materials) {
@@ -857,6 +1003,9 @@ export class Water {
     this.grid.update(_eye, dt);
   }
 
+  // f(x, z): how far the lamp at this place is on, null: all of them. Their glitter follows.
+  setLamps(f) { this.grid.setLamps(f); }
+
   // Bathers whose submerged part shows through the water: [[x, z, unused, unused, heading in radians], ...].
   setBodies(list) {
     const D = this.grid.data, P = Object.values(this.pools); D.fill(0, 0, BODY_X * BODY_Z * 4); list = list.filter(b => P.some(p => insideOf(p.pts, b[0], b[1])));       // people on the deck do not count
@@ -864,7 +1013,14 @@ export class Water {
       const x = BAKE.x0 + (i + 0.5) / 2, z = BAKE.z0 + (k + 0.5) / 2; let best = 1.9 * 1.9;
       for (const b of list) { const d = (b[0] - x) ** 2 + (b[1] - z) ** 2; if (d < best) { best = d; D.set([b[0], b[1], b[4] ?? 0, 1], (k * BODY_X + i) * 4); } }
     }
-    this.grid.texture.needsUpdate = true;
+    this.grid.changed();
+  }
+
+  // Guests who move, every picture: at most 4 of { x, z, r, n, limbs, speed, yaw, kick }. x, z: middle, r: radius that holds everything; limbs: n <= 12 capsules of eight numbers
+  // (one end, radius, other end, kind: 0 skin, 1 dark cloth, 2 white cloth) in metres; yaw: they move towards (sin yaw, cos yaw) with speed metres per second; kick 0..1: foam at the feet.
+  setMovers(list) {
+    const u = this.uniforms, n = Math.min(list.length, MOVERS); u.uMovers.value = n;
+    for (let i = 0; i < n; i++) { const m = list[i], k = Math.min(m.n, LIMBS); u.uMover.value[i].set(m.x, m.z, m.r, k); u.uMoverTo.value[i].set(Math.sin(m.yaw), Math.cos(m.yaw), m.speed || 0, m.kick || 0); this.grid.limbs(i, m.limbs, k); }
   }
 
   // Runs by itself before each reflection pass; call it directly only when no reflection is rendered.

@@ -53,18 +53,21 @@ for x, z, r in L.get('planters', []): add('planter_tiered', x, z)
 # ---- Czigler side: terrace, wall lights, signs, roof things (mirrored with the building)
 for x in (43.4, 53.9): add('terrace_lamp', x, -23.1, 0, 2.85, both='b')
 add('wall_lantern', 48.15, -26.0, 0, 4.15, both='b')
-add('wall_sign', 44.47, -25.37, 0, 4.4, 1.27); add('wall_sign_left', 1 - 44.47, -25.37, 0, 4.4, 1.27)
+add('wall_sign', 44.70, -25.10, 0, 4.53, 1.2); add('wall_sign_left', -43.30, -25.10, 0, 4.28, 1.1)      # measured in reference pictures: 2.4 m wide at x 43.5 to 45.9, 2.2 m at x -44.4 to -42.2
 add('menu_board', 53.02, -22.93, 0, 1.47, both='b')
-add('small_plate', 21.4, -9.45, PI, .72, both='p'); add('small_plate', 21.4, 9.33, 0, .72, both='p'); add('small_plate', 28.75, -15.65, PI, .72, both='p')
+add('small_plate', 21.4, -9.38, PI, .595, .75, both='p'); add('small_plate', 21.4, 9.26, 0, .595, .75, both='p'); add('small_plate', 28.75, -15.56, PI, .595, .75, both='p')      # on the panels of the lamps' pedestals
 for q in L['spots']:                                               # the lenses stand where the lights are
     if q['id'] in ('wing_r', 'wing_l'): add('flood_pair', q['pos'][0], q['pos'][2] - .018, 0, q['pos'][1] - .418)
 add('roof_hooks', 62.3, -26.72, 0, 9.62, .8, 'b'); add('roof_hooks', 48.7, -25.75, 0, 7.55, 1, 'b')
 add('vent_elbow', 50.9, -27.4, .7, 7.6, 1.15, 'b'); add('lightning_rod', 59.7, -30.5, 0, 9.9, both='b'); add('sat_dish', 46.0, -29.3, .5, 11.0); add('wall_speakers', 50.2, -26.75, 0, 5.75, both='b'); add('cable_run', 57.2, -26.72, 0, 9.5, both='b'); add('cable_run', 60.4, -26.72, 0, 9.5, both='b')
-add('roof_ladder', 45.6, -25.42, 0, 8.0, .75, both='b'); add('wall_clock', 36.7, 27.2, PI + .12, 7.1)
+add('roof_ladder', 45.6, -25.42, 0, 8.0, .75, both='b');      # (no clock here: the model has the square clock of each wing, at x 40.3 and -39.3)
+add('broken_pier', 11.94, -9.39)                                     # brick behind the lost facing at the right end of the cascade
+add('skyline_dome', .2, -79.2)                                      # the entrance dome of the bath, over the roofs of the wing
 # ---- portal, service
 for z in (-.70, -.31, .0, .26, .44): add('stanchion', 66.7, z, 0, both='b')
 add('bin_ribbed', 66.8, 2.75, -PI / 2, both='b'); add('ash_post', 66.1, 3.95, -PI / 2, both='b'); add('chalk_stand', 65.4, 6.9, -PI / 2 - .2, 0, .95)
-add('life_buoy', 21.35, -9.2, PI, .72, both='p'); add('rail_plate', 15.4, -9.2, PI, .1, both='p'); add('rail_plate', 18.6, -9.2, PI, .1, both='p'); add('guard_podium', 26.2, 8.2, PI / 2, .1, .95, 'p'); add('pool_lift', -20.0, -10.2, 0); add('ash_post', 28.6, -21.6, 0, both='p')
+add('life_buoy', 20.3, -9.17, PI, .50, both='p'); add('rail_plate', 15.4, -9.17, PI, .02, both='p'); add('rail_plate', 18.3, -9.17, PI, .02, both='p'); add('rules_board', -24.90, -6.42, 1.489, .10); add('guard_podium', 24.4, 8.1, .70); add('guard_podium', -24.3, 8.4, -.70);      # in the corner bastions of the swimming pool, inside the railing (scan)
+add('ash_post', 28.6, -21.6, 0, both='p')
 for x, z in ((27.0, 16.6), (27.0, 18.1)): add('stanchion', x, z, 0, both='p')
 # ---- loungers under tarps for the winter (origin .45 m in front of the wall)
 for x in (61.9, 66.0): add('lounger_stack', x, -26.12, 0)
@@ -73,6 +76,11 @@ for x, z, r in ((17.6, -27.6, 0), (22.0, -27.6, 0), (26.4, -27.6, 0), (-60.9, -2
 for s, d in ((1, 18), (1, 25), (1, -30), (1, 41), (1, -47), (1, 61), (1, 78), (-1, 30), (-1, -46), (-1, 12), (-1, 63)): ring('slippers', s, d, J(.35), 19.25 + J(.07))
 for s, d in ((1, 20.5), (1, 63), (1, -21), (-1, 37), (-1, -52)): ring('towel', s, d, J(.2), 17.6, .125)
 for s, d in ((1, 36.5), (1, -35.5), (-1, 41)): ring('chess_board', s, d, J(.1), 17.62, .125)
+# ---- scan: the walls of the whirl corridor; more mats on the leisure side (second row of the way to the terrace, the walk between the pools). Their own dice, so that nothing above moves
+add('whirl_walls', L['whirl']['cx'], L['whirl']['cz'])
+r2 = np.random.default_rng(11); AL = -PI / 2
+for S in ([(-54.1, -20.9), (-53.2, -19.3), (-52.6, -17.7), (-51.9, -15.9), (-51.1, -14.72), (-50.1, -13.7), (-49.1, -12.3)], [(-57.3, -23.9), (-57.1, -25.3)], [(-56.6, 14.3), (-56.0, 15.2)], [(-54.9, 13.7), (-56.4, 14.9)][:1], [(-27.6, -5.3), (-27.6, -3.7)], [(-28.6, -.6)], [(-27.0, 3.8)], [(-25.7, 8.7)], [(-26.1, -14.7)]):
+    for i, (x, z) in enumerate(S): a, b = S[max(i - 1, 0)], S[min(i + 1, len(S) - 1)]; add('deck_mat', x, z, (math.atan2(-(b[1] - a[1]), b[0] - a[0]) if len(S) > 1 else AL if x > -40 else -.7) + float(r2.normal(0, .06)), .001 + .0007 * (i % 2))
 f = W + 'build/props/placements_v4.json'; json.dump(E, open(f + '.tmp', 'w'), separators=(',', ':')); os.replace(f + '.tmp', f); print({n: len(v) for n, v in E.items()})
 if __name__ == '__main__' and 'js' in sys.argv:
     f = W + 'site/js/scene_data_v4.js'; s = open(f).read(); a = s.index('export const EXTRA = {'); b = s.index('};', a) + 2; T = lambda v: '[' + ','.join('%g' % q for q in v) + ']'; H = '// written by build/props/v3/place_v4.py from the scan of the bath and the photographs\n'

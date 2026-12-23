@@ -5,7 +5,7 @@ from stone import revolve, disc
 from yardiron import plank, PLANK
 S = 1024
 # atlas cells in pixels: x0, y0, x1, y1 (y down)
-CELL = dict(wall=(0, 0, 640, 420), wall_l=(0, 422, 640, 842), info=(0, 846, 118, 1022), menu=(122, 846, 302, 1022), poster=(648, 628, 1016, 895), chalk=(306, 846, 436, 1022), chess=(440, 846, 612, 1018), rail=(648, 0, 1016, 188), buoy=(648, 196, 1016, 262), clock=(648, 272, 888, 512), white=(900, 272, 940, 312), blue=(944, 272, 984, 312), exit=(648, 520, 1016, 620), nosmoke=(900, 320, 1016, 512))
+CELL = dict(wall=(0, 0, 640, 420), wall_l=(0, 422, 640, 842), info=(0, 846, 118, 1022), menu=(122, 846, 302, 1022), poster=(648, 628, 1016, 895), chalk=(306, 846, 436, 1022), chess=(440, 846, 612, 1018), rail=(648, 0, 1016, 188), buoy=(648, 196, 1016, 262), clock=(648, 272, 888, 512), white=(900, 272, 940, 312), blue=(944, 272, 984, 312), exit=(648, 520, 1016, 620), nosmoke=(900, 320, 1016, 512), rules=(624, 900, 812, 1022))
 def atlas(path):
     from PIL import Image, ImageDraw, ImageFont, ImageFilter
     A = 2; im = Image.new('RGB', (S * A, S * A), (236, 237, 236)); d = ImageDraw.Draw(im); I = '/usr/share/fonts/opentype/inter/Inter-%s.otf'; f = lambda n, w='Medium': ImageFont.truetype(I % w, int(n * A)); T = lambda x, y, s, sz, w='Medium', c=(24, 26, 34), a='la': d.text((x * A, y * A), s, font=f(sz, w), fill=c, anchor=a); box_ = lambda x0, y0, x1, y1, c, r=0: d.rounded_rectangle([x0 * A, y0 * A, x1 * A, y1 * A], r * A, fill=c); line = lambda pts, w, c: d.line([(x * A, y * A) for x, y in pts], fill=c, width=int(w * A), joint='curve'); circ_ = lambda x, y, r, c: d.ellipse([(x - r) * A, (y - r) * A, (x + r) * A, (y + r) * A], fill=c); ring = lambda x, y, r, w, c: d.ellipse([(x - r) * A, (y - r) * A, (x + r) * A, (y + r) * A], outline=c, width=int(w * A))
@@ -60,6 +60,17 @@ def atlas(path):
     line([(cx + 6 * k, cy - 3 * k), (cx - 27 * k, cy + 14 * k)], 4.5 * k, (20, 20, 22)); line([(cx - 2 * k, cy + 10 * k), (cx + 8 * k, cy - 44 * k)], 3 * k, (20, 20, 22)); circ_(cx, cy, 4.5 * k, (20, 20, 22))
     x0, y0, x1, y1 = CELL['exit']; box_(x0, y0, x1, y1, (20, 110, 62)); T(x0 + 20, y0 + 20, 'Kijárat · Exit', 48, 'SemiBold', (240, 246, 240))
     x0, y0, x1, y1 = CELL['nosmoke']; box_(x0, y0, x1, y1, (242, 243, 242)); cx, cy = (x0 + x1) / 2, y0 + 62; box_(cx - 34, cy - 5, cx + 26, cy + 6, (40, 40, 44)); box_(cx + 28, cy - 5, cx + 36, cy + 6, (206, 90, 40)); ring(cx, cy, 48, 9, (196, 34, 34)); line([(cx - 32, cy + 32), (cx + 32, cy - 32)], 9, (196, 34, 34)); T(cx, y0 + 122, 'No smoking', 17, 'SemiBold', INK, 'ma'); T(cx, y0 + 146, 'Tilos a dohányzás', 12, 'Medium', INK, 'ma')
+    # rules of the swimming pool, on the railing of the leisure side (his shows such a board; the words are our own)
+    x0, y0, x1, y1 = CELL['rules']; box_(x0 - 3, y0 - 3, x1 + 3, y1 + 2, (242, 243, 243)); T(x0 + 9, y0 + 8, 'Pool rules', 15, 'Bold', INK); T(x0 + 93, y0 + 11, 'Medencerend', 11, 'Regular', PALE)
+    [box_(x0 + 9, y0 + 31 + 6 * i, x0 + (150, 128)[i], y0 + 33 + 6 * i, (150, 154, 162)) for i in (0, 1)]; Q = (74, 80, 92)
+    for i in range(4):
+        cx, cy = x0 + 28 + i * 44, y0 + 64; box_(cx - 16, cy - 14, cx + 16, cy + 14, (220, 223, 227), 3)
+        if i == 0: circ_(cx - 1, cy - 4, 4, Q); line([(cx - 1, cy + 1), (cx - 1, cy + 11)], 5, Q); [line([(cx - 9 + 5 * k, cy - 12), (cx - 10 + 5 * k, cy - 8)], 1.6, Q) for k in range(5)]
+        if i == 1: circ_(cx, cy, 8, Q); box_(cx - 9, cy + 1, cx + 9, cy + 4, (220, 223, 227)); line([(cx - 11, cy + 9), (cx - 4, cy + 7), (cx + 4, cy + 9), (cx + 11, cy + 7)], 2, Q)
+        if i == 2: circ_(cx + 5, cy - 8, 3, Q); line([(cx - 8, cy + 9), (cx - 1, cy + 3), (cx + 2, cy - 3), (cx + 9, cy + 1)], 3, Q); line([(cx + 1, cy + 3), (cx + 6, cy + 10)], 3, Q)
+        if i == 3: circ_(cx - 7, cy - 2, 3, Q); line([(cx + 8, cy - 9), (cx, cy - 6), (cx - 6, cy + 3)], 3, Q); line([(cx - 11, cy + 9), (cx - 4, cy + 7), (cx + 4, cy + 9), (cx + 11, cy + 7)], 2, Q)
+        if i > 1: ring(cx, cy, 13, 2, (196, 40, 38)); line([(cx - 9, cy + 9), (cx + 9, cy - 9)], 2, (196, 40, 38))
+    [box_(x0 + 10 + i * 19, y0 + 91, x0 + 23 + i * 19, y0 + 104, (40, 46, 60) if i % 3 else (18, 52, 104), 2) for i in range(9)]; [circ_(x0 + 16.5 + i * 19, y0 + 97.5, 3, (242, 243, 243)) for i in range(9)]; box_(x0 + 9, y0 + 111, x0 + 118, y0 + 113, (150, 154, 162))
     im = im.resize((S, S), Image.LANCZOS); im.save(path, quality=92, method=6); return im
 def quad(m, cell, P, col=(1, 1, 1), inset=0.):
     """textured rectangle: P = lower left, lower right, upper right, upper left"""
@@ -100,6 +111,12 @@ def rail_plate():
     m = Mesh(); add(m, box((0, .56, .040), (.42, .215, .004), ch=.0015), 'paint', (.78, .79, .79)); quad(m, 'rail', [(-.415, .35, .0447), (.415, .35, .0447), (.415, .77, .0447), (-.415, .77, .0447)])
     for x in (-.36, .36):
         for y in (.40, .72): m.add(*rod((x, y, .0), (x, y, .046), .005, 5, (0, 1, 0)), 'roof_zinc')
+    return m, dict(angle=35, ao=(24, .15, False))
+def rules_board():
+    """white board 1.0 x .65 m wired to the pool side of a railing; origin = foot of the railing, board in front of the bars, its top as high as the handrail"""
+    m = Mesh(); y = .445; add(m, box((0, y, .040), (.50, .325, .004), ch=.0015), 'paint', (.80, .81, .81)); quad(m, 'rules', [(-.496, y - .321, .0447), (.496, y - .321, .0447), (.496, y + .321, .0447), (-.496, y + .321, .0447)])
+    for x in (-.43, .43):
+        for q in (.17, .72): m.add(*rod((x, q, .0), (x, q, .046), .005, 5, (0, 1, 0)), 'roof_zinc')
     return m, dict(angle=35, ao=(24, .15, False))
 def small_plate():
     """'no smoking' plate on a wall or pedestal; origin on the wall, middle"""
@@ -153,7 +170,7 @@ def chess_board():
     for i, (k, wh) in enumerate((('p', True), ('b', False), ('p', False))): x, z = s + .035 + .02 * i, -.05 + .055 * i; add(m, xf(lathe([(.0145, 0), (.0145, .004), (.006, .014), (.005, .027), (.008, .036), (0, .046)], 8), t=(x, 0, z)), 'paint', (.72, .60, .40) if wh else (.03, .02, .016))
     return m, dict(angle=45, ao=(24, .06, True))
 def deck_mat():
-    """black rubber mat of the barefoot paths, 1.30 x .85 m, ribbed, slightly worn"""
-    m = Mesh(); n = 13; V = []; w, l = .425, .65
-    for i in range(n): x = -l + 2 * l * i / (n - 1); add(m, cube((x * .965, .0085, 0), (l / (n - 1) * .72, .0045, w - .012)), 'rubber', (.030, .031, .033))
-    add(m, cube((0, .0035, 0), (l, .0035, w)), 'rubber', (.021, .022, .024)); return m, dict(angle=30, ao=None)
+    """rubber mat of the barefoot paths, 1.50 x .95 m, ribbed, slightly worn; dark blue-grey (scan). Not brighter: at dusk the wet setts are hardly brighter than this, and the mats must stay the darker of the two"""
+    m = Mesh(); n = 15; V = []; w, l = .475, .75
+    for i in range(n): x = -l + 2 * l * i / (n - 1); add(m, cube((x * .965, .0085, 0), (l / (n - 1) * .72, .0045, w - .012)), 'rubber', (.034, .040, .052))
+    add(m, cube((0, .0035, 0), (l, .0035, w)), 'rubber', (.025, .029, .038)); return m, dict(angle=30, ao=None)

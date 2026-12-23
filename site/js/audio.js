@@ -188,5 +188,31 @@ export class Sound {
     if (big) for (let i = 0; i < 7; i++) this._burst('small', { t: 0.4 + i * rnd(0.10, 0.22), dur: 0.10, gain: 0.35 * s * (1 - i / 9), type: 'highpass', f: 400, rate: rnd(0.6, 1.2), pan: rnd(-0.6, 0.6) });
   }
 
+  // Somebody else close by (walkers.js): 'bare' wet feet, 'slipper', 'wade' through deep water, 'dip' of a foot into shallow water, 'stroke' of a
+  // swimmer's arm. force about 1. Quiet, from where he is, no two alike, and two of a kind never at the same moment.
+  other(kind, x, y, z, force = 1) {
+    if (!this.ready || this.muted) return; const C = this.ctx, T = C.currentTime + 0.01, last = this.heard ||= {}; if (T - (last[kind] ?? -1) < 0.10) return; last[kind] = T;
+    const p = C.createPanner(), out = this._G(1), echo = this._G(0.10), water = kind === 'wade' || kind === 'stroke' || kind === 'dip'; p.panningModel = 'equalpower'; p.distanceModel = 'inverse'; p.refDistance = water ? 2.2 : 1.5; p.rolloffFactor = 1.3;
+    if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z); out.connect(p).connect(this.air); out.connect(echo).connect(this.room);
+    const v = force * rnd(0.7, 1.1), k = rnd(0.88, 1.14), hit = (buf, type, f, f2, q, gain, dur, attack = 0.002, at = 0, rate = 1) => { const s = C.createBufferSource(), b = this._F(type, f, q), g = this._G(0), t = T + at; s.buffer = this.buf[buf]; s.loop = true; s.playbackRate.value = rate; b.frequency.setValueAtTime(f, t); b.frequency.exponentialRampToValueAtTime(f2, t + dur);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(gain * v, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); s.connect(b).connect(g).connect(out); s.start(t, rnd(0, s.buffer.duration * 0.8)); s.stop(t + dur + 0.05); };
+    if (kind === 'bare') { hit('brown', 'lowpass', 220 * k, 95, 1, 0.85, 0.085); hit('pink', 'bandpass', 820 * k, 500, 0.9, 0.42, 0.06, 0.004, 0.012); hit('white', 'bandpass', 2700 * k, 4300, 1.1, 0.15, rnd(0.07, 0.12), 0.014, rnd(0.045, 0.065)); if (Math.random() < 0.5) hit('small', 'highpass', 500, 700, 0.7, 0.30, 0.12, 0.01, 0.05, rnd(0.7, 1.1)); }
+    else if (kind === 'slipper') { hit('brown', 'lowpass', 190 * k, 90, 1, 0.70, 0.075); hit('pink', 'bandpass', 560 * k, 330, 0.8, 0.34, 0.05, 0.003, 0.008); if (Math.random() < 0.8) hit('pink', 'bandpass', 1350 * k, 900, 1.4, 0.22 * rnd(0.5, 1), 0.032, 0.002, rnd(0.20, 0.27)); }      // the sole claps against the heel as the foot goes on
+    else if (kind === 'dip') { hit('pink', 'bandpass', 700 * k, 380, 0.6, 0.30, 0.22, 0.02); hit('large', 'lowpass', 1900, 800, 0.7, 0.60, 0.38, 0.03, 0.02, k); }
+    else if (kind === 'wade') { hit('pink', 'bandpass', 430 * k, 300, 0.5, 0.20, rnd(0.6, 0.8), 0.22); hit('large', 'lowpass', 1100, 650, 0.7, 0.42, rnd(0.55, 0.8), 0.18, 0.05, 0.85 * k); }
+    else { hit('pink', 'bandpass', 950 * k, 420, 0.5, 0.26, 0.30, 0.018); hit('white', 'bandpass', 3300 * k, 1900, 0.6, 0.05, 0.22, 0.03, 0.02); hit('large', 'lowpass', 2000, 800, 0.7, 0.70, rnd(0.45, 0.65), 0.05, 0.04, k); }
+  }
+
+  // A lamp comes on somewhere in the courtyard (evening.js). A small one only ticks. A floodlight: its relay clacks, the walls answer, and the
+  // choke hums until the lamp has its full light. sec: how long that takes
+  lamp([x, y, z], big = false, sec = 8) {
+    if (!this.ready || this.muted) return; const C = this.ctx, T = C.currentTime + 0.01, p = C.createPanner(), out = this._G(1), echo = this._G(big ? 0.8 : 0.25); p.distanceModel = 'inverse'; p.refDistance = big ? 12 : 5; p.rolloffFactor = 1;
+    if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z); out.connect(p).connect(this.air); out.connect(echo).connect(this.room);
+    const hit = (buf, type, f, q, gain, dur, at = 0) => { const s = C.createBufferSource(), b = this._F(type, f, q), g = this._G(0), t = T + at; s.buffer = this.buf[buf]; s.loop = true; g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(gain, t + 0.0015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); s.connect(b).connect(g).connect(out); s.start(t, rnd(0, s.buffer.duration * 0.8)); s.stop(t + dur + 0.05); };
+    if (!big) { hit('white', 'bandpass', rnd(2300, 3100), 2.5, 0.5, 0.018); hit('white', 'bandpass', 5200, 1.5, 0.12, 0.01, 0.012); return; }
+    hit('brown', 'lowpass', 260, 0.8, 1.6, 0.11); hit('white', 'bandpass', 1500, 1.6, 1.3, 0.035); hit('white', 'bandpass', 2600, 2, 0.7, 0.03, 0.045);
+    for (const [f, a] of [[100, 0.05], [200, 0.032], [300, 0.018], [600, 0.007]]) { const o = C.createOscillator(), g = this._G(0); o.frequency.value = f * 1.0007; g.gain.setValueAtTime(0.0001, T); g.gain.linearRampToValueAtTime(a, T + 0.25); g.gain.setTargetAtTime(a * 0.12, T + sec * 0.45, sec * 0.2); g.gain.setTargetAtTime(0.0001, T + sec * 1.4, sec * 0.25); o.connect(g).connect(out); o.start(T); o.stop(T + sec * 2.6); }
+  }
+
   stop() { this.ctx?.close?.(); this.ctx = null; this.ready = false; }
 }

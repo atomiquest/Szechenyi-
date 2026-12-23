@@ -9,6 +9,7 @@
 //
 // Nothing in a loop uses implicit derivatives, so Direct3D compiles real loops with one copy of the ray traversal per shader.
 export const FOLK_N = 128;                // people that lightmapped ground looks out for
+export const MOVING_N = 8;                // guests who walk or swim: around them and where they are mirrored the past counts less
 export const LAMP_N = 96;                 // lamp globes that shadow rays can choose from
 
 import { SPOT_N } from '../lighting.js';
@@ -67,7 +68,7 @@ uniform vec4 uSeq;                        // this picture's place in the random 
 uniform ivec2 uSalt;                      // every pass reads another corner of the blue noise
 uniform float uFrameNo, uClamp;
 uniform vec4 uLamp[${LAMP_N}];               // lamp globes (local_lights.js): centre, radius
-uniform vec4 uLampI[${LAMP_N}];              // intensity
+uniform vec4 uLampI[${LAMP_N}];              // intensity; w: 1 = switched on
 uniform int uLampN;
 
 float rlWhite(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -141,10 +142,10 @@ void main(){
   if (rtHit(rlLift(s), d, 250.0, h)){
     t = h.t;
     if (h.mat == RT_LAMP){
-      c = h.emit;
+      float kd = s.cls == 2 ? uAll : 0.0, sum = 0.0, mine = 0.0, best = 1.0, cone = 1.0, on = 1.0; vec3 e = s.p + d * h.t;
+      for (int j = 0; j < uLampN; j++){ float g = rlGain(j, s, kd, a, nv); sum += g; float o = distance(uLamp[j].xyz, e); if (o < best){ best = o; mine = g; cone = rlCone(j, s.p); on = uLampI[j].w; } }
+      c = h.emit * on;
       if (uShared > 0.5 && s.cls != 4){            // both kinds of rays find the lamp: share it out (balance heuristic)
-        float kd = s.cls == 2 ? uAll : 0.0, sum = 0.0, mine = 0.0, best = 1.0, cone = 1.0; vec3 e = s.p + d * h.t;
-        for (int j = 0; j < uLampN; j++){ float g = rlGain(j, s, kd, a, nv); sum += g; float o = distance(uLamp[j].xyz, e); if (o < best){ best = o; mine = g; cone = rlCone(j, s.p); } }
         float pl = sum > 0.0 ? mine / sum / cone : 0.0, pb = rlD(a, H.z) * rlG1(a, nv) / (4.0 * nv); c *= pb / (pb + pl);
       }
     } else c = h.t < 0.03 ? rlFar(volAt(s.p + s.g * 0.3), d) : rtShade(h, rlLift(s) + d * h.t, d);
@@ -277,6 +278,7 @@ uniform mat4 uPrevVP;
 uniform vec3 uPrevEye; uniform mat3 uPrevR; uniform vec4 uPrevPrj;
 uniform float uSparse;
 uniform vec4 uHist;                       // longest history: D, S; 1 = camera stands still; 0 = forget everything
+uniform vec4 uMoving[${MOVING_N}]; uniform int uMovingN;      // guests who move: centre, radius (walkers.js)
 vec3 sq(vec3 c){ return c / (1.0 + rlLum(c)); }
 vec3 un(vec3 c){ return c / max(1.0 - rlLum(c), 0.002); }
 // How well does an old pixel belong to the surface through p?
@@ -295,6 +297,12 @@ void main(){
   oD = d; oS = m; oX = vec4(x.xy, 1.0, 1.0); oM = vec4(ld * ld, ls * ls, 0.0, 0.0);
   if (uHist.w < 0.5) return;
   vec2 here = vec2(q) + 0.5; float tol = 0.008 + 0.006 * s.dist;
+  float near = 0.0, seen = 0.0; vec3 mirror = reflect(-s.v, s.n);
+  for (int i = 0; i < ${MOVING_N}; i++){
+    if (i >= uMovingN) break; vec3 e = uMoving[i].xyz - s.p; float r = uMoving[i].w, a = dot(e, mirror);
+    near = max(near, 1.0 - smoothstep(r + 0.3, r + 1.6, length(e))); if (a > 0.0) seen = max(seen, 1.0 - smoothstep(r, r + 0.25 + 0.15 * a, length(e - mirror * a)));
+  }
+  float most = mix(uHist.x, min(uHist.x, 12.0), near), mostS = mix(uHist.y, min(uHist.y, 8.0), seen);
 
   // ---- diffuse light and shadows: follow the surface
   vec4 c = uPrevVP * vec4(s.p, 1.0); vec2 at = c.w > 0.0 ? (c.xy / c.w * 0.5 + 0.5) * uSize : vec2(-9.0), mv = at - here;
@@ -307,7 +315,7 @@ void main(){
     a0 += texelFetch(hD, t, 0) * e; a1 += texelFetch(hX, t, 0) * e; a2 += texelFetch(hM, t, 0).x * e; w += e;
   }
   if (w > 0.02 && !rlBad(a0) && !rlBad(a1)){
-    a0 /= w; a1 /= w; a2 /= w; nD = min(a1.z + 1.0, uHist.x); float k = 1.0 / nD, kd = news ? (a1.z < 7.5 && uSparse > 0.5 ? max(k, 0.3) : k) : 0.0;
+    a0 /= w; a1 /= w; a2 /= w; nD = min(a1.z + 1.0, most); float k = 1.0 / nD, kd = news ? (a1.z < 7.5 && uSparse > 0.5 ? max(k, 0.3) : k) : 0.0;
     oD = mix(a0, d, kd); oX.xy = mix(a1.xy, x.xy, k); oM.x = mix(a2, ld * ld, kd);
   }
 
@@ -323,7 +331,7 @@ void main(){
   }
   if (w > 0.02 && !rlBad(a0) && !rlBad(vec4(n, a2, 0.0, 0.0))){
     a0 /= w; n /= w; a2 /= w; vec3 h = a0.rgb;
-    if (uHist.z < 0.5){
+    if (uHist.z < 0.5 || seen > 0.0){
       vec3 m1 = vec3(0.0), m2 = vec3(0.0); float mw = 0.0;
       for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){
         ivec2 t = clamp(q + ivec2(i, j), ivec2(0), lim); vec4 g = texelFetch(tGuide, t, 0);
@@ -333,7 +341,7 @@ void main(){
       m1 /= mw; vec3 sd = sqrt(max(m2 / mw - m1 * m1, 0.0)) * mix(1.5, 3.0, smoothstep(0.1, 0.4, s.rough)) + 0.004; vec3 v = sq(h), k = clamp(v, m1 - sd, m1 + sd);
       n *= 1.0 - 0.6 * smoothstep(0.02, 0.15, length(k - v)); h = un(k);
     }
-    nS = min(n + 1.0, uHist.y); float k = 1.0 / nS; oS = vec4(mix(h, m.rgb, k), mix(a0.a, m.a, max(k, 0.1))); oM.y = mix(a2, ls * ls, k);
+    nS = min(n + 1.0, mostS); float k = 1.0 / nS; oS = vec4(mix(h, m.rgb, k), mix(a0.a, m.a, max(k, 0.1))); oM.y = mix(a2, ls * ls, k);
   }
   oX.zw = vec2(nD, nS);
 }

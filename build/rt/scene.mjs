@@ -51,10 +51,11 @@ root.updateMatrixWorld(true); log('world built');
 const PEOPLE = /^(bather|person|people|guest|man|woman|child|walker|visitor)/;
 function rule(prop, mat, label) {
   if (/glass_clear/.test(mat) || label === 'leaves') return null;                           // light passes; dead leaves on the ground do not matter
+  if (prop === 'skyline_dome') return null;                                                  // 79 m behind the wing, outside of the grid: only seen directly
   if (!prop) return /^prop/.test(mat) ? { err: 0.004 } : { err: 0.008 };                       // architecture: see pieces()
   if (/^prop:fairy/.test(mat)) return { err: 0, keep: true };
   if (/person_hair/.test(mat)) return null;                                                 // loose locks: a cut-out texture
-  if (/person/.test(mat)) return { err: 0.006, max: 800, far: 0.02 };
+  if (/person/.test(mat)) return { err: 0.006, max: +process.env.PERSON || 450, far: 0.02 };              // measured: with 450 no more skin lies under the thinned shape than with 800, and the crowd costs what half as many people did
   if (PEOPLE.test(prop)) return /hair/.test(mat) ? { err: 0.008, max: 220, far: 0.03 } : /cloth/.test(mat) ? { err: 0.007, max: 260, far: 0.03 } : { err: 0.006, max: 520, far: 0.02 };
   if (/^scan:/.test(mat)) return { err: 0.005, max: 4600, far: 0.02 };
   if (/statue|venus|triton/.test(prop)) return { err: 0.012, max: 2600, far: 0.03 };           // the rocks they stand on
@@ -62,7 +63,10 @@ function rule(prop, mat, label) {
     case 'lamp': return /glass/.test(mat) ? { err: 0.012, max: 160, far: 0.03 } : /iron/.test(mat) ? { err: 0.008, max: 900, far: 0.03 } : { err: 0.01, max: 160, far: 0.03 };
     case 'urn': return /foliage/.test(mat) ? { err: 0.01, thin: 0.6 } : { err: 0.012, max: 900, far: 0.03 };
     case 'pavilion': return { err: 0.012, max: /iron/.test(mat) ? 1500 : 500, far: 0.03 };
-    case 'fence_bar_unit': return { err: 0.006, max: 150, far: 0.012 };
+    case 'fence_bar_unit': return { err: 0.006, max: 250, far: 0.012 };
+    case 'fence_half': case 'fence_swim_r': case 'fence_swim_l': return { err: 0.006, max: 2000, far: 0.012 };      // whole curves of railing
+    case 'lamp_base': return { err: 0.006, max: 300, far: 0.02 };
+    case 'whirl_walls': return { err: 0.008, max: 900, far: 0.02 };                                 // two rings of wall in the leisure pool
     case 'fence_post': return { err: 0.006, max: 60, far: 0.015 };
     case 'handrail': return { err: 0.004, max: 220, far: 0.01 };
     case 'oleander': return { err: 0.012, max: 1900, far: 0.03, thin: 0.55 };

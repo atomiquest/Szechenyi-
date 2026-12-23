@@ -1,10 +1,13 @@
+// Shadows of whoever moves: the visitor's own, and those of the guests that walk by (walkers.js brings them as `casters`).
 // The visitor's own shadow. A real body (assets/visitor.json: 5200 triangles, 17 bones) takes the visitor's pose in every picture and is
 // drawn, as seen from each floodlight that shines on it (two at most), into a small map of what it covers. visitorShadow() reads it.
 // The map holds five copies of every silhouette, each twice as soft as the one before. The lookup takes the one that fits the penumbra:
-// sharp right behind the body, soft where the shadow hangs far away in the steam.
+// sharp right behind the body, soft where the shadow hangs far away in the steam. Two silhouettes and their copies form a block of the map;
+// the first block is the visitor's, the others belong to guests in the light of a lamp (LIVE silhouettes at most).
 import * as THREE from 'three';
 
-const TILE = 512, LEVELS = 5, W = TILE * 2, H = TILE * 1.5, SOFT = 1.2;      // SOFT: blur (deviation) of a level in its own texels
+export const LIVE = 4;
+const TILE = 512, LEVELS = 5, W = TILE * 2, H = TILE * 1.5, BLOCKS = 1 + LIVE / 2, SOFT = 1.2;      // SOFT: blur (deviation) of a level in its own texels
 const EYE = 1.655, SMOOTH = THREE.MathUtils.smoothstep, clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp;
 const f = v => (Number.isInteger(v) ? v.toFixed(1) : String(v));
 
@@ -13,18 +16,18 @@ uniform sampler2D uVisMap;           // two silhouettes side by side, below them
 uniform highp mat4 uVisMat[2];       // world -> tile (0..1) before the divide; w = metres in front of the lamp
 uniform vec4 uVisInfo[2];            // metres from the lamp to the middle of the body, size of the penumbra, strength, half depth of the body
 uniform ivec2 uVisSpot;              // the floodlights of the two tiles, -1 = none
+uniform highp mat4 uLiveMat[${LIVE}]; uniform vec4 uLiveInfo[${LIVE}];      // the same for guests that move
+uniform vec4 uLiveOf[${LIVE}];       // whose: floodlight, number of the guest
+uniform int uLiveN;                  // how many of them are in use
+int liveSelf = -1;                   // the guest whose own surface is being lit; his silhouette does not count there
 float visTap(vec2 s, float k, float level){
-  float t = exp2(-level), e = 0.5 / (${f(TILE)} * t);
-  vec2 q = vec2(k + clamp(s.x, e, 1.0 - e), clamp(s.y, e, 1.0 - e)) * t;
+  float t = exp2(-level), e = 0.5 / (${f(TILE)} * t), b = floor(k * 0.5) * 2.0;
+  vec2 q = vec2(k - b + clamp(s.x, e, 1.0 - e), clamp(s.y, e, 1.0 - e)) * t;
   if (level > 0.5) q += vec2(2.0 - 4.0 * t, 1.0);
-  return textureLod(uVisMap, q * vec2(0.5, ${f(TILE / H)}), 0.0).r;
+  return textureLod(uVisMap, (q + vec2(b, 0.0)) * vec2(${f(0.5 / BLOCKS)}, ${f(TILE / H)}), 0.0).r;
 }
-// Share of floodlight i that passes the visitor on its way to p. 1 = all of it.
-float visitorShadow(int i, vec3 p){
-  float k; vec4 n, q;
-  if (i == uVisSpot.x){ k = 0.0; n = uVisInfo[0]; q = uVisMat[0] * vec4(p, 1.0); }
-  else if (i == uVisSpot.y){ k = 1.0; n = uVisInfo[1]; q = uVisMat[1] * vec4(p, 1.0); }
-  else return 1.0;
+// Light that passes silhouette k on its way to the point with the coordinates q in it.
+float passing(float k, vec4 n, vec4 q){
   float b = q.w - n.x;                                     // metres behind the middle of the body
   if (b < -n.w || q.w <= 0.01) return 1.0;
   vec2 s = q.xy / q.w;
@@ -32,6 +35,23 @@ float visitorShadow(int i, vec3 p){
   float x = n.y * max(b, 0.0) / q.w, l = min(x < 1.0 ? x : 1.0 + log2(x), ${f(LEVELS - 1 - 0.001)}), m = floor(l);
   return 1.0 - mix(visTap(s, k, m), visTap(s, k, m + 1.0), l - m) * n.z * smoothstep(-n.w, 0.3 * n.w, b);
 }
+// Share of floodlight i that passes the visitor on its way to p. 1 = all of it.
+float ownShadow(int i, vec3 p){
+  if (i == uVisSpot.x) return passing(0.0, uVisInfo[0], uVisMat[0] * vec4(p, 1.0));
+  if (i == uVisSpot.y) return passing(1.0, uVisInfo[1], uVisMat[1] * vec4(p, 1.0));
+  return 1.0;
+}
+// The same for the guests that move, for all ${LIVE} silhouettes at once: looked up once per point (liveNow = liveAll(p)), then picked per floodlight without
+// reading the map again. Compilers copy every function to where it is called, so a lookup inside the loops over the floodlights would be there many times.
+vec4 liveNow = vec4(1.0);            // what passes each of them on the way to the point that is being lit; 1 where a shader does not ask
+vec4 liveAll(vec3 p){
+  vec4 P = vec4(p, 1.0), a = vec4(1.0);
+  ${Array.from({ length: LIVE }, (_, k) => `if (uLiveN > ${k}) a.${'xyzw'[k]} = passing(${k + 2}.0, uLiveInfo[${k}], uLiveMat[${k}] * P);`).join('\n  ')}
+  return a;
+}
+float liveOf(int i, vec4 a){ float s = 1.0; for (int k = 0; k < ${LIVE}; k++) if (k < uLiveN && int(uLiveOf[k].x) == i && int(uLiveOf[k].y) != liveSelf) s *= a[k]; return s; }
+float liveShadow(int i, vec3 p){ return liveOf(i, liveAll(p)); }
+float visitorShadow(int i, vec3 p){ return ownShadow(i, p) * liveOf(i, liveNow); }      // both together
 `;
 
 const PREC = 'precision highp float; precision highp int; precision highp sampler2D;\n';
@@ -60,8 +80,9 @@ export class VisitorShadow {
   constructor(renderer, spots, { waterY = -0.15, radius = { fence: 0.05, leda: 0.07, wing_r: 0.14, wing_l: 0.14, roof_r: 0.16, roof_l: 0.16 } } = {}) {
     this.renderer = renderer; this.spots = spots; this.waterY = waterY; this.radius = radius;
     const rt = (w, h) => new THREE.WebGLRenderTarget(w, h, { format: THREE.RedFormat, type: THREE.UnsignedByteType, depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
-    this.map = rt(W, H); this.temp = rt(TILE, TILE);
-    this.uniforms = { uVisMap: { value: this.map.texture }, uVisMat: { value: [new THREE.Matrix4(), new THREE.Matrix4()] }, uVisInfo: { value: [new THREE.Vector4(1, 0, 0, 0.3), new THREE.Vector4(1, 0, 0, 0.3)] }, uVisSpot: { value: new THREE.Vector2(-1, -1) } };
+    this.map = rt(W * BLOCKS, H); this.temp = rt(TILE, TILE); this.casters = []; this.jobs = []; this.dirty = true;
+    this.uniforms = { uVisMap: { value: this.map.texture }, uVisMat: { value: [new THREE.Matrix4(), new THREE.Matrix4()] }, uVisInfo: { value: [new THREE.Vector4(1, 0, 0, 0.3), new THREE.Vector4(1, 0, 0, 0.3)] }, uVisSpot: { value: new THREE.Vector2(-1, -1) },
+      uLiveMat: { value: Array.from({ length: LIVE }, () => new THREE.Matrix4()) }, uLiveInfo: { value: Array.from({ length: LIVE }, () => new THREE.Vector4(1, 0, 0, 0.3)) }, uLiveOf: { value: Array.from({ length: LIVE }, () => new THREE.Vector4(-1, -1, 0, 0)) }, uLiveN: { value: 0 } };
     const mat = (v, fs, u) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: v, fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, side: THREE.DoubleSide, blending: THREE.NoBlending, toneMapped: false });
     this.bones = Array.from({ length: 51 }, () => new THREE.Vector4());
     this.bodyMat = mat(BODY_VERT, BODY_FRAG, { uBone: { value: this.bones }, uBody: { value: new THREE.Vector4() }, uTurn: { value: new THREE.Vector2(1, 0) }, uView: { value: new THREE.Matrix4() } });
@@ -106,8 +127,11 @@ export class VisitorShadow {
     }
   }
 
-  // Once per picture, before anything reads the map. eye: camera position. yaw, pitch: view. wave: 0..1 raised arms. floorY: ground or bottom of the pool.
-  update(eye, yaw, { wave = 0, time = 0, floorY = 0, pitch = 0, visible = true } = {}) {
+  // Once per picture, before anything reads the map.
+  update(eye, yaw, opts) { this.jobs.length = 0; this.own(eye, yaw, opts); this.live(); this.draw(); }
+
+  // eye: camera position. yaw, pitch: view. wave: 0..1 raised arms. floorY: ground or bottom of the pool.
+  own(eye, yaw, { wave = 0, time = 0, floorY = 0, pitch = 0, visible = true } = {}) {
     const u = this.uniforms;
     if (!visible || !this.body) { u.uVisSpot.value.set(-1, -1); for (const s of this.slots) { s.spot = -1; s.on = 0; } this.time = null; return; }
     const jump = this.time === null || this.last.distanceToSquared(eye) > 4, dt = jump ? 0 : clamp(time - this.time, 0, 0.1), wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -131,28 +155,40 @@ export class VisitorShadow {
     for (const s of this.slots) if (s.spot >= 0) { const keep = best.includes(s.spot); s.on = jump ? (keep ? 1 : 0) : clamp(s.on + (keep ? dt / 0.25 : -dt / 0.2), 0, 1); if (!keep && s.on <= 0) s.spot = -1; }
     for (const i of best) if (!this.slots.some(s => s.spot === i)) { const s = this.slots.find(q => q.spot < 0); if (s) { s.spot = i; s.on = jump ? 1 : 0.01; } }
     u.uVisSpot.value.set(this.slots[0].spot, this.slots[1].spot);
-    if (this.slots.every(s => s.spot < 0)) return;
 
-    const r = this.renderer, before = r.getRenderTarget(), auto = r.autoClear, alpha = r.getClearAlpha(), M = this.map, C = this.lamp; r.getClearColor(_col); r.autoClear = false;
-    M.viewport.set(0, 0, W, H); r.setClearColor(0, 0); r.setRenderTarget(M); r.clear(true, false, false); r.setClearColor(_col, alpha);
     this.slots.forEach((s, k) => {
-      if (s.spot < 0) return;
-      const L = this.spots[s.spot].cam.position, a = Math.max(L.distanceTo(mid), 0.05), half = Math.min(Math.asin(Math.min(R / a, 0.97)) * 1.12 + 0.01, 1.35), steep = Math.abs(L.y - mid.y) > a * 0.98;
-      C.fov = THREE.MathUtils.radToDeg(half * 2); C.aspect = 1; C.near = Math.min(0.05, a * 0.2); C.far = a + 60; C.position.copy(L); C.up.set(0, steep ? 0 : 1, steep ? 1 : 0); C.lookAt(mid); C.updateMatrixWorld(); C.updateProjectionMatrix();
-      const V = this.bodyMat.uniforms.uView.value.multiplyMatrices(C.projectionMatrix, C.matrixWorldInverse);
-      M.viewport.set(k * TILE, 0, TILE, TILE); r.setRenderTarget(M); r.render(this.scene, this.cam);
-      u.uVisMat.value[k].multiplyMatrices(HALF, V);
-      const texels = TILE / (2 * a * Math.tan(half));                                                // per metre at the body
-      u.uVisInfo.value[k].set(a, 0.5 * (this.radius[this.spots[s.spot].id] ?? 0.12) * texels / (2 * SOFT), s.on, Math.min(0.32, a * 0.4));       // the deviation of a disc is half its radius; level 1 is 2 x SOFT texels soft
+      if (s.spot < 0) return; const view = this.aim(s.spot, mid, R, s.on, 0.32, u.uVisMat.value[k], u.uVisInfo.value[k]);
+      this.jobs.push({ tile: k, draw: r => { this.bodyMat.uniforms.uView.value.copy(view); r.render(this.scene, this.cam); } });
     });
+  }
+
+  // The guests in the light: casters = [{ spot, who, mid, R, on, deep, draw(renderer, view) }], see walkers.js.
+  live() {
+    const u = this.uniforms, n = Math.min(this.casters.length, LIVE); u.uLiveN.value = n;
+    for (let k = 0; k < n; k++) { const c = this.casters[k], view = this.aim(c.spot, c.mid, c.R, c.on, c.deep, u.uLiveMat.value[k], u.uLiveInfo.value[k]); u.uLiveOf.value[k].set(c.spot + 0.25, c.who + 0.25, 0, 0); this.jobs.push({ tile: 2 + k, draw: r => c.draw(r, view) }); }
+  }
+
+  // Looks from floodlight `spot` at a ball of radius R around mid. mat: world -> tile, info: see uVisInfo. Returns the view as one matrix.
+  aim(spot, mid, R, on, deep, mat, info) {
+    const s = this.spots[spot], C = this.lamp, L = s.cam.position, a = Math.max(L.distanceTo(mid), 0.05), half = Math.min(Math.asin(Math.min(R / a, 0.97)) * 1.12 + 0.01, 1.35), steep = Math.abs(L.y - mid.y) > a * 0.98;
+    C.fov = THREE.MathUtils.radToDeg(half * 2); C.aspect = 1; C.near = Math.min(0.05, a * 0.2); C.far = a + 60; C.position.copy(L); C.up.set(0, steep ? 0 : 1, steep ? 1 : 0); C.lookAt(mid); C.updateMatrixWorld(); C.updateProjectionMatrix();
+    const V = new THREE.Matrix4().multiplyMatrices(C.projectionMatrix, C.matrixWorldInverse), texels = TILE / (2 * a * Math.tan(half)); mat.multiplyMatrices(HALF, V);             // texels per metre at the body
+    info.set(a, 0.5 * (this.radius[s.id] ?? 0.12) * texels / (2 * SOFT), on, Math.min(deep, a * 0.4)); return V;       // the deviation of a disc is half its radius; level 1 is 2 x SOFT texels soft
+  }
+
+  draw() {
+    const jobs = this.jobs; if (!jobs.length && !this.dirty) return; this.dirty = jobs.length > 0;
+    const r = this.renderer, before = r.getRenderTarget(), auto = r.autoClear, alpha = r.getClearAlpha(), M = this.map; r.getClearColor(_col); r.autoClear = false;
+    M.viewport.set(0, 0, M.width, H); r.setClearColor(0, 0); r.setRenderTarget(M); r.clear(true, false, false); r.setClearColor(_col, alpha);
+    const blocks = new Set(); for (const { tile, draw } of jobs) { M.viewport.set(tile * TILE, 0, TILE, TILE); r.setRenderTarget(M); draw(r); blocks.add(tile >> 1); }
     const B = this.blurMat.uniforms, blit = (src, x0, y0, w, h, sx, sy, target, X0, Y0, ww, hh) => {
       B.tSrc.value = src.texture; B.uFrom.value.set(x0 / src.width, y0 / src.height, w / src.width, h / src.height); B.uStep.value.set(sx / src.width, sy / src.height); target.viewport.set(X0, Y0, ww, hh); r.setRenderTarget(target); r.render(this.passes, this.cam);
     };
-    for (let l = 1; l < LEVELS; l++) {                                                                 // both tiles at once: across into the spare target, down back into the map
+    for (const b of blocks) for (let l = 1, o = b * W; l < LEVELS; l++) {                              // both tiles of a block at once: across into the spare target, down back into the map
       const w = W >> l, h = TILE >> l, px = l === 1 ? 0 : W - (W >> (l - 2)), py = l === 1 ? 0 : TILE;
-      blit(M, px, py, w * 2, h * 2, 1, 0, this.temp, 0, 0, w, h * 2); blit(this.temp, 0, 0, w, h * 2, 0, 1, M, W - (W >> (l - 1)), TILE, w, h);
+      blit(M, o + px, py, w * 2, h * 2, 1, 0, this.temp, 0, 0, w, h * 2); blit(this.temp, 0, 0, w, h * 2, 0, 1, M, o + W - (W >> (l - 1)), TILE, w, h);
     }
-    M.viewport.set(0, 0, W, H); r.setRenderTarget(before); r.autoClear = auto;
+    M.viewport.set(0, 0, M.width, H); r.setRenderTarget(before); r.autoClear = auto;
   }
 
   dispose() { this.map.dispose(); this.temp.dispose(); this.bodyMat.dispose(); this.blurMat.dispose(); this.quad.geometry.dispose(); this.body?.geometry.dispose(); }

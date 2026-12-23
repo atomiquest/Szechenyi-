@@ -4,14 +4,51 @@
 <meta charset="utf-8">
 <title>Széchenyi after sunset</title>
 <meta name="description" content="A first-person walk through the outdoor pools of Budapest's Széchenyi Bath at blue hour: yellow neo-baroque facades, statues, cast-iron lamps and steam over hot water. Floodlights throw volumetric shadows of the statue, lamps and fence into the steam, like holograms. Visitors walk, step into the water, wave at their own shadow and switch each floodlight. 3D thermal bath demo.">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#05070c">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="ui.css">
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#05070c}#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}</style>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#05070c}#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}#old{position:fixed;z-index:20;inset:auto 24px 24px;margin:0;font:16px/1.5 system-ui,sans-serif;color:#a9bcc4}
+#first{display:none}@media (pointer:coarse){#first{display:block}}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.core.js" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/meshopt_decoder.module.js" crossorigin>
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/utils/BufferGeometryUtils.js" crossorigin>
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/layout.js">
+<link rel="modulepreload" href="js/manifest.js">
+<link rel="modulepreload" href="js/lighting.js">
+<link rel="modulepreload" href="js/world.js">
+<link rel="modulepreload" href="js/fog.js">
+<link rel="modulepreload" href="js/water.js">
+<link rel="modulepreload" href="js/fountains.js">
+<link rel="modulepreload" href="js/surfaces.js">
+<link rel="modulepreload" href="js/post.js">
+<link rel="modulepreload" href="js/frame.js">
+<link rel="modulepreload" href="js/poolmap.js">
+<link rel="modulepreload" href="js/controls.js">
+<link rel="modulepreload" href="js/audio.js">
+<link rel="modulepreload" href="js/ui.js">
+<link rel="modulepreload" href="js/scene_data.js">
+<link rel="modulepreload" href="js/people.js">
+<link rel="modulepreload" href="js/evening.js">
+<link rel="modulepreload" href="js/layout_v1.js">
+<link rel="modulepreload" href="js/layout_v4.js">
+<link rel="modulepreload" href="js/local_lights.js">
+<link rel="modulepreload" href="js/visitor.js">
+<link rel="modulepreload" href="js/fog_resolve.js">
+<link rel="modulepreload" href="js/taa.js">
+<link rel="modulepreload" href="js/text.js">
+<link rel="modulepreload" href="js/scene_data_v1.js">
+<link rel="modulepreload" href="js/scene_data_v4.js">
+<link rel="modulepreload" href="js/instances_fr.js">
 </head>
 <body>
 <canvas id="view"></canvas>
-<script type="module" src="js/main.js"></script>
+<div id="first" class="ui is-touch"><div class="title"><div class="title-text"><h1><span class="line">Széchenyi</span> <span class="line">after sunset</span></h1><p class="title-intro">Steam rises from the hot water, and the shadows of the statue, a lamp and the fence hang in the air. You can walk right up to them.</p><div class="title-slot"><div class="title-bar"></div><p class="title-load">Loading the courtyard</p></div></div></div></div>
+<script>if (!(window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('importmap'))) window.OLD = 1, document.body.insertAdjacentHTML('beforeend', '<p id="old">This page needs a newer browser: iOS 16.4 or later on an iPhone, or a current Chrome, Edge, Safari or Firefox.</p>');</script>
+<script type="module" src="js/main.js" onerror="const t = document.querySelector('#first .title-load'); if (t) t.textContent = window.OLD ? '' : 'The page did not load completely. Check your connection and open it again.'"></script>
 </body>
 </html>

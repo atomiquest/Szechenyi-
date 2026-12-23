@@ -46,6 +46,7 @@ enum { ARCH = 1, SOLID = 2, FINE = 4, WATER = 8, PEOPLE = 16 };
 static struct {
   RTCDevice dev; RTCScene sc; size_t nv, nt; std::vector<float> V, N; std::vector<uint32_t> F; std::vector<float> uv, emit; std::vector<uint8_t> map, two, eg; std::vector<uint16_t> Bt; size_t base[6];
   int res[3] = {0, 0, 0}; std::vector<uint16_t> Bm[3]; int sh = 0, sw = 0; std::vector<float> sky; float skyGain = 1; V3 below{.004f, .005f, .008f};
+  int mh = 0, mw = 0; std::vector<float> skies; float under[NC] = {0};      // several skies at once, one in each group (evening.py): rows as in sky, NC channels
 } G;
 static int THREADS = 2;
 template <class F> static void par(size_t n, size_t chunk, F f) {      // work is handed out in chunks to THREADS low-priority threads
@@ -60,9 +61,13 @@ static inline V3 skyAt(V3 d) {
   int r = (int)(d.y * G.sh), c = (int)((std::atan2(d.z, d.x) / (2 * (float)M_PI) + .5f) * G.sw); r = r >= G.sh ? G.sh - 1 : r; c = c >= G.sw ? G.sw - 1 : c < 0 ? 0 : c;
   const float* s = &G.sky[(r * G.sw + c) * 3]; return V3{s[0], s[1], s[2]} * G.skyGain;
 }
+static inline const float* skiesAt(V3 d) {
+  if (d.y <= 0) return G.under; int r = (int)(d.y * G.mh), c = (int)((std::atan2(d.z, d.x) / (2 * (float)M_PI) + .5f) * G.mw); r = r >= G.mh ? G.mh - 1 : r; c = c >= G.mw ? G.mw - 1 : c < 0 ? 0 : c; return &G.skies[(r * G.mw + c) * NC];
+}
+static const uint16_t NONE[NC] = {0};
 // Radiance leaving triangle t at barycentric (u, v): half floats, NC channels
 static inline const uint16_t* leaving(size_t t, float u, float v) {
-  int m = G.map[t]; if (!m || !G.res[m]) return &G.Bt[t * NC];
+  int m = G.map[t]; if (!m || !G.res[m]) return t < G.base[1] ? NONE : &G.Bt[(t - G.base[1]) * NC];
   const float* q = &G.uv[t * 6]; float w = 1 - u - v; int R = G.res[m], x = (int)((q[0] * w + q[2] * u + q[4] * v) * R), y = (int)((q[1] * w + q[3] * u + q[5] * v) * R); x = x < 0 ? 0 : x >= R ? R - 1 : x; y = y < 0 ? 0 : y >= R ? R - 1 : y;
   return &G.Bm[m][((size_t)y * R + x) * NC];
 }
@@ -76,6 +81,7 @@ struct Sum { __m256 a, b, c;                                                    
 struct Hit { bool sky, back; float t; size_t tri; };
 static inline Hit trace(V3 o, V3 d, float tn, unsigned mask, Sum& L) {
   RTCRayHit r; r.ray = {o.x, o.y, o.z, tn, d.x, d.y, d.z, 0, 1e9f, mask, 0, 0}; r.hit.geom = r.hit.prim = ~0u; r.hit.inst[0] = ~0u; rtcIntersect1(G.sc, &r, nullptr);
+  if (r.hit.geom == ~0u && G.mh) { L.load(skiesAt(d)); return {true, false, 1e9f, 0}; }
   if (r.hit.geom == ~0u) { V3 s = skyAt(d); float f[NC] = {0}; memcpy(f + SKY, &s, 12); L.load(f); return {true, false, 1e9f, 0}; }
   size_t t = G.base[r.hit.geom] + r.hit.prim; bool back = r.hit.nx * d.x + r.hit.ny * d.y + r.hit.nz * d.z > 0;
   if (back && !G.two[t]) { L.clear(); return {false, true, r.ray.tfar, t}; }
@@ -102,15 +108,19 @@ static inline float shape(const Light& l, V3 toL, float d2, float dist) {    // 
 extern "C" {
 int lb_init(size_t nv, const float* V, const float* N, size_t nt, const uint32_t* F, const float* uv, const uint8_t* map, const uint8_t* two, const float* emit, const uint8_t* eg, const size_t* base, int threads) {
   THREADS = threads;
-  G.nv = nv; G.nt = nt; G.V.assign(V, V + nv * 3); G.V.resize(nv * 3 + 8, 0); G.N.assign(N, N + nv * 3); G.F.assign(F, F + nt * 3); G.uv.assign(uv, uv + nt * 6); G.map.assign(map, map + nt); G.two.assign(two, two + nt); G.emit.assign(emit, emit + nt * 3); G.eg.assign(eg, eg + nt); G.Bt.assign(nt * NC, 0); memcpy(G.base, base, sizeof(size_t) * 6);
-  G.dev = rtcNewDevice(("threads=" + std::to_string(threads)).c_str()); G.sc = rtcNewScene(G.dev); rtcSetSceneFlags(G.sc, 1 << 2 /* robust */);
+  G.nv = nv; G.nt = nt; G.V.assign(V, V + nv * 3); G.V.resize(nv * 3 + 8, 0); G.N.assign(N, N + nv * 3); G.F.assign(F, F + nt * 3); G.uv.assign(uv, uv + nt * 6); G.map.assign(map, map + nt); G.two.assign(two, two + nt); G.emit.assign(emit, emit + nt * 3); G.eg.assign(eg, eg + nt); G.Bt.assign((nt - base[1]) * NC, 0); memcpy(G.base, base, sizeof(size_t) * 6);      // the building keeps its light in the maps, not per triangle
+  G.dev = rtcNewDevice(("threads=" + std::to_string(threads)).c_str()); G.sc = rtcNewScene(G.dev); rtcSetSceneFlags(G.sc, 1 << 1 | 1 << 2 /* compact, robust */);
   for (int k = 0; k < 5; k++) { size_t n = base[k + 1] - base[k]; if (!n) continue; RTCGeometry g = rtcNewGeometry(G.dev, 0);
     rtcSetSharedGeometryBuffer(g, 1, 0, 0x9003, G.V.data(), 0, 12, nv); rtcSetSharedGeometryBuffer(g, 0, 0, 0x5003, G.F.data() + base[k] * 3, 0, 12, n); rtcSetGeometryMask(g, 1u << k); rtcCommitGeometry(g); rtcAttachGeometryByID(G.sc, g, k); }
   rtcCommitScene(G.sc); return rtcGetDeviceError(G.dev);
 }
 void lb_sky(int h, int w, const float* s, float gain, const float* below) { G.sh = h; G.sw = w; G.sky.assign(s, s + h * w * 3); G.skyGain = gain; G.below = P3(below); }
+// Light of several skies side by side and of nothing else: windows and water no longer glow. under: what comes from below the horizon.
+void lb_skies(int h, int w, const float* s, const float* under) { G.mh = h; G.mw = w; G.skies.assign(s, s + (size_t)h * w * NC); memcpy(G.under, under, sizeof G.under); std::fill(G.eg.begin(), G.eg.end(), 0); }
 void lb_radiance_map(int m, int res, const uint16_t* B) { G.res[m] = res; G.Bm[m].assign(B, B + (size_t)res * res * NC); }
-void lb_radiance_tri(size_t a, size_t n, const uint16_t* B) { memcpy(&G.Bt[a * NC], B, n * NC * 2); }
+void lb_radiance_tri(size_t a, size_t n, const uint16_t* B) { memcpy(&G.Bt[(a - G.base[1]) * NC], B, n * NC * 2); }
+// After the last lb_raster() nobody asks for the smooth normals any more.
+void lb_no_normals() { std::vector<float>().swap(G.N); }
 
 // Which triangle covers each lightmap texel? out: tri (-1 none), position, geometric and smooth normal, dP per texel step in u and v.
 // Only the rows r0 .. r1 - 1 are done; the arrays hold just these.

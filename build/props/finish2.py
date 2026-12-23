@@ -44,7 +44,8 @@ def light(V, F, tris, lens, occ, mid, log=print, t0=0):
 def finish(name, mat, f, lo, hi, h, tris, lens, texlens=(), maps=None, rock=None, hard=None, rockmat='marble', px=2048, kmax=230, limit=78., log=print, high=None, size=(1.15e6, .34e6), clouds=()):
     """-> kit.Part; writes site/assets/statues/<maps>_normal.jpg, _ao.jpg and v3/parts/<name>.pkl. rock: (field, lo, hi, h, triangles) of the parts without own map"""
     import view, bake, props, charts; from PIL import Image; from scipy.ndimage import distance_transform_edt, gaussian_filter; t0 = time.time()
-    if high is None: from venus import soft; V, F, g = soft(polygonise(f, lo, hi, h, chunk=400_000)); V, F = biggest(V, F, minfrac=.004); log('fine mesh %d, %.0f s' % (len(F), time.time()-t0), flush=True)
+    from venus import soft
+    if high is None: V, F, g = soft(polygonise(f, lo, hi, h, chunk=400_000)); V, F = biggest(V, F, minfrac=.004); log('fine mesh %d, %.0f s' % (len(F), time.time()-t0), flush=True)
     else: V, F, g = high
     view.scene(); mid = props.decimate(V, F, 90000)[:2]; occ = mid
     if rock: RV, RF, rg = soft(polygonise(rock[0], rock[1], rock[2], rock[3], chunk=400_000), .6); RV, RF = biggest(RV, RF, minfrac=.004); rmid = props.decimate(RV, RF, 45000)[:2]; occ = (np.concatenate([mid[0], rmid[0]]), np.concatenate([mid[1], rmid[1]+len(mid[0])])); log('rock %d, %.0f s' % (len(RF), time.time()-t0), flush=True)

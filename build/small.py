@@ -2,7 +2,7 @@
 import sys,os,io,json,base64
 from PIL import Image
 D=sys.argv[1].rstrip('/')+'/'; out={}; big=0
-KEEP=('bluenoise','signs','people_')            # needed whole from the start (data, atlases that are cut up)
+KEEP=('bluenoise','signs','people_','ev_')            # needed whole from the start (data, atlases that are cut up)
 LARGE=('pave_','gran_a','plas_a','lime_a','leda_','window_atlas','water_n','wx_')
 for d in ('tex','assets/statues'):
     for f in sorted(os.listdir(D+d)):

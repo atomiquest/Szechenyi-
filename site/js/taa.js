@@ -7,7 +7,7 @@
 //        x  distance along the view axis of the nearest surface around this pixel, so edges move with what is in front
 //        y  running mean of the encoded brightness here over about ten pictures, without the steam
 //        z  its running variance; the minus sign says: hidden or outside in the picture before, do not trust its history
-//        w  0..1 how fast the thing itself changes: 1 on water, lane ropes and spray
+//        w  0..1 how fast the thing itself changes: 1 on water, lane ropes and spray; 2 and more: somebody who walks or swims, see motionOf
 //   2. resolve (cw x ch)    reprojects the history, takes the old steam out of it and puts the new steam in, limits it to
 //        what the current samples (and the running statistics) allow, and adds the current samples weighted by their distance.
 //        rgb = linear HDR, a = weight of everything collected so far.
@@ -39,21 +39,29 @@ void main(){
   o = (textureLod(tFog, vUv - e.xy, 0.0) + textureLod(tFog, vUv + e.xy, 0.0) + textureLod(tFog, vUv + e.zy, 0.0) + textureLod(tFog, vUv - e.zy, 0.0)
     + textureLod(tFog, vUv + e.xw, 0.0) + textureLod(tFog, vUv - e.xw, 0.0) + textureLod(tFog, vUv + e.wy, 0.0) + textureLod(tFog, vUv - e.wy, 0.0) + textureLod(tFog, vUv, 0.0)) / 9.0;
 }`;
+// Guests who move (walkers.js) tell with the alpha of the scene target how far they have gone on their own since the picture before, in
+// drawn pixels: the sixteen bits of a number from 2 up count 123 x 123 steps, fine ones for slow and coarse ones for fast movements.
+const MOTION = /* glsl */`
+vec2 motionOf(float a){ uint c = (packHalf2x16(vec2(a, 0.0)) & 0xffffu) - 16384u; vec2 q = vec2(float(c % 123u), float(c / 123u)) - 61.0; return sign(q) * q * q * (32.0 / 3721.0); }
+`;
 const SAFE = /* glsl */`
 bool bad(vec3 c){ return any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f7fffffu))); }
 `;
 
-const COMPOSITE = (fogGLSL, call) => PREC + ENCODE + SAFE + fogGLSL + /* glsl */`
+const COMPOSITE = (fogGLSL, call) => PREC + ENCODE + SAFE + MOTION + fogGLSL + /* glsl */`
 in vec2 vUv;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oAux;
-uniform sampler2D tScene, tDepth, tFog, tFogAux, tPrevAux;
+#ifndef FOG_AUX
+#define FOG_AUX sampler2D
+#endif
+uniform sampler2D tScene, tDepth, tFog, tPrevAux; uniform FOG_AUX tFogAux;      // FOG_AUX: see fog_resolve.js
 uniform vec4 uSize;                       // W, H, 1/W, 1/H
 uniform vec4 uPrev;                       // size of the helper picture before (xy), 1 = usable (z), 1 = camera has not moved (w)
 uniform vec4 uWorldY;                     // height of a point: dot(uWorldY, vec4(ndc * z, z, 1))
 uniform vec2 uJitter, uNearFar;
 uniform mat4 uToPrev, uProjInv;
-uniform float uWaterTop, uRate, uShifted;
+uniform float uWaterTop, uRate, uShifted, uMovers;      // uMovers: 1 = somebody moves in this picture or the one before
 float D(ivec2 p){ return texelFetch(tDepth, clamp(p, ivec2(0), ivec2(uSize.xy) - 1), 0).r; }
 float lin(float d){ return uNearFar.x * uNearFar.y / (uNearFar.y - d * (uNearFar.y - uNearFar.x)); }
 void main(){
@@ -66,11 +74,17 @@ void main(){
   if (bad(c)) c = vec3(0.0);
   oColor = vec4(clamp(c, 0.0, 4000.0), clamp(T, 0.0, 1.0));
 
-  float d = min(d0, min(min(D(p + ivec2(-1, -1)), D(p + ivec2(1, -1))), min(D(p + ivec2(-1, 1)), D(p + ivec2(1, 1)))));
+  vec4 k = vec4(D(p + ivec2(-1, -1)), D(p + ivec2(1, -1)), D(p + ivec2(-1, 1)), D(p + ivec2(1, 1))); float d = min(d0, min(min(k.x, k.y), min(k.z, k.w)));
   float z0 = lin(d0), z = lin(d);
   vec2 ndc = (gl_FragCoord.xy - uJitter) * uSize.zw * 2.0 - 1.0;
   // Water, ropes and swimmers' waterline lie below the paving; spray lowers the alpha of the scene target.
   float moving = max(1.0 - smoothstep(uWaterTop - 0.02, uWaterTop, dot(uWorldY, vec4(ndc * z0, z0, 1.0))), clamp(1.0 - s.a, 0.0, 1.0));
+  // Somebody who moves: what is nearest decides, so his outline goes with him.
+  vec2 own = vec2(0.0); bool mover = false;
+  if (uMovers > 0.5){
+    float a = s.a; if (d < d0) a = texelFetch(tScene, clamp(p + (d == k.x ? ivec2(-1, -1) : d == k.y ? ivec2(1, -1) : d == k.z ? ivec2(-1, 1) : ivec2(1, 1)), ivec2(0), ivec2(uSize.xy) - 1), 0).a;
+    if (a >= 2.0){ mover = true; moving = a; own = motionOf(a); }
+  }
   float y = dot(bare, vec3(0.25, 0.5, 0.25)), m = y, v = 0.0;
   if (uPrev.z > 0.5){
     vec2 q = gl_FragCoord.xy; float was = z, step_ = 0.0; bool seen = true;
@@ -79,11 +93,15 @@ void main(){
       seen = pc.w > 0.0 && all(greaterThan(pv, vec2(0.0))) && all(lessThan(pv, vec2(1.0)));
       q = pv * uPrev.xy; step_ = length((pv - ndc * 0.5 - 0.5) * uSize.xy);
     }
-    vec4 a = texelFetch(tPrevAux, clamp(ivec2(q), ivec2(0), ivec2(uPrev.xy) - 1), 0);
+    q -= own; vec4 a = texelFetch(tPrevAux, clamp(ivec2(q), ivec2(0), ivec2(uPrev.xy) - 1), 0);
     bool hid = uPrev.w < 0.5 && (!seen || a.x < was * 0.93 - 0.05);     // something nearer stood here, or it was outside the picture
     // Did the two really slide past each other? When you walk, a far wall hardly moves, yet a statue in front of it uncovers a strip of it.
     float slide = step_;
     if (hid && seen){ vec4 pn = uToPrev * vec4(ndc * a.x, a.x, 1.0), pc = uToPrev * vec4(ndc * z, z, 1.0); slide = max(length((pn.xy / pn.w - pc.xy / pc.w) * 0.5 * uSize.xy) * 8.0, step_); }
+    if (uMovers > 0.5){                                              // he has come out from behind something, or somebody who was in front has gone on
+      bool him = a.w >= 2.0; vec2 went = him && !mover ? motionOf(a.w) : own;
+      if (dot(went, went) > 0.5 && (mover ? !him || a.x < z - 0.10 - 0.01 * z : him)){ hid = true; slide = 9.0; }
+    }
     if (hid && slide > 2.0) v = -1e-5;                               // certain: start again
     else { float dy = y - a.y; m = a.y + uRate * dy; v = (1.0 - uRate) * (abs(a.z) + uRate * dy * dy); if (hid) v = -v - 1e-4; }
   }
@@ -93,7 +111,7 @@ void main(){
 // Which of the 3 x 3 low-resolution neighbours are read: the four around the output pixel's centre plus the other two of the
 // cross (6), or all of them (9). s points from the nearest sample towards the output pixel.
 const TAPS = { 6: ['0,0', 's.x,0', '0,s.y', 's.x,s.y', '-s.x,0', '0,-s.y'], 9: ['0,0', '1,0', '-1,0', '0,1', '0,-1', '1,1', '-1,1', '1,-1', '-1,-1'] };
-const RESOLVE = taps => PREC + ENCODE + /* glsl */`
+const RESOLVE = taps => PREC + ENCODE + MOTION + /* glsl */`
 in vec2 vUv;
 layout(location = 0) out vec4 oHist;
 uniform sampler2D tCur, tAux, tHist, tFog, tFogPrev;
@@ -114,13 +132,14 @@ void main(){
   vec4 aux = texelFetch(tAux, ivec2(uv * uSize.xy), 0), now = texelFetch(tCur, b, 0);
 
   // ---- where this place was in the picture before
+  bool mover = aux.w >= 2.0; vec2 own = mover ? motionOf(aux.w) * ratio : vec2(0.0);       // somebody who moves on his own
   vec2 pv = uv; float n = 0.0, speed = 0.0; vec3 h = vec3(0.0);
   if (uMode.x > 0.5){
     vec4 q;
-    if (uMode.y > 0.5) q = texelFetch(tHist, ivec2(px), 0);          // standing still: the same pixel, no blur
+    if (uMode.y > 0.5 && dot(own, own) < 0.01) q = texelFetch(tHist, ivec2(px), 0);          // standing still: the same pixel, no blur
     else {
       vec2 ndc = uv * 2.0 - 1.0; vec4 pc = uToPrev * vec4(ndc * aux.x, aux.x, 1.0);
-      pv = pc.xy / pc.w * 0.5 + 0.5; speed = length((pv - uv) * uOut.xy);
+      pv = pc.xy / pc.w * 0.5 + 0.5 - own * uOut.zw; speed = length((pv - uv) * uOut.xy);
       // Catmull-Rom in five bilinear reads (Jimenez 2016): keeps the picture sharp while it is moved around
       vec2 P = pv * uOut.xy, c = floor(P - 0.5) + 0.5, g = P - c, g2 = g * g, g3 = g2 * g;
       float a = uKern.w; vec2 w0 = a * (2.0 * g2 - g3 - g), w1 = (2.0 - a) * g3 - (3.0 - a) * g2 + 1.0, w2 = (a - 2.0) * g3 + (3.0 - 2.0 * a) * g2 + a * g, w3 = a * (g3 - g2), w12 = w1 + w2;
@@ -137,7 +156,7 @@ void main(){
     float g = clamp((1.0 - now.a) / max(1.0 - f1.a, 0.004), 0.0, 1.5), gone = clamp(f1.a / max(f0.a, 0.02), 0.5, 2.0);
     h = enc(q.rgb); h += clamp(enc(max(q.rgb * (1.0 + g * (gone - 1.0)) + g * (f1.rgb - f0.rgb * gone), 0.0)) - h, -0.05, 0.05);
   }
-  float move = min(speed * 3.0, 1.0), wild = aux.w;
+  float move = min(speed * 3.0, 1.0), wild = mover ? 0.15 : aux.w;
   if (aux.z < 0.0) n *= aux.z > -5e-5 ? 0.0 : 1.0 - smoothstep(0.2, 1.2, speed);        // newly uncovered
   n = min(n, mix(uTune.x, uTune.y / (1.0 + 0.03 * speed), move)) * (1.0 - 0.85 * uMode.z);
 
@@ -157,7 +176,7 @@ void main(){
   vec3 hy = toY(h), off = hy - m1, a = abs(off) / r; float t = max(a.x, max(a.y, a.z));
   if (t > 1.0){ hy = m1 + off / t; n *= mix(1.0, 0.35, clamp((t - 1.0) * 0.5, 0.0, 1.0)); }
   float w = max(wm, 0.02), k = w / (n + w);
-  k = max(k, wild * 0.35);
+  k = max(k, wild * 0.5);                                  // water shows its own small ripples: too much of the past would smear them
   vec3 col = toRGB(mix(hy, cur, k));
   oHist = vec4(dec(clamp(col, 0.0, 0.9995)), min(n + w, 64.0));
 }`;
@@ -226,7 +245,7 @@ export class Temporal {
     const key = call + '\u0001' + fogGLSL; if (key === this.key) return this.mComp;
     this.key = key; this.mComp?.dispose(); const u = v => ({ value: v });
     return this.mComp = screenPass(COMPOSITE(fogGLSL, call), { ...this.exposureUniforms, tScene: u(null), tDepth: u(null), tFog: u(null), tFogAux: u(null), tPrevAux: u(null), uSize: u(this.size), uPrev: u(new THREE.Vector4()), uWorldY: u(this.worldY),
-      uJitter: u(FRAME.jitter), uNearFar: u(new THREE.Vector2()), uToPrev: u(this.toPrev), uProjInv: u(new THREE.Matrix4()), uWaterTop: u(this.waterTop), uRate: u(0.1), uShifted: u(1), ...extra }, { vertexShader: this.vert });
+      uJitter: u(FRAME.jitter), uNearFar: u(new THREE.Vector2()), uToPrev: u(this.toPrev), uProjInv: u(new THREE.Matrix4()), uWaterTop: u(this.waterTop), uRate: u(0.1), uShifted: u(1), uMovers: u(0), ...extra }, { vertexShader: this.vert });
   }
   resolveMaterial() {
     if (this.mRes && this.mRes.userData.taps === this.taps) return this.mRes;
@@ -239,7 +258,7 @@ export class Temporal {
   composite(draw, { scene, depth, camera, fog, fogAux, material }) {
     const from = this.low[this.flip], to = this.low[this.flip ^= 1], c = material.uniforms, none = this.noFog;
     c.tScene.value = scene; c.tDepth.value = depth; c.tFog.value = fog || none; c.tFogAux.value = fogAux || none; c.tPrevAux.value = from.textures[1];
-    c.uPrev.value.set(from.width, from.height, this.valid && this.auxValid ? 1 : 0, this.steady ? 1 : 0); c.uNearFar.value.set(camera.near, camera.far); c.uProjInv.value.copy(camera.projectionMatrixInverse); c.uWaterTop.value = this.waterTop;
+    c.uPrev.value.set(from.width, from.height, this.valid && this.auxValid ? 1 : 0, this.steady ? 1 : 0); c.uNearFar.value.set(camera.near, camera.far); c.uProjInv.value.copy(camera.projectionMatrixInverse); c.uWaterTop.value = this.waterTop; c.uMovers.value = FRAME.movers;
     draw(material, to); return to;
   }
   // Composite, then the upscaled picture (linear HDR, canvas size).

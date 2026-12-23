@@ -80,6 +80,7 @@
 .ui .act:active, .ui .act[aria-pressed="true"] { background: var(--lamp); color: #1b1207; }
 .ui .act[aria-pressed="true"] kbd { background: rgb(27 18 7 / 0.16); }
 .is-idle .act { opacity: 0.78; }
+.act.dusk span { min-width: 4.4em; font-variant-numeric: tabular-nums; } .is-idle .act.dusk[aria-pressed="true"] { opacity: 1; }
 
 /* The strip has the plan of the pools: a long basin with two round ends. */
 .views { grid-column: 1 / -1; justify-self: center; position: relative; max-width: 100%; height: 48px; display: grid; justify-items: center; }
@@ -189,23 +190,38 @@
 @media (max-width: 999px) { .has-panel .dock { display: none; } }
 
 /* ------------------------------------------------------------ touch */
+html.touch, html.touch body { overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.is-touch *, .is-touch button { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.is-touch .views-scroll, .is-touch .views-strip * { touch-action: pan-x; } .is-touch .panel, .is-touch .panel * { touch-action: pan-y; }
 .is-touch kbd { display: none; }
-.is-touch .act { padding: 0 18px; }
+.is-touch .act { padding: 0 16px; }
+.is-touch .slider input { height: 44px; } .is-touch .slider { padding-top: 2px; }
+.is-touch .slider input::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: -12px; } .is-touch .slider input::-moz-range-thumb { width: 26px; height: 26px; }
+.is-touch .views-scroll.is-long { mask-image: linear-gradient(90deg, transparent, #000 32px calc(100% - 32px), transparent); -webkit-mask-image: linear-gradient(90deg, transparent, #000 32px calc(100% - 32px), transparent); padding: 0 22px; }
+.ui .zoomed { position: absolute; left: var(--edge); top: max(16px, env(safe-area-inset-top)); min-width: 58px; height: 44px; padding: 0 14px 1px; border-radius: 22px; background: var(--plate); font-size: 15px; font-variant-numeric: tabular-nums; color: var(--lamp); }
 .stick { position: absolute; left: -52px; top: -52px; width: 104px; height: 104px; border-radius: 50%; border: 1.5px solid rgb(228 236 238 / 0.5); background: rgb(7 17 27 / 0.3); }
 .stick i { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: rgb(228 236 238 / 0.7); }
 .stick.is-fast { border-color: var(--lamp); } .stick.is-fast i { background: var(--lamp); }
-.is-touch .hints { left: 0; right: 0; top: 36%; max-width: none; padding: 0; background: none; border-radius: 0; pointer-events: none; }
-.hints .touch { grid-template-columns: 1fr 1fr; gap: 0; font-size: 15px; }
-.hints .touch li { display: block; margin: 0 12px; padding: 14px 14px 15px; border-radius: 14px; background: var(--plate); text-align: center; }
+.is-touch .hints { left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right)); top: auto; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 118px); max-width: none; padding: 0; background: none; border-radius: 0; pointer-events: none; }
+.hints .touch { grid-template-columns: 1fr 1fr; gap: 10px; font-size: 15px; line-height: 1.35; }
+.hints .touch li { display: grid; grid-template-columns: 1fr; justify-items: center; align-content: start; gap: 10px; margin: 0; padding: 14px 12px 15px; border-radius: 14px; background: var(--plate); text-align: center; text-wrap: balance; }
+.hints .touch li::before { content: ''; width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid rgb(228 236 238 / 0.55); background: radial-gradient(circle at 50% 50%, var(--steam) 0 7px, transparent 7.8px); }
+.hints .walk::before { background-position: 0 -7px; animation: pull 2.4s ease-in-out infinite; } .hints .look::before { border-color: transparent; animation: swing 2.8s ease-in-out infinite; }
+@keyframes pull { 0%, 100% { background-position: 0 0; } 45%, 70% { background-position: 0 -10px; } } @keyframes swing { 0%, 100% { transform: translateX(-16px); } 50% { transform: translateX(16px); } }
+.hints .touch .pinch { grid-column: 1 / -1; grid-template-columns: auto auto; align-items: center; justify-content: center; padding: 9px 14px 10px; } .hints .touch .pinch::before { width: 34px; height: 14px; border: 0; border-radius: 0; background: radial-gradient(circle at 5px 50%, var(--steam) 0 4px, transparent 4.8px), radial-gradient(circle at calc(100% - 5px) 50%, var(--steam) 0 4px, transparent 4.8px); animation: apart 2.4s ease-in-out infinite; }
+@keyframes apart { 0%, 100% { transform: scaleX(0.55); } 50%, 75% { transform: scaleX(1); } }
+@media (min-width: 641px) { .hints .touch { grid-template-columns: minmax(0, 280px) auto minmax(0, 280px); justify-content: space-between; } .hints .touch .look { grid-column: 3; } .hints .touch .pinch { grid-column: 2; grid-row: 1; align-self: end; } }
 
 @media (max-width: 640px) {
   .dock { grid-template-columns: minmax(0, 1fr); row-gap: 10px; left: 12px; right: 12px; }
   .acts { grid-column: 1; }
   .caption { justify-self: stretch; max-width: none; font-size: 14px; }
   .hints:not(.is-touch *) { max-width: calc(100% - 32px); top: 72px; }
-  .panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-height: min(66%, 560px); }
+  .panel { left: 8px; right: 8px; top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: min(66%, 560px); }
   .title-text { transform: translateY(-34%); }
   .title h1 { font-size: clamp(46px, 15.4vw, 96px); }
+  .is-touch .title > .credit { left: clamp(20px, 7vw, 112px); right: 20px; max-width: none; text-align: left; }
+  .is-touch .acts { gap: 6px; } .is-touch .act { padding: 0 13px; font-size: 14px; }
 }
 @media (max-width: 680px) { .views-scroll { mask-image: linear-gradient(90deg, transparent, #000 32px calc(100% - 32px), transparent); -webkit-mask-image: linear-gradient(90deg, transparent, #000 32px calc(100% - 32px), transparent); padding: 0 22px; } }
 @media (max-width: 380px) { .views-strip button { padding: 0 12px 1px; } }
@@ -219,6 +235,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .title-fog { animation: none; }
+  .title-fog { animation: none; } .hints .touch li::before { animation: none !important; }
   .ui *, .ui *::before { transition-duration: 0.01ms !important; transition-delay: 0s !important; animation-duration: 0.01ms !important; animation-delay: 0s !important; }
 }

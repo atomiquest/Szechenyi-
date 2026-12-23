@@ -29,7 +29,7 @@ Then open <http://localhost:8000>. If the page stays blank on Windows, the syste
 `python tools/serve.py` instead.
 
 The courtyard opens after about 13 MB (7 MB from a server that compresses). Statues, people, finer textures and small ornaments
-follow in the background, about 43 MB; ray tracing needs 7 MB more. three.js comes from jsDelivr and two typefaces come from
+follow in the background, about 45 MB; ray tracing needs 7 MB more, the light of other times of day 3 MB. three.js comes from jsDelivr and two typefaces come from
 Google Fonts; everything else is in `site/`.
 
 **Browser.** WebGL 2 is required. The page is developed and tested in Chromium (Chrome, Edge). Firefox 115 and Safari 16.4 or
@@ -46,16 +46,19 @@ newer have everything it uses, but nobody has tried them yet.
 | <kbd>E</kbd> | get into the water and out again (near a pool) |
 | <kbd>F</kbd> | raise your arms; your shadow in the steam does the same |
 | <kbd>1</kbd> to <kbd>9</kbd> | places in the courtyard |
-| <kbd>L</kbd> | panel: steam, wind, each floodlight, exposure, picture quality, ray tracing |
+| <kbd>N</kbd> | nightfall: 75 seconds from daylight at 15:09 to the lamps and the shadows in the steam at 16:19; again to stop |
+| <kbd>L</kbd> | panel: time of day, steam, wind, each floodlight, exposure, picture quality, ray tracing |
 | <kbd>P</kbd> | ray-traced photo: time stands still while the picture becomes clean, then you can save it |
 | <kbd>H</kbd> | show the controls |
 | <kbd>M</kbd> | sound on or off |
 | <kbd>Esc</kbd> | free the mouse; a click on the picture takes it back |
 
-On a touch screen, drag on the left half to walk and on the right half to look around.
+On a touch screen, drag on the left half to walk and on the right half to look around; two fingers look closer. Phones load
+lighter models and pictures (about 6 MB before the start, 14 MB in all, compressed) and draw a simpler picture. No real phone has
+been tried yet.
 
 The address can choose the quality for a start: `?q=low`, `medium`, `high` or `max`, and `rt=off`, `reflections` or `full` for ray
-tracing, for example `?q=high&rt=off`.
+tracing, for example `?q=high&rt=off`. `?time=15:40` opens the courtyard at another time of day.
 
 ## Laptops with two graphics cards
 
@@ -89,15 +92,26 @@ ray-traced photo nothing is filtered: pictures are averaged until the result is 
 **Sharpness.** The scene is drawn smaller than the screen and with a slightly different offset each time. Together with the
 pictures before it, this makes a sharp picture at full size (`js/taa.js`).
 
+**Nightfall.** The courtyard can be seen at any time between 15:09 and 17:30. The baked light is split into layers (sky, lamps,
+windows, pools, the floodlights' bounce) that the graphics card mixes anew whenever the clock moves; windows, globe lamps, fairy
+lights, pool lamps and at last the floodlights come on one after another, each floodlight striking dim and red and warming up
+(`js/evening.js`, `js/light_layers.js`). At 16:19, the hour of the photographs, the original maps are used unchanged.
+
+**Guests.** About 160 bathers stand and sit where bathers do. Nine more move: a couple strolls, people hurry in bathrobes, one
+wades through the hot pool, three swim their lanes. Their poses come from a small gait and stroke model, one skeleton texture
+for all (`js/walkers.js`, `js/gait.js`, `js/swim.js`); they give way to each other and to you, and their shadows walk through
+the steam.
+
 **Baked light.** Light that never changes is computed beforehand. It is stored in lightmaps for the ground and the walls, traced
 on a graphics card with the page's own ray tracer, and in a 3D grid for everything that stands free or moves, made with a small
 path tracer on top of Embree.
 
 **Models and textures.** Nothing was modelled or painted by hand. Python scripts build the architecture and the objects, and
 scripts in C and NumPy compute the textures. The statues are sculpted by scripts too: posed bodies and heads from free scans and
-from MakeHuman, joined with cloth, rock, waves and dolphins that are pure mathematics. Poses and positions follow photographs of
-the real groups; sides that no photograph shows are invented, and the statue of the leisure pool, opposite Leda, was made after a
-written description only. See [build/README.md](build/README.md).
+from MakeHuman, joined with cloth, rock, waves and dolphins that are pure mathematics. Leda was fitted to photographs from
+fourteen sides until her outline agreed with them to half a percent of her height; the groups of the cascade follow photographs
+as well, and what no photograph shows is invented. The statue of the leisure pool is an invented Hygieia: the real one there,
+Ferenc Medgyessy's "Woman with a Jug" of 1927, is still protected and is not reproduced. See [build/README.md](build/README.md).
 
 **The plan.** Buildings, pools, lamps and trees stand where they stand in the real courtyard, mostly to within half a metre.
 The outline comes from OpenStreetMap; heights and positions were measured on a photogrammetry scan and in photographs.
@@ -115,6 +129,9 @@ site/     the page itself; only this folder is published
             water.js, fountains.js      water
             taa.js, post.js             sharpness, exposure, glow
             people.js, audio.js         guests, sound
+            walkers.js, gait.js, swim.js, routes.js, splash.js    guests that walk and swim
+            evening.js, light_layers.js time of day, nightfall
+            phone.js                    what phones do differently
             controls.js, ui.js, text.js walking, title and panel, all words
             layout*.js, scene_data*.js  the plan; viewpoints, people, objects
             rt/                         ray tracing and photo mode
@@ -133,6 +150,9 @@ once: Settings > Pages > Source: GitHub Actions.
 This work is based on "Széchenyi Gyógyfürdő" (https://sketchfab.com/3d-models/szechenyi-gyogyfurdo-f8d37d8b04ab47b49c9c52f71fff3d5b)
 by szendefikft (https://sketchfab.com/szendefikft) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/).
 The scan was used to measure the building. None of its geometry and none of its pictures is part of the page.
+
+The statues follow real ones: Leda and the Swan by Dezső Lányi (1879-1951) and Venus with the dolphin groups by János Horvay
+(1874-1944), unveiled in 1927.
 
 | What | From | Licence |
 | --- | --- | --- |

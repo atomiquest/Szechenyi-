@@ -30,7 +30,7 @@ import * as THREE from 'three';
 import { FRAME } from '../frame.js';
 import { LIGHT_GLSL, PATCHED, RT_UNIFORMS, SHADOW_LAYER, patchMaterial } from '../lighting.js';
 import { localLights } from '../local_lights.js';
-import { passes, OCT_GLSL, RT_VERT, LAMP_N, FOLK_N } from './rays.glsl.js';
+import { passes, OCT_GLSL, RT_VERT, LAMP_N, FOLK_N, MOVING_N } from './rays.glsl.js';
 
 const CLS = { none: 0, baked: 1, other: 2, metal: 3, glass: 4 };
 const LEVEL = { off: 0, reflections: 1, full: 2 };
@@ -88,6 +88,8 @@ class Twins {
     return t;
   }
   use(list) { const o = this.objects; for (let i = 0; i < o.length; i++) o[i].material = list[i]; }
+  // light_layers.js puts other lightmaps into the originals, evening.js gives paint and stone their colours by day.
+  relight() { for (const [m, t] of this.made) for (const k of ['pre', 1, 2]) { const q = t[k]; if (m.lightMap && q?.lightMap) { q.lightMap = m.lightMap; q.lightMapIntensity = m.lightMapIntensity; } if (k !== 'pre' && m.color) q?.color?.copy(m.color); } }
   // What has to be compiled for a level: all copies for the forward pass, all for the prepass.
   wanted(n) { return [this.base.map(m => { const t = this.made.get(m); return t.known ? t[n] ||= this.forward(m, n) : m; }), this.base.map(m => this.made.get(m).pre)]; }
   // The driver is done. A copy that it refuses is given up: that thing keeps its ordinary look. why: material -> message or nothing
@@ -107,7 +109,7 @@ export class RayTracing {
     this.quality = 'off'; this.ready = false; this.built = {}; this.W = this.H = 0; this.fresh = true; this.frame = 0; this.quick = 0; this.maxRough = 0.72;
     this.params = { scale: 0.5, reach: [5, 5, 0.5, 0.35], photoFar: 12, clampDiffuse: 6, clampMirror: 24, faint: 0.004, floods: [42, 0.03], steps: 4, moving: [40, 24], still: 255, water: 'photo' };   // scale: size of the real-time buffers; reach: see uReach in rays.glsl.js; steps of the spatial filter
     this.uniforms = RT_UNIFORMS; this.lights = lights || localLights(lighting.layout);
-    this.twins = new Twins(scene, lighting);
+    this.twins = new Twins(scene, lighting); this.lit = 0;      // lit: version of the light (js/light_layers.js) that the traced scene shows, 0 = as at 16:19
     this.cam = new THREE.PerspectiveCamera(); this.cam.matrixAutoUpdate = this.cam.matrixWorldAutoUpdate = false;
 
     this.sparse = { value: 1 };                     // 1: real time saves rays where little changes; 0: photo mode
@@ -121,7 +123,7 @@ export class RayTracing {
       spec: ray(S.spec, { uSalt: { value: salt(0, 0) }, uShared: n(1) }),
       diff: ray(S.diff, { uSalt: { value: salt(47, 19) }, uReach: v(V4), uFolk: { value: vec4s(FOLK_N) }, uFolkN: n(), uTurn: n() }),
       lamps: ray(S.lamps, { uSalt: { value: salt(83, 101) }, uFloodR: { value: lighting.spots.map(q => q.id === 'fence' ? 0.025 : q.id === 'leda' ? 0.125 : 0.16) }, uFloodStop: { value: lighting.spots.map(q => q.near) }, uNear: { value: salt(id('fence'), id('leda')) }, uReachF: n(), uDim: n(), uRayN: n(3), uFaint: n(0) }),
-      temporal: pass(S.temporal, { ...view, tD: n(null), tS: n(null), tX: n(null), hD: n(null), hS: n(null), hX: n(null), hM: n(null), hGuide: n(null), uPrevVP: v(THREE.Matrix4), uPrevEye: v(V3), uPrevR: v(THREE.Matrix3), uPrevPrj: v(V4), uHist: v(V4), uSparse: this.sparse }),
+      temporal: pass(S.temporal, { ...view, tD: n(null), tS: n(null), tX: n(null), hD: n(null), hS: n(null), hX: n(null), hM: n(null), hGuide: n(null), uPrevVP: v(THREE.Matrix4), uPrevEye: v(V3), uPrevR: v(THREE.Matrix3), uPrevPrj: v(V4), uHist: v(V4), uMoving: { value: vec4s(MOVING_N) }, uMovingN: n(0), uSparse: this.sparse }),
       plain: pass(S.plain, { ...view, tD: n(null), tS: n(null), tX: n(null) }),
     };
     const blur = defines => pass(S.atrous, { ...view, tD: n(null), tS: n(null), tX: n(null), tV: n(null), uStep: n(1), uPixel: n(0.001) }, defines);
@@ -205,7 +207,7 @@ export class RayTracing {
     if (!this.active || !this.W || this.still) return;
     const w = Math.max(8, Math.ceil(this.W * this.params.scale)), h = Math.max(8, Math.ceil(this.H * this.params.scale)), full = this.quality === 'full';
     if (!this.live || this.live.w !== w || this.live.h !== h) { disposeSet(this.live); this.live = this.makeSet(w, h, true); this.fresh = true; }
-    const B = this.live, state = this.keep(), P = this.params, m = this.m; B.flip ^= 1; this.frame++;
+    const B = this.live, state = this.keep(), P = this.params, m = this.m, drift = this.follow(); B.flip ^= 1; this.frame++;
     this.setCamera(camera, true, w, h); this.twins.scale.value = w / this.W;
     const guide = B.guide[B.flip], old = B.guide[B.flip ^ 1], hist = B.hist[B.flip], past = B.hist[B.flip ^ 1];
     this.drawGuide(guide);
@@ -215,11 +217,12 @@ export class RayTracing {
     this.clear(B.raw); this.draw(m.spec, B.raw); if (full) { this.draw(m.diff, B.raw); this.draw(m.lamps, B.raw); }
 
     // how much of the past may be kept
-    const same = !this.fresh && maxDiff(this.vp, this.prev.vp) < 1e-6, sig = this.signature(); if (sig !== this.sig) { if (this.sig !== undefined) { this.quick = 24; if (this.look) this.rtScene.capture(renderer, this.look); } this.sig = sig; }   // a light was switched
-    const u = m.temporal.uniforms, cap = this.quick > 0 ? 6 : Infinity; if (this.quick > 0) this.quick--;
+    const same = !this.fresh && maxDiff(this.vp, this.prev.vp) < 1e-6, sig = this.signature(); if (sig !== this.sig) { if (this.sig !== undefined && !drift) { this.quick = 24; if (this.look) this.rtScene.capture(renderer, this.look); } this.sig = sig; }   // a light was switched
+    const u = m.temporal.uniforms, cap = this.quick > 0 ? 6 : this.slow > 0 ? 24 : Infinity; if (this.quick > 0) this.quick--; if (this.slow > 0) this.slow--;
     u.uHist.value.set(Math.min(same ? P.still : P.moving[0], cap), Math.min(same ? P.still : P.moving[1], cap), same ? 1 : 0, this.fresh ? 0 : 1);
     bind(u, B.raw.textures, 'tD', 'tS', 'tX'); bind(u, past.textures, 'hD', 'hS', 'hX', 'hM'); u.hGuide.value = old.textures[0];
     u.uPrevVP.value.copy(this.prev.vp); u.uPrevEye.value.copy(this.prev.eye); u.uPrevR.value.copy(this.prev.r); u.uPrevPrj.value.copy(this.prev.prj);
+    const about = this.lighting.walking || []; u.uMovingN.value = Math.min(about.length, MOVING_N); for (let i = 0; i < u.uMovingN.value; i++) u.uMoving.value[i].copy(about[i]);      // guests who move (walkers.js)
     this.draw(m.temporal, hist);
 
     const n = Math.max(2, P.steps), pixel = 2 * this.view.uPrj.value.y / h; let src = hist;
@@ -240,7 +243,7 @@ export class RayTracing {
   end() { if (this.active) this.twins.use(this.twins.base); }
 
   // ---- photo mode (photo.js): the same rays at full size, one sample per call, nothing filtered. The work is cut into pieces.
-  photoStart(w, h) { this.photoEnd(); if (!this.pools) this.buildPools(); this.still = this.makeSet(w, h, false); if (this.look) this.rtScene.updateSky(this.renderer); }        // build(2) must have finished
+  photoStart(w, h) { this.photoEnd(); if (this.lit || this.lighting.lightVersion || this.lighting.evening?.away) this.follow(true); if (!this.pools) this.buildPools(); this.still = this.makeSet(w, h, false); if (this.look) this.rtScene.updateSky(this.renderer); }        // build(2) must have finished
   photoEnd() { if (!this.still) return; disposeSet(this.still); this.still = null; this.fresh = true; this.rays.uAll.value = 0; }
   photoGuide(camera, sample) {
     const B = this.still, s = this.keep(), m = this.m, P = this.params; this.setCamera(camera, false, B.w, B.h); this.twins.scale.value = 1; this.drawGuide(B.guide[0]);
@@ -282,9 +285,17 @@ export class RayTracing {
     else { m.spec.uniforms.uSeq.value.set(at(5, 0), at(6, 0), at(7, 0), at(8, 0)); m.diff.uniforms.uSeq.value.copy(m.spec.uniforms.uSeq.value); m.lamps.uniforms.uSeq.value.copy(m.spec.uniforms.uSeq.value); }
     this.rays.uFrameNo.value = n % 1024;
   }
+  // Another time of day (js/evening.js): lamps, whatever glows, the light at the hit points, sky and pools of the traced scene go along. all: and the
+  // surrounding light at once. Says whether the light is only drifting: then the pictures of the past fade out within half a second and nothing starts anew.
+  follow(all = false) {
+    const L = this.lighting, v = L.lightVersion || 0, e = L.evening; if (v === this.lit && e?.crude === this.crude && !all) return this.slow > 0; const was = this.level0, first = !was; this.lit = v; this.crude = e?.crude;      // crude: the stand-in until light_layers.js has arrived
+    this.twins.relight(); this.rtScene.relight(this.renderer, e?.glow); this.pickLights(this.view.uEye.value);
+    const t = performance.now(), around = all || first || t - (this.asked || 0) > 400; if (around) this.asked = t; if (this.look) this.rtScene.capture(this.renderer, this.look, { around, wait: all || first }); this.slow = 24; const now = this.level0 = [L.uniforms.uEnvRef.value, ...L.uniforms.uSpotCol.value.map(c => c.x)], top = Math.max(...now, 1e-3);
+    return !first && !!was && now.every((x, i) => Math.abs(x - was[i]) < 0.12 * Math.max(x, was[i], i ? 0.3 * top : 0));
+  }
   pickLights(eye) {                                // the strongest ones here, if there are too many
-    const k = q => q.color[0] / (4 + eye.distanceToSquared(_v.fromArray(q.pos))), L = this.lights.length > LAMP_N ? [...this.lights].sort((a, b) => k(b) - k(a)).slice(0, LAMP_N) : this.lights, u = this.rays, g = this.lighting.uniforms.uLampGain?.value ?? 1;
-    L.forEach((q, i) => { u.uLamp.value[i].set(...q.pos, q.r); u.uLampI.value[i].set(...q.color.map(c => c * g), 0); }); u.uLampN.value = L.length;
+    const k = q => q.color[0] / (4 + eye.distanceToSquared(_v.fromArray(q.pos))), L = this.lights.length > LAMP_N ? [...this.lights].sort((a, b) => k(b) - k(a)).slice(0, LAMP_N) : this.lights, u = this.rays, g = this.lighting.uniforms.uLampGain?.value ?? 1, e = this.lighting.evening, f = e?.glow.globes ?? 1;
+    L.forEach((q, i) => { const on = e ? e.lampOn(q.pos[0], q.pos[2]) : 1; u.uLamp.value[i].set(...q.pos, q.r); u.uLampI.value[i].set(...q.color.map(c => c * g * f * on), on); }); u.uLampN.value = L.length;      // w: is it switched on?
   }
   // A ball around everybody. One person can be drawn by several meshes (body, hair, simple shapes for the distance and for shadows).
   findPeople() {
@@ -298,7 +309,7 @@ export class RayTracing {
     }); this.people = [...seen.values()];
   }
   pickPeople(eye, far) {                           // those near enough for the shadow at their feet to be seen
-    const u = this.m.diff.uniforms; let k = 0; for (const q of this.people) if (k < FOLK_N && Math.hypot(q.x - eye.x, q.y - eye.y, q.z - eye.z) < far + q.w) u.uFolk.value[k++].copy(q); u.uFolkN.value = k;
+    const u = this.m.diff.uniforms, d = q => (q.x - eye.x) ** 2 + (q.z - eye.z) ** 2, all = this.people.length > FOLK_N ? [...this.people].sort((a, b) => d(a) - d(b)) : this.people; let k = 0; for (const l of [this.lighting.walking || [], all]) for (const q of l) if (k < FOLK_N && Math.hypot(q.x - eye.x, q.y - eye.y, q.z - eye.z) < far + q.w) u.uFolk.value[k++].copy(q); u.uFolkN.value = k;
   }
   // Rays per pixel of the ray tracing buffers in the last picture (reads the card back: for tests only).
   count() { const B = this.live, t = B.raw, a = new Uint16Array(B.w * B.h * 4); this.renderer.readRenderTargetPixels(t, 0, 0, B.w, B.h, a, undefined, 2); let n = 0; for (let i = 2; i < a.length; i += 4) n += THREE.DataUtils.fromHalfFloat(a[i]); return n / (B.w * B.h); }

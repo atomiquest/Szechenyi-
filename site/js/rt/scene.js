@@ -2,12 +2,13 @@
 //
 //   const rt = await RtScene.load(loader, renderer, lighting, layout, { world, onProgress });   world: what buildWorld() returned (its materials give the colours)
 //   rt.capture(renderer, { scene, sky, water });                                after the environment has been baked; again when lights are switched
+//   rt.relight(renderer, glow);                                                 when the clock has changed the light: lightmaps of the materials, brightness of whatever glows (js/evening.js)
 //   material.uniforms = { ...lighting.uniforms, ...rt.uniforms, ... }
 //
 // The file (about 7 MB) is only fetched when load() is called. Nothing here runs per frame, except updateSky() now and then.
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { unpackScene, GRID, RT_MAT, MAT_N, FIRST_BAKED, FIRST_GROUND } from './unpack.js';
+import { unpackScene, GRID, RT_MAT, MAT_OF, MAT_N, FIRST_BAKED, FIRST_GROUND } from './unpack.js';
 import { paintBuilding, paintProps, paintWindows } from './skin.js';
 import { RT_KIND, SKY_SIZE, POOL_ROWS, POOL_MAP } from './trace.glsl.js';
 
@@ -32,6 +33,7 @@ export class RtScene {
     if (JSON.stringify(file.grid) !== JSON.stringify(GRID)) throw new Error(url + ' belongs to another version of unpack.js: run build/rt/build.sh');
     const s = unpackScene(bytes, MeshoptDecoder, file.names);
     if (world) try { await paintProps(renderer, world.root, s, file.names, loader, rt._own); } catch (e) { console.warn('ray tracing: colours of the props', e); }
+    rt._paneAt = lighting?.evening?.glow.windows || 1;                          // painted by their own material, as bright as they are now
     try { rt.panes = await paintWindows(renderer, world?.root, s, file.names); } catch (e) { console.warn('ray tracing: light of the windows', e); await paintWindows(renderer, null, s, file.names); }
     const t = new THREE.DataTexture(s.data, s.width, s.height, THREE.RGBAIntegerFormat, THREE.UnsignedIntType); t.internalFormat = 'RGBA32UI'; t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false; t.unpackAlignment = 4; t.needsUpdate = true;
     renderer.initTexture(t); rt._own.push(t); u.uRtScene.value = t; u.uRtAt.value.set(s.triangles, s.corners, s.vertices); rt.info = { ...s.count, stack: s.stack };
@@ -46,18 +48,32 @@ export class RtScene {
     const u = this.uniforms, rows = u.uRtMat.value, soft = /swiftshader|llvmpipe|software/i.test(gpuName(renderer)), size = Math.min(atlas || (soft ? 512 : loader.maxSize < 4096 ? 1024 : 2048), renderer.capabilities.maxTextureSize);
     for (const [k, id] of Object.entries(RT_MAT)) {
       const kind = id === RT_MAT.lampGlobe || id === RT_MAT.floodLens || id === RT_MAT.fairy ? RT_KIND.emitter : id === RT_MAT.window ? RT_KIND.window : RT_KIND.surface;
-      rows[id * 2].w = SHEEN[k] ?? 0; rows[id * 2 + 1].set(ROUGH[k] ?? 0.5, METAL[k] ?? 0, kind, id >= FIRST_GROUND ? 0 : id >= FIRST_BAKED ? 1 : -1);
+      rows[id * 2].set(1, 1, 1, SHEEN[k] ?? 0); rows[id * 2 + 1].set(ROUGH[k] ?? 0.5, METAL[k] ?? 0, kind, id >= FIRST_GROUND ? 0 : id >= FIRST_BAKED ? 1 : -1);
     }
     const colour = (id, key, c) => { const m = world?.root && findMaterial(world.root, key); rows[id * 2].set(...(m?.color ? [m.color.r, m.color.g, m.color.b] : c), 0); };
-    rows[RT_MAT.lampGlobe * 2].set(...LAMP_RADIANCE, 0); colour(RT_MAT.floodLens, 'walls:flood_lens', [60, 48, 25.2]); colour(RT_MAT.fairy, 'prop:fairy', [5, 2.8, 1.1]);
+    rows[RT_MAT.lampGlobe * 2].set(...LAMP_RADIANCE, 0); colour(RT_MAT.floodLens, 'walls:flood_lens', [60, 48, 25.2]); colour(RT_MAT.fairy, 'prop:fairy', [5, 2.8, 1.1]); 
+    this._glow = Object.fromEntries(['lampGlobe', 'floodLens', 'fairy', 'window'].map(k => [k, rows[RT_MAT[k] * 2].clone()]));
     const wall = world?.root && findMaterial(world.root, 'walls:plaster_yellow'), ground = world?.root && findMaterial(world.root, 'ground:cobble');
-    const lights = await Promise.all([ground?.lightMap || loader.tex('tex/lm_ground.webp', { srgb: true, repeat: false, aniso: 1 }), wall?.lightMap || loader.tex('tex/lm_walls.webp', { srgb: true, repeat: false, aniso: 1 })]); u.uRtLmScale.value = wall?.lightMapIntensity || 8;
+    const lights = await Promise.all([ground?.lightMap || loader.tex('tex/lm_ground.webp', { srgb: true, repeat: false, aniso: 1 }), wall?.lightMap || loader.tex('tex/lm_walls.webp', { srgb: true, repeat: false, aniso: 1 })]); this._lights = () => [ground?.lightMap || lights[0], wall?.lightMap || lights[1], wall?.lightMapIntensity || 8];
 
     const Lm = new THREE.WebGLArrayRenderTarget(LM, LM, 2, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter }); Lm.texture.name = 'rtLightmaps'; this._own.push(Lm);
-    const copy = new THREE.ShaderMaterial({ vertexShader: FULL, depthTest: false, depthWrite: false, uniforms: { a: { value: null }, k: { value: 0 } }, fragmentShader: 'uniform sampler2D a; uniform float k; varying vec2 q; void main(){ gl_FragColor = vec4(textureLod(a, q, k).rgb, 1.0); }' });
-    lights.forEach((t, i) => { copy.uniforms.a.value = t; copy.uniforms.k.value = Math.max(0, Math.log2((t.image?.width || LM) / LM)); paint(renderer, Lm, copy, i); }); copy.dispose(); u.uRtLight.value = Lm.texture;
+    this._copy = new THREE.ShaderMaterial({ vertexShader: FULL, depthTest: false, depthWrite: false, uniforms: { a: { value: null }, k: { value: 0 } }, fragmentShader: 'uniform sampler2D a; uniform float k; varying vec2 q; void main(){ gl_FragColor = vec4(textureLod(a, q, k).rgb, 1.0); }' });
+    this._own.push(this._copy); this._light = Lm; this.copyLight(renderer);
+    this._paint = Object.entries(MAT_OF).map(([name, k]) => { const m = RT_MAT[k] >= FIRST_BAKED && world?.root && findMaterial(world.root, name); return m?.color && [m, m.color.clone(), rows[RT_MAT[k] * 2]]; }).filter(Boolean);      // the colours that the building is painted with
     u.uRtTex.value = await paintBuilding(renderer, world?.root || new THREE.Group(), size, this._own, (t, m, l) => paint(renderer, t, m, l), FULL);
     const d = file.texels || [0.012, 0.011]; u.uRtTexel.value.set(d[0] * size, d[1] * size, d[0] * LM, d[1] * LM);
+  }
+
+  // The lightmaps of the materials, in the size that rays need.
+  copyLight(renderer) {
+    const [ground, walls, scale] = this._lights(), c = this._copy.uniforms; [ground, walls].forEach((t, i) => { c.a.value = t; c.k.value = Math.max(0, Math.log2((t.image?.width || LM) / LM)); paint(renderer, this._light, this._copy, i); }); c.a.value = null;
+    this.uniforms.uRtLight.value = this._light.texture; this.uniforms.uRtLmScale.value = scale;
+  }
+  // glow: factors against the picture of 16:19 { globes, lenses, fairy, windows }, from js/evening.js
+  relight(renderer, glow = {}) {
+    this.copyLight(renderer); const rows = this.uniforms.uRtMat.value, put = (k, f = 1) => { const a = this._glow[k], b = rows[RT_MAT[k] * 2]; b.set(a.x * f, a.y * f, a.z * f, b.w); };
+    put('lampGlobe', glow.globes); put('floodLens', glow.lenses); put('fairy', glow.fairy); put('window', (glow.windows ?? 1) / this._paneAt); this.scaleEnv();
+    for (const [m, c, row] of this._paint) row.set(...['r', 'g', 'b'].map(k => c[k] > 0 ? m.color[k] / c[k] : 1), row.w);      // paint and stone look different by day
   }
 
   // sky: the mesh from buildSky(). Its own shader is drawn into a small map of the upper half space.
@@ -73,7 +89,8 @@ export class RtScene {
   updateSky(renderer) { this.map.viewport.set(0, 0, SKY_SIZE, SKY_SIZE); this.map.scissor.set(0, 0, SKY_SIZE, SKY_SIZE); this.map.scissorTest = true; draw(renderer, this.map, this._sky, CAM); this.map.scissorTest = false; }
 
   // What only the running page knows: the pools as their own shader paints them, the surrounding light of the raster materials, the sky.
-  capture(renderer, { scene = null, sky = null, water = null } = {}) {
+  // around: the surrounding light as well. That one reads the card back; the clock asks for it with wait = false, then it arrives a moment later.
+  capture(renderer, { scene = null, sky = null, water = null } = {}, { around = true, wait = true } = {}) {
     if (sky && sky.material.fragmentShader !== this._skyMat.fragmentShader) this.setSky(sky); else if (sky) this._skyMat.uniforms = sky.material.uniforms;
     this.updateSky(renderer);
     if (water?.object) {
@@ -85,16 +102,18 @@ export class RtScene {
       this.map.viewport.set(0, SKY_SIZE, SKY_SIZE, POOL_ROWS); this.map.scissor.copy(this.map.viewport); this.map.scissorTest = true; draw(renderer, this.map, g, cam); this.map.scissorTest = false;
       for (const [o, c, s] of cull) { o.frustumCulled = c; o.material.side = s; } if (info) info.w = on;
     }
-    const env = scene?.environment; if (env?.isTexture && env.mapping === THREE.CubeUVReflectionMapping) {
-      const h = env.image?.height || 1024, mip = Math.log2(h) - 2, t = new THREE.WebGLRenderTarget(6, 1, { type: THREE.FloatType, depthBuffer: false }), px = new Float32Array(24);
-      const m = new THREE.ShaderMaterial({ vertexShader: FULL, depthTest: false, depthWrite: false, uniforms: { e: { value: env } }, defines: { ENVMAP_TYPE_CUBE_UV: 1, CUBEUV_TEXEL_WIDTH: (1 / (3 * Math.max(2 ** mip, 112))).toFixed(10), CUBEUV_TEXEL_HEIGHT: (1 / h).toFixed(10), CUBEUV_MAX_MIP: mip.toFixed(1) },
-        fragmentShader: `#include <common>\n#include <cube_uv_reflection_fragment>\nuniform sampler2D e; void main(){ int i = int(gl_FragCoord.x); vec3 n = vec3(0.0); float s = (i & 1) == 0 ? 1.0 : -1.0; if (i < 2) n.x = s; else if (i < 4) n.y = s; else n.z = s; gl_FragColor = vec4(PI * textureCubeUV(e, n, 1.0).rgb, 1.0); }` });
-      paint(renderer, t, m); renderer.readRenderTargetPixels(t, 0, 0, 6, 1, px); t.dispose(); m.dispose();
-      const k = scene.environmentIntensity ?? 1; this.uniforms.uRtEnv.value.forEach((v, i) => { if (Number.isFinite(px[i * 4])) v.set(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]).multiplyScalar(k); });
+    const env = scene?.environment; this._scene = scene || this._scene; if (around && env?.isTexture && env.mapping === THREE.CubeUVReflectionMapping && !(this._reading && !wait)) {
+      const h = env.image?.height || 1024, mip = Math.log2(h) - 2, px = new Float32Array(24), t = this._envTarget ||= (() => { const t = new THREE.WebGLRenderTarget(6, 1, { type: THREE.FloatType, depthBuffer: false }); this._own.push(t); return t; })();
+      if (this._envSize !== h) { this._envMat?.dispose(); this._envSize = h; this._envMat = new THREE.ShaderMaterial({ vertexShader: FULL, depthTest: false, depthWrite: false, uniforms: { e: { value: null } }, defines: { ENVMAP_TYPE_CUBE_UV: 1, CUBEUV_TEXEL_WIDTH: (1 / (3 * Math.max(2 ** mip, 112))).toFixed(10), CUBEUV_TEXEL_HEIGHT: (1 / h).toFixed(10), CUBEUV_MAX_MIP: mip.toFixed(1) },
+        fragmentShader: `#include <common>\n#include <cube_uv_reflection_fragment>\nuniform sampler2D e; void main(){ int i = int(gl_FragCoord.x); vec3 n = vec3(0.0); float s = (i & 1) == 0 ? 1.0 : -1.0; if (i < 2) n.x = s; else if (i < 4) n.y = s; else n.z = s; gl_FragColor = vec4(PI * textureCubeUV(e, n, 1.0).rgb, 1.0); }` }); }
+      const m = this._envMat; m.uniforms.e.value = env; const take = () => { this._env ||= this.uniforms.uRtEnv.value.map(() => new THREE.Vector3()); this._env.forEach((v, i) => { if (Number.isFinite(px[i * 4])) v.set(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]); }); this.scaleEnv(); };
+      paint(renderer, t, m); if (wait) { renderer.readRenderTargetPixels(t, 0, 0, 6, 1, px); take(); } else { this._reading = true; renderer.readRenderTargetPixelsAsync(t, 0, 0, 6, 1, px).then(take).catch(() => {}).finally(() => { this._reading = false; }); }
     }
   }
 
-  dispose() { for (const o of this._own) o.dispose(); this._skyMat?.dispose(); this._skyGeo?.dispose(); this._own.length = 0; this.ready = false; for (const k of ['uRtScene', 'uRtTex', 'uRtLight', 'uRtSky']) this.uniforms[k].value = null; }
+  scaleEnv() { if (this._env) this.uniforms.uRtEnv.value.forEach((v, i) => v.copy(this._env[i]).multiplyScalar(this._scene?.environmentIntensity ?? 1)); }
+
+  dispose() { for (const o of this._own) o.dispose(); this._skyMat?.dispose(); this._skyGeo?.dispose(); this._envMat?.dispose(); this._own.length = 0; this.ready = false; for (const k of ['uRtScene', 'uRtTex', 'uRtLight', 'uRtSky']) this.uniforms[k].value = null; }
 }
 
 // ------------------------------------------------------------------ helpers

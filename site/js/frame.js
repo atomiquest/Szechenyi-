@@ -9,6 +9,7 @@ export const FRAME = {
   prevViewProj: new THREE.Matrix4(),     // of the picture before, without the jitter
   still: 0,                              // seconds since the camera or a setting last changed
   mipBias: 0,                            // added to the texture level when the picture is drawn smaller than the screen
+  movers: 0,                             // 1 = somebody who walks or swims is in this picture or was in the one before (walkers.js, taa.js)
   photo: false,                          // photo mode: time stands still and pictures are averaged
 };
 export const FRAME_UNIFORMS = {          // shared by reference: put these objects into a material's uniforms

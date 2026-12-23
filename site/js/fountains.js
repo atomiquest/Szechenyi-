@@ -14,19 +14,22 @@
 //
 // Local frame of a fountain: x straight out over the pool, y up, z sideways, origin in the middle of the slot's circle.
 import * as THREE from 'three';
+import LAYOUT from './layout.js';
 import { LIGHT_GLSL, SPOT_N } from './lighting.js';
 
 const G = 9.81;
 const f = x => { const s = String(+(+x).toFixed(5)); return /[.e]/.test(s) ? s : s + '.0'; };   // number -> GLSL float
 
-// Measured in photographs (camera solved against the scan of the bath). half: half the opening angle, v: speed of the
-// lowest and of the highest skin, e: their elevation, tilt: the slot is not quite level, one side flies a little higher.
-export const FAN = { half: 1.36, v0: 6.3, v1: 7.8, e0: -0.07, e1: 0.16, tilt: 0.07 };
+// Measured in photographs (camera solved against the scan of the bath). half: half the opening angle, reach: metres from the axis of the drum
+// at which the lowest and the highest skin come down, e: their elevation at the slot, tilt: the slot is not quite level, one side flies a little higher.
+// v0, v1: their speeds follow from that and from the place of the slot (metres per second).
+export const FAN = { half: 1.36, reach: [4.05, 6.14], v0: 6.3, v1: 7.8, e0: -0.07, e1: 0.16, tilt: 0.07 };
 // The lip is a round lobe before the drum. off: from the axis of the drum to the middle of the lobe, r: radius of the slot below it, y: its height.
 const lip = L => { const p = L.platform, h = L.statues.find(s => /thermal/.test(s.node)).pedestal_h, [off, r, y] = p ? p.lip || [0.70, 0.37, h - 0.34] : [1.22, 0.64, h - 0.50]; return { off, r, y }; };
 export const fans = L => { const q = lip(L); return L.statues.filter(s => /thermal|leisure/.test(s.node)).map(s => ({ x: s.x + Math.sign(s.x) * q.off, y: q.y, z: s.z, side: Math.sign(s.x), r: q.r })); };
 // Distance from the middle of the lip at which water comes down that starts with speed v and elevation e, h above the pool.
 const land = (v, e, h, r) => { const w = v * Math.sin(e); return r + v * Math.cos(e) * (w + Math.sqrt(w * w + 2 * G * h)) / G; };
+{ const q = lip(LAYOUT), h = q.y - LAYOUT.water_y, speed = (d, e) => { const x = d - q.off - q.r, c = Math.cos(e); return Math.sqrt(G * x * x / (2 * c * c * (h + x * Math.tan(e)))); }; FAN.v0 = speed(FAN.reach[0], FAN.e0); FAN.v1 = speed(FAN.reach[1], FAN.e1); }
 // [nearest, farthest] landing distance: for the ripples and the churned water of the pool.
 export const fanReach = L => { const q = lip(L), h = q.y - L.water_y; return [land(FAN.v0, FAN.e0, h, q.r), land(FAN.v1, FAN.e1, h, q.r)]; };
 
