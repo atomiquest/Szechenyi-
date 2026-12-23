@@ -734,7 +734,7 @@ export class Fog {
 }
 
 function pass(fragmentShader, uniforms) {
-  return new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false, toneMapped: false });
+  return new THREE.RawShaderMaterial({ name: fragmentShader === MARCH ? 'steam march' : fragmentShader === DENSITY ? 'steam density' : 'steam light', glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false, toneMapped: false });
 }
 
 // ---------------------------------------------------------------- plan

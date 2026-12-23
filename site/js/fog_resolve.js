@@ -175,10 +175,12 @@ void main(){
 
   // Where was this steam in the picture before? When you walk, near steam passes in front of far steam: such a cell has no single past, and
   // its memory gets as short as that asks for.
-  float n = 0.0, nN = 0.0, all = 0.0, keep = 0.0, loose = uKeep.w; bool ok = false; vec4 h = vec4(0.0), hN = vec4(0.0);
+  float n = 0.0, nN = 0.0, all = 0.0, keep = 0.0, loose = uKeep.w; bool ok = false; vec4 h = vec4(0.0), hN = vec4(0.0); ivec2 was = px; bool still = false;
   if (uMode == 1){
     vec4 vp = uProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); vec3 v = normalize(mat3(uCamWorld) * (vp.xyz / vp.w));
     bool o1 = false, o2 = false; float t = min(rep.x, z.x); vec2 g = before(v, t, ok);
+    vec4 cs = uPrevViewProj * vec4(uEye + v * z.x, 1.0); vec2 gs = (cs.xy / max(cs.w, 1e-4) * 0.5 + 0.5) * uSize - 0.5;       // where this cell's surface was in the picture before
+    still = cs.w > 0.0 && length(gs - vec2(px)) < 0.25; was = clamp(ivec2(floor(gs + 0.5)), ivec2(0), ivec2(uSize) - 1);
     keep = min(uKeep.x, uKeep.y / max(length(before(v, 0.6 * t, o1) - before(v, 1.5 * t, o2)), 1e-3));
     loose = mix(uKeep.z, uKeep.w, clamp(length(g - vec2(px)) * 0.4, 0.0, 1.0));
     if (ok) h = past(g, min(length(uEye + v * z.x - uPrevEye), FAR), n, all);
@@ -210,6 +212,19 @@ void main(){
     const vec3 L = vec3(0.3, 0.6, 0.1); float x = dot(F.rgb, L), y = min(dot(N.rgb, L), 0.98 * x);
     if (x > 1e-4) centre = clamp(((x * rep.x - y * rep.y) / (x - y) - z.y) / max(z.x - z.y, 0.01), 0.03, 0.97);
   } else nN = n;
+  // The eye stands still and the far surface of this cell is gone? Then the picture's sub-pixel shift has put a leaf, a bar or an arm over the whole
+  // cell for this one picture; the wall behind it is still there, and so is the steam before it. That steam stays as it was (the march did not look
+  // at it this time) and what was marched becomes the near layer. Without this the far layer jumps between thick and thin steam from picture to
+  // picture along every thin thing, and whatever reads it shimmers (the picture's temporal filter takes the steam's change from it). The count of
+  // the kept layer falls slowly: seen again within about a second it lives on, otherwise it is let go.
+  if (still){
+    vec4 ha = FOG_READ(tHistAux, was); float hz = abs(ha.x), hc = texelFetch(tHistCount, was, 0).x * (1.0 - 0.36 / max(uKeep.x, 4.0));
+    if (min(hz, FAR) > 1.05 * z.x + 0.1 && hc >= 1.0){
+      vec4 hF = texelFetch(tHist, was, 0), nw = edge ? N : F;
+      part = vec4(nw.rgb / max(hF.rgb, vec3(1e-6)), (1.0 - nw.a) / max(1.0 - hF.a, 1e-6)); centre = fogUnpack(ha.y).y;
+      D.y = edge ? D.y : D.x; D.x = hz; F = hF; nN = edge ? nN : n; n = hc; calm = false;
+    }
+  }
   outFog = F; outAux = vec4(calm ? D.x : -D.x, fogPack(vec2(sqrt(D.y / max(D.x, 1e-3)), centre)), fogPack(part.rg), fogPack(part.ba)); outCount = vec4(n, nN, 0.0, 0.0);
 #ifdef FOG_INT
   outBits = floatBitsToUint(outAux);
@@ -225,7 +240,7 @@ export class FogResolve {
   constructor(renderer) {
     const u = v => ({ value: v }), ints = !!renderer && !renderer.extensions.has('EXT_color_buffer_float'); if (ints && !FOG_APPLY_GLSL.startsWith('#define')) FOG_APPLY_GLSL = '#define FOG_INT\n' + FOG_APPLY_GLSL;
     this.keep = new THREE.Vector4(12, 0.5, 2.6, 1.5);
-    this.material = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: RESOLVE, defines: ints ? { FOG_INT: 1 } : {}, depthTest: false, depthWrite: false, toneMapped: false, uniforms: {
+    this.material = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, name: 'steam resolve', fragmentShader: RESOLVE, defines: ints ? { FOG_INT: 1 } : {}, depthTest: false, depthWrite: false, toneMapped: false, uniforms: {
       tFar: u(null), tNear: u(null), tDist: u(null), tHist: u(null), tHistAux: u(null), tHistCount: u(null), uProjInv: u(new THREE.Matrix4()), uCamWorld: u(new THREE.Matrix4()), uPrevViewProj: u(new THREE.Matrix4()),
       uEye: u(new THREE.Vector3()), uPrevEye: u(new THREE.Vector3()), uMove: u(new THREE.Vector3()), uSize: u(new THREE.Vector2()), uKeep: u(this.keep), uMode: u(0) } });
     const target = tune => { const t = new THREE.WebGLRenderTarget(4, 4, { count: 3, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }); tune(t.textures); return t; };
