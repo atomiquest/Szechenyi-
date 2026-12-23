@@ -25,7 +25,9 @@ TAKES={
  'fence2':( 8.0,[26.36,1.68,-5.14],[27.34,1.68,-3.16],[37.7,1.9,-9.5],[37.7,2.3,-9.5],60.0,985.5,988,'',None),
  'you2':  ( 7.0,[29.05,1.68,-5.3],[29.22,1.68,-5.42],[37.2,4.5,-11],[37.2,4.8,-11],70.0,988,990,'wave',None),
  'lamp2': ( 6.0,[39.0,0.23,4.5],[38.6,0.23,4.3],[28.75,4.0,11.5],[28.75,4.6,11.5],60.0,1012,1014,'',None),
- 'night2':( 8.0,[52.3,1.68,2.6],[52.1,1.68,1.2],[34.1,3.9,0],[34.1,4.3,0],58.0,1034,1034,'',None)}
+ 'night2':( 8.0,[52.3,1.68,2.6],[52.1,1.68,1.2],[34.1,3.9,0],[34.1,4.3,0],58.0,1034,1034,'',None),
+ # for measuring, not for the film: the camera of his video 4089 held still (share of the upper half that changes within 3.2 s; shoot upright)
+ 'm_leda':( 5.0,[28.1985,1.6796,7.9867],[28.1985,1.6796,7.9867],[40.67,2.828,-7.607],[40.67,2.828,-7.607],30.541,None,None,'',None)}
 K=float(os.environ.get('SPEED','1'))          # SPEED=4: a quarter of the pictures, for trying the cuts
 class Hd(http.server.SimpleHTTPRequestHandler):
     extensions_map={**http.server.SimpleHTTPRequestHandler.extensions_map,'.js':'text/javascript','.json':'application/json','.webp':'image/webp'}
