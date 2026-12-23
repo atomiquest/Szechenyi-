@@ -16,7 +16,7 @@ async def main():
         for name,pos,look,clock,fov in S:
             d=await pg.evaluate("""async ([pos,look,clock,fov])=>{ const A=APP; A.ui.hide?.(); if (A.evening) { await A.evening.load?.(); A.evening.stop?.(); A.evening.set(clock ?? 979); }
               A.walker.frozen=true; A.camera.fov=fov||62; A.camera.updateProjectionMatrix(); A.camera.position.set(...pos); A.camera.lookAt(...look); A.camera.updateMatrixWorld(); const e=new A.THREE.Euler().setFromQuaternion(A.camera.quaternion,'YXZ'); A.walker.yaw=e.y;
-              A.reflection.valid=false; A.fog.reset(); A.post.resetHistory(); for (let i=0;i<(window.NF||34);i++) { A.frame(1/30); if (i%8===7) await new Promise(r=>setTimeout(r,0)); } return A.renderer.domElement.toDataURL('image/jpeg',0.9); }""",[pos,look,clock,fov])
+              A.reflection.valid=false; A.fog.reset(); A.post.resetHistory(); for (let i=0;i<(window.NF||34);i++) { A.frame(1/30); if (i%8===7 && i<(window.NF||34)-1) await new Promise(r=>setTimeout(r,0)); } return A.renderer.domElement.toDataURL('image/jpeg',0.9); }""",[pos,look,clock,fov])
             open(f'{O}/{name}.jpg','wb').write(base64.b64decode(d.split(',')[1])); print('%5.0f'%(time.time()-t0),name,flush=True)
         print('gl error',await pg.evaluate("APP.renderer.getContext().getError()"),'programs',await pg.evaluate("APP.renderer.info.programs.length")); await b.close()
 asyncio.run(main())
