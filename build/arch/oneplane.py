@@ -8,7 +8,8 @@ Nothing is pushed back by a hair: the depth buffer has 24 bits (1.2 mm at 40 m),
 build/arch/coplanar.py lists what is left, build/arch/holes.py looks for holes from where the visitor's eye can be.
 
 Who gives way, for two faces that look the same way, overlap, and lie closer than GAP:
-  a real distance (above 0.3 mm)   the one behind: it is hidden anyway
+  a real distance (above 0.3 mm)   the one behind: it is hidden anyway. In the building only where the pack's rounding could close the distance (below 0.75 steps of both
+                                   grids + 0.5 mm): the cascade (grid 0.4 mm) keeps its 2 mm, and from far one could look under an open edge to where the face was cut
   one plane, the same part         the larger face (a doubled face: one of the two)
   one plane, the same material     the larger face
   one plane, two materials         the material further down in KEEP
@@ -20,12 +21,11 @@ What is left of a face reaches a little under the face that stays (half a step o
 the side). A new corner on an old edge stays exactly on it when the edge runs along an axis (the pack then rounds it onto the same line as the neighbour's edge); on a slanted
 edge it is moved out across the edge by more than the rounding can take back. New corners take normal and both texture coordinates from the face they lie in: the light map
 stays valid. At the end every place that lost its face is tested: is there a face left, within 4.5 mm, that looks the same way? If not, the face comes back whole."""
-import math, numpy as np
+import math, os, numpy as np
 from numba import njit
 import coplanar as C
 GAP = .0035
-SAME = False         # the building: two faces of ONE material are left as they are. They fight too, but with the same colour (only the baked light differs a little); cutting them
-                     # left hairline holes in fans of thin faces (soffits of the wings, y 2.66) that the tests found only by chance, and a hole is worse than such a twin.
+SAME = os.environ.get('SAME', '1') == '1'       # the building: also two faces of ONE material (they differ in baked light and in the run of the texture). SAME=0 leaves those as they are
 FORWARD = False      # ornaments on a wall of another material stay where they are for now: moved forward, the door sills of the Czigler wing (sheets 1 mm over the plinth) let
                      # an eye look under them into the house at their ends. They are listed by coplanar.py (0.5 m2 in all)
 LIFT = .008          # 8 mm less 2.2 mm that the pack may take: 5.8 mm, four steps of the depth buffer at 44 m, one step at 88 m
@@ -41,10 +41,12 @@ def pairs(T, gap=GAP):
         cap *= 3
     return R[:, 0].astype(int), R[:, 1].astype(int), R[:, 2], R[:, 3], N, a/2
 
-def remove(A, I, plan, eps, probe=None, gap=GAP):
+def remove(A, I, plan, eps, probe=None, gap=GAP, band=None, taken=None, grow=0.):
     """A: {name: array per corner}, 'P' the places, 'N' the normals. I: faces (m, 3). plan: {face: ([faces that cover it, (3, 3) each], how far the rest reaches under them)},
     or {level face: the region in plan (x, z) that it may keep}. -> A, I with the rest gone; faces touched; faces added; area taken away.
-    probe: a list that gets (face, places inside what was taken away, normal) for the test at the end"""
+    probe: a list that gets (face, places inside what was taken away, normal) for the test at the end. band: (lowest, highest) height of a covering face over the
+    face it covers that counts, instead of the gap on both sides. taken: {name: []} gets the corners of what was taken away, face by face, with all their values.
+    grow: what covers is widened by this much in its plane (a gap between two covering faces closes)"""
     import shapely, shapely.geometry as sg
     from shapely.ops import unary_union
     from shapely.affinity import affine_transform
@@ -54,21 +56,31 @@ def remove(A, I, plan, eps, probe=None, gap=GAP):
         if l < 1e-9 or a2 < 1e-14: continue
         n /= a2; u = e1/l; v = np.cross(n, u); x2, y2 = (P[k[2]]-p0)@u, (P[k[2]]-p0)@v; tri = sg.Polygon([(0, 0), (l, 0), (x2, y2)])
         if isinstance(plan[t], (tuple, list)):
-            cov, under = plan[t]; near = []; thin = .45*under; e3 = P[k]-P[k[[1, 2, 0]]]; under = under+(1.74*eps if ((np.abs(e3) > 1e-9).sum(1) > 1).any() else 0.)     # a corner on a slanted edge moves by up to 1.74 eps: the rest reaches that much further under
-            for q in cov:                                      # of a face that covers it: the part that lies within the gap (two planes may cross at up to 3 degrees)
-                d = q-p0; x, y, hq = d@u, d@v, d@n; pa[:3, 0] = x; pa[:3, 1] = y; m = 3
-                if np.abs(hq).max() > gap:
+            cov, under = plan[t][:2]; wide = plan[t][2] if len(plan[t]) > 2 else [False]*len(cov); near = []; thin = .45*under
+            for q, two in zip(cov, wide):                      # of a face that covers it: the part that lies within the gap (two planes may cross at up to 3 degrees)
+                d = q-p0; x, y, hq = d@u, d@v, d@n; pa[:3, 0] = x; pa[:3, 1] = y; m = 3; lim = 3e-4 if np.ptp(hq) > 6e-4 and not two else gap     # two planes of one material that cross: only where they truly meet. Under
+                lo, hi = band or (-lim, lim)                                                                                          # the open edge of the upper one an eye looks into the wedge
+                if hq.max() > hi or hq.min() < lo:
                     try: ga, gb, gc = np.linalg.solve(np.stack([x, y, np.ones(3)], 1), hq)
                     except np.linalg.LinAlgError: continue
-                    m = C.clip(pa, 3, -ga, -gb, gap-gc, pb); m = C.clip(pb, m, ga, gb, gap+gc, pa) if m >= 3 else 0
+                    m = C.clip(pa, 3, -ga, -gb, hi-gc, pb); m = C.clip(pb, m, ga, gb, gc-lo, pa) if m >= 3 else 0
                 if m >= 3 and sg.Polygon(pa[:m]).area > 1e-8: near.append(sg.Polygon(pa[:m]).buffer(1e-4))
             full = unary_union(near) if near else None; cover = full.buffer(-(1e-4+under)) if near else None
+            if grow and cover is not None: cover = cover.buffer(grow, join_style=2); full = cover
             if cover is None or cover.is_empty: continue
             rest = tri.difference(cover)
         else: rest = tri.intersection(affine_transform(plan[t], [u[0], u[2], v[0], v[2], -(u[0]*p0[0]+u[2]*p0[2]), -(v[0]*p0[0]+v[2]*p0[2])])); thin = 4e-4; full = None
         a0 = tri.area-rest.area
         if a0 < 2e-5: continue
         area += a0; gone.append(t); push = []; out = np.zeros((3, 3))
+        if taken is not None:
+            for g in getattr(tri.difference(rest), 'geoms', [tri.difference(rest)]):
+                if g.geom_type != 'Polygon' or g.area < 2e-6: continue
+                for d in shapely.constrained_delaunay_triangles(g).geoms:
+                    c = np.array(d.exterior.coords)[:3]
+                    if (c[1, 0]-c[0, 0])*(c[2, 1]-c[0, 1])-(c[2, 0]-c[0, 0])*(c[1, 1]-c[0, 1]) < 0: c = c[::-1]
+                    w2 = c[:, 1]/y2; w1 = (c[:, 0]-x2*w2)/l; w = np.stack([1-w1-w2, w1, w2], 1)
+                    for name in A: taken[name] += [w[q]@A[name][k].astype('f8') for q in range(3)]
         for j in range(3):          # the edge opposite each corner: along an axis, a new corner stays on it; else it moves out, square to the edge, by eps for every axis that this way has a part in
             a, b = P[k[(j+1) % 3]], P[k[(j+2) % 3]]; e = b-a; d = a-P[k[j]]; d = d-(d@e)/max(e@e, 1e-30)*e; h = np.linalg.norm(d); out[j] = d/h; push.append(0. if (np.abs(e) > 1e-9).sum() <= 1 else eps*np.abs(d/h).sum())
         if probe is not None:
@@ -80,6 +92,16 @@ def remove(A, I, plan, eps, probe=None, gap=GAP):
             if pts: pts = np.array(pts); probe.append((t, p0+pts[:, :1]*u+pts[:, 1:]*v, n))
         for g in (rest.geoms if hasattr(rest, 'geoms') else [rest]):
             if g.geom_type != 'Polygon' or g.area < 2e-6 or (g.buffer(-thin).is_empty and (full is None or g.difference(full).area < 1e-7)): continue       # dust, and strips that lie wholly under the faces that stay
+            along = {}                # a new corner on a slanted old edge goes on ALONG the cut line, out across the edge: so the rest stays under the face in front (moved square
+            if any(push):             # to the edge it left the cut line: a slit beside the face in front; a wider rest instead showed as a pale line on the grey base)
+                for ring in [g.exterior]+list(g.interiors):
+                    R = np.array(ring.coords)[:-1]; r2 = R[:, 1]/y2; r1 = (R[:, 0]-x2*r2)/l; rw = np.stack([1-r1-r2, r1, r2], 1); on = np.abs(rw) < 1e-6
+                    for i in range(len(R)):
+                        if on[i].sum() != 1 or not push[int(np.argmax(on[i]))]: continue
+                        j = int(np.argmax(on[i])); o2 = np.array([out[j]@u, out[j]@v]); nb = [q for q in ((i-1) % len(R), (i+1) % len(R)) if not on[q, j]]
+                        if len(nb) != 1: continue
+                        b2 = R[i]-R[nb[0]]; b2 /= max(np.linalg.norm(b2), 1e-30); cs = b2@o2
+                        if cs > .25: along[(round(R[i, 0], 8), round(R[i, 1], 8))] = (b2[0]*u+b2[1]*v)*min(push[j]/cs, 4*push[j])
             for d in shapely.constrained_delaunay_triangles(g).geoms:
                 c = np.array(d.exterior.coords)[:3]
                 if (c[1, 0]-c[0, 0])*(c[2, 1]-c[0, 1])-(c[2, 0]-c[0, 0])*(c[1, 1]-c[0, 1]) < 0: c = c[::-1]
@@ -87,7 +109,7 @@ def remove(A, I, plan, eps, probe=None, gap=GAP):
                 for q in range(3):
                     z = np.abs(w[q]) < 1e-6
                     if z.sum() == 2: w[q] = (w[q] > .5).astype(float)                                      # an old corner, exactly
-                    elif z.sum() == 1: j = int(np.argmax(z)); w[q, j] = 0.; w[q] /= w[q].sum(); move[q] = push[j]*out[j]       # on an old edge, exactly; a slanted edge: out across it
+                    elif z.sum() == 1: j = int(np.argmax(z)); w[q, j] = 0.; w[q] /= w[q].sum(); move[q] = along.get((round(c[q, 0], 8), round(c[q, 1], 8)), 0.)       # on an old edge, exactly
                 NI.append([base+len(new['P'])+q for q in range(3)])
                 for q in range(3):
                     for name in A: new[name].append(w[q]@A[name][k].astype('f8')+(move[q] if name == 'P' else 0.))      # normal and texture coordinates: those of the place on the edge
@@ -101,14 +123,15 @@ def remove(A, I, plan, eps, probe=None, gap=GAP):
         I = np.concatenate([I, np.array(NI, I.dtype)])
     return A, I, len(gone), len(NI), area
 
-def decide(T, own, fine, mat, grid, node, gap=GAP, rank=KEEP, same=True):
+def decide(T, own, fine, mat, grid, node, gap=GAP, rank=KEEP, same=True, safe=False, narrow=False):
     """-> who is cut: {part: {face of that part: [[covers], under]}}; ornaments on a wall of another material that should come forward, and those that only touch such a
     wall with a margin: {part: {face: {push, cov, under}}} each; what was found: {(rule, loser, keeper): area}"""
     i, j, ar, h, N, area = pairs(T, gap); first = np.searchsorted(own, np.arange(own.max()+2)); R = {m: k for k, m in enumerate(rank)}; plan = {}; lifts = {}; margins = {}; said = {}; pend = {}
-    under = lambda kl, kk, x: max(grid[kl]*.5 if node[kl] == node[kk] else grid[kl]*.75+grid[kk]*.75, 8*abs(x), 2e-4)
+    under = lambda kl, kk, x: max(grid[kl]*.5 if node[kl] == node[kk] else grid[kl]*.75+grid[kk]*.75, (2 if narrow and mat[kl] != mat[kk] else 8)*abs(x), 2e-4)      # narrow (the building): under two materials a narrow rest (it would flicker); the test from the eye places watches the edges
     for q in range(len(i)):
         a, b = int(i[q]), int(j[q]); ka, kb = own[a], own[b]; larger = a if area[a] > area[b]*(1+1e-9) else b; lift = None
         if not same and mat[ka] == mat[kb]: said[('same material, left', ka, kb)] = said.get(('same material, left', ka, kb), 0.)+ar[q]; continue
+        if safe and abs(h[q]) > .75*(grid[ka]+grid[kb])+5e-4: said[('a real distance that the pack keeps, left', ka, kb)] = said.get(('a real distance that the pack keeps, left', ka, kb), 0.)+ar[q]; continue
         if abs(h[q]) > 3e-4:
             behind, front = (a, b) if h[q] > 0 else (b, a)
             if fine[own[front]] and not fine[own[behind]]:
@@ -123,7 +146,7 @@ def decide(T, own, fine, mat, grid, node, gap=GAP, rank=KEEP, same=True):
         else: lose, rule = (a if R.get(mat[ka], 99) > R.get(mat[kb], 99) else b), 'rank'
         if lift is not None: pend.setdefault(lift, []).append((q, b if lift == a else a)); continue
         keep = b if lose == a else a; kl, kk = own[lose], own[keep]
-        e = plan.setdefault(kl, {}).setdefault(lose-first[kl], [[], 0.]); e[0].append(T[keep]); e[1] = max(e[1], under(kl, kk, h[q])); said[(rule, kl, kk)] = said.get((rule, kl, kk), 0.)+ar[q]
+        e = plan.setdefault(kl, {}).setdefault(lose-first[kl], [[], 0., []]); e[0].append(T[keep]); e[1] = max(e[1], under(kl, kk, h[q])); e[2].append(mat[kl] != mat[kk]); said[(rule, kl, kk)] = said.get((rule, kl, kk), 0.)+ar[q]
     for f, P in pend.items():           # an ornament on a wall of another material: if less than half of it lies on the wall, and close, it is a margin (cut there); else the face comes forward
         kl = own[f]; hf = [h[q] if f == int(j[q]) else -h[q] for q, _ in P]; small = sum(ar[q] for q, _ in P) < .5*area[f] and max(abs(x) for x in hf) < .0025
         (margins if small else lifts).setdefault(kl, {})[f-first[kl]] = dict(push=max(LIFT-x for x in hf), cov=[T[k] for _, k in P], under=max(under(kl, own[k], x) for (_, k), x in zip(P, hf)))
@@ -230,15 +253,15 @@ def building(prims, say=print, eyes=None):
     own = np.concatenate([np.full(len(p.I), k) for k, p in enumerate(prims)]); ext = {}; names = ['%s|%s' % (p.node, p.mat) for p in prims]
     for p in prims: e = ext.setdefault(p.node, [np.full(3, 1e9), np.full(3, -1e9)]); e[0] = np.minimum(e[0], p.P.min(0)); e[1] = np.maximum(e[1], p.P.max(0))
     grid = [float((ext[p.node][1]-ext[p.node][0]).max())/65535 for p in prims]            # the pack rounds every object to 16 bits of its own size
-    about = ([p.node.endswith('_fine') for p in prims], [p.mat for p in prims], grid, [p.node for p in prims]); T = faces(); plan, lifts, margins, said = decide(T, own, *about, same=SAME)
+    about = ([p.node.endswith('_fine') for p in prims], [p.mat for p in prims], grid, [p.node for p in prims]); T = faces(); plan, lifts, margins, said = decide(T, own, *about, same=SAME, safe=True)
     if lifts and not FORWARD: say('  ornaments on a wall of another material, left as they are: ' + ', '.join('%s on %s %.2f m2' % (names[a], names[b], v) for (r, a, b), v in sorted(said.items(), key=lambda kv: -kv[1]) if r == 'forward')[:500])
     if lifts and FORWARD:
         with np.errstate(over='ignore'): go, stay = firm(prims, lifts, margins, T, own, about[0])
         m = forward(prims, go); say('  ornaments on a wall of another material: %d faces, %d corners moved out to %.0f mm; %d faces stay where they are, a slit would open beside them' % (sum(len(d) for d in go.values()), m, LIFT*1000, stay))
-        if m: T = faces(); plan, lifts, margins, said = decide(T, own, *about, same=SAME)
+        if m: T = faces(); plan, lifts, margins, said = decide(T, own, *about, same=SAME, safe=True)
         if lifts: say('  still within the gap: ' + ', '.join('%s on %s %.2f m2' % (names[a], names[b], v) for (r, a, b), v in sorted(said.items(), key=lambda kv: -kv[1]) if r == 'forward')[:400])
     for k, d in margins.items():
-        for t, m in d.items(): e = plan.setdefault(k, {}).setdefault(t, [[], 0.]); e[0] += m['cov']; e[1] = max(e[1], m['under'])
+        for t, m in d.items(): e = plan.setdefault(k, {}).setdefault(t, [[], 0., []]); e[0] += m['cov']; e[1] = max(e[1], m['under']); e[2] += [True]*len(m['cov'])
     old = {k: (prims[k].P, prims[k].N, prims[k].U, prims[k].L, prims[k].I) for k in plan}; back = set(); cache = {}
     for turn in range(6):
         probes = []; res = {}

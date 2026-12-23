@@ -34,7 +34,7 @@ def glb():
     print('faces in one plane: %.0f cm2 taken away' % (1e4 * sum(cut(p) for p in P)))
     import coarse, rails; Q = [q for q in (coarse.coarse(p) for p in P) if q is not None]; P += Q
     for n, f in rails.RT.items(): q = kit.finish(n + '_rt', f(), angle=40, ao=None); q.prims['iron_green']['C'] *= .8; P.append(q)
-    s = kit.write_glb(D + '/props_v3.glb', P); print('props_v3.glb %.1f MB, %d nodes, missing %s' % (s / 1e6, len(P), miss)); return P
+    out = next((a for a in sys.argv[2:] if a.endswith('.glb')), D + '/props_v3.glb'); s = kit.write_glb(out, P); print('%s %.1f MB, %d nodes, missing %s' % (out, s / 1e6, len(P), miss)); return P      # python3 build.py glb [OUT.glb]
 if __name__ == '__main__':
     if sys.argv[1] == 'part':
         for n in (NEW if sys.argv[2] == 'all' else sys.argv[2].split(',')):

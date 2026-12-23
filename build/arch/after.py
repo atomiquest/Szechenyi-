@@ -426,10 +426,33 @@ def terrace_rims(prims):
     A_, I, n, m, area = oneplane.remove(dict(P=a.P, N=a.N, U=a.U, L=a.L), a.I, plan, .001); a.P, a.N, a.U, a.L, a.I = A_['P'], A_['N'], A_['U'], A_['L'], I; a.cut = getattr(a, 'cut', 0)+n
     print('  rims of the hidden slabs under the terrace: about %.0f m of edge with a wall behind it, %d faces cut, %d new ones, %.2f m2 taken away' % (length, n, m, area)); return area
 
+WIDE = float(os.environ.get('WIDE', .04))      # and how far beside a block the pale wall turns grey too: the strips of pale wall in the gaps between the blocks of the slanted pieces
+DEEP = float(os.environ.get('DEEP', .02))      # how far behind the pale wall a grey block may lie and still count as the face that should be seen there
+def terrace_base(prims):
+    """The base of the deck terrace: grey blocks (stone_grey) stand before the pale riser wall (stone_light). On the slanted pieces at the ends of the straight walls
+    sec_fr.py turned the blocks by one degree: there the pale wall comes out before them by up to 15 mm, a pale panel among grey blocks (and where the first version of
+    this step took the pale wall away, one looked past the block's side into the terrace: the light sliver at (21.19, 15.31)). The part of the pale wall that lies
+    before a block, by 0.3 to 20 mm, becomes grey stone itself: the same faces with the same light, moved to the grey part. Nothing opens, nothing is pushed."""
+    import oneplane as O
+    a = next(p for p in prims if p.node == 'balustrade_terrace' and p.mat == 'stone_light'); b = next(p for p in prims if p.node == 'balustrade_terrace' and p.mat == 'stone_grey'); na = len(a.I)
+    T = np.concatenate([a.P[a.I], b.P[b.I]]).astype('f8'); i, j, ar, h, N, area = O.pairs(T, DEEP); plan = {}
+    for q in range(len(i)):
+        x, y = int(i[q]), int(j[q])
+        if (x < na) == (y < na): continue
+        pale, grey = (x, y) if x < na else (y, x)
+        if abs(N[pale, 1]) < .3: plan.setdefault(pale, [[], 0.])[0].append(T[grey])            # which part of the block lies behind the wall: the band in remove() says
+    ext = np.ptp(np.concatenate([p.P for p in prims if p.node == 'balustrade_terrace']), axis=0).max()/65535; taken = dict(P=[], N=[], U=[], L=[])
+    A_, I, n, m, ar2 = O.remove(dict(P=a.P, N=a.N, U=a.U, L=a.L), a.I, plan, 1.1*ext, gap=DEEP, band=(-DEEP, -3e-4), taken=taken, grow=WIDE); a.P, a.N, a.U, a.L, a.I = A_['P'], A_['N'], A_['U'], A_['L'], I; a.cut = getattr(a, 'cut', 0)+n
+    if taken['P']:
+        k = len(b.P); nn = np.array(taken['N']); nn /= np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
+        b.P = np.concatenate([b.P, np.array(taken['P'], 'f4')]); b.N = np.concatenate([b.N, nn.astype('f4')]); b.U = np.concatenate([b.U, np.array(taken['U'], 'f4')]); b.L = np.concatenate([b.L, np.array(taken['L'], 'f4')])
+        b.I = np.concatenate([b.I, (k+np.arange(len(taken['P']))).reshape(-1, 3).astype(b.I.dtype)])
+    print('  base of the terrace: %d pale faces lay before a grey block, %.2f m2 of them are grey stone now (%d faces)' % (n, ar2, len(taken['P'])//3)); return ar2
+
 def one_plane(prims):
     import oneplane
     import coplanar; W = os.path.dirname(os.path.abspath(__file__))+'/'; E = coplanar.eyes(json.load(open(W+'../layout_v4.json')), json.load(open(W+'colliders_before4.json')))     # where the visitor's eye can be
-    print('  grates: %d corners raised' % grates(prims)); terrace_rims(prims); return oneplane.building(prims, eyes=E)
+    print('  grates: %d corners raised' % grates(prims)); terrace_rims(prims); terrace_base(prims); return oneplane.building(prims, eyes=E)
 
 # ================================================================== what the walker bumps into
 LAMPS4 = [(x, z) for x in (24.9, -24.9) for z in (-5.35, 5.35)]        # the four twin lamps on the inner banks of the half pools; their stone feet are props ('lamp_base')

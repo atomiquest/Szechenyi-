@@ -1,7 +1,7 @@
 // Sizes in bytes, for the loading bar. Generated.
 export const MANIFEST = {
  "assets/arch_v4.glb.json": 6275243,
- "assets/props_v4.glb.json": 2077699,
+ "assets/props_v4.glb.json": 2082795,
  "assets/visitor.json": 161401,
  "tex/bluenoise.png": 65843,
  "tex/light_volume_v4.json": 1036959,
@@ -13,7 +13,7 @@ export const MANIFEST = {
 // Phones: sizes of the light files (build/phone/pack.py), 0: comes after the start.
 export const PHONE = {
  "assets/ph_arch_v4.glb.json": 4534390,
- "assets/ph_props_v4.glb.json": 1111846,
+ "assets/ph_props_v4.glb.json": 1116842,
  "assets/visitor.json": 161401,
  "tex/bluenoise.png": 65843,
  "tex/light_volume_v4.json": 1036959,
