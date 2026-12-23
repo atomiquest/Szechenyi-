@@ -12,7 +12,8 @@ A job is a JSON object. "type" is one of:
   show     {"site", "w", "h", "query"}                                                       key N from the start to the end, a picture every four seconds
   page     {"site", "query", "size": "1280x800"}                                             the real page: title, enter, walk
   film     {"site", "takes": "day,lamps,leda,you", "w", "h", "tex", "query", "speed"}        pictures of the film, then film.mp4 if ffmpeg is there
-Every job may carry "timeout" (seconds, default 1800) and "window" (headless | hidden | shown).
+Every job may carry "timeout" (seconds, default 1800), "window" (headless | hidden | shown) and "fresh": true (a new browser profile:
+all shaders are compiled again).
 """
 import glob, json, os, subprocess, sys, time, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); os.chdir(ROOT)
@@ -79,6 +80,7 @@ def run(path):
         job = json.load(open(path, encoding='utf8')); res['type'] = job.get('type'); cmd, env = command(job, out)
         e = {**os.environ, **env, 'PYTHONIOENCODING': 'utf8', 'PYTHONUNBUFFERED': '1'}
         if job.get('window') in ('headless', 'hidden', 'shown'): e['BATH_WINDOW'] = job['window']
+        if job.get('fresh'): e['BATH_PROFILE'] = 'none'             # a new browser profile: every shader is compiled again (to see what the compiler says, and how long it takes)
         say('job', name, '(' + str(job.get('type')) + ')')
         with open(os.path.join(out, 'log.txt'), 'w', encoding='utf8') as log:
             try: res['exit'] = subprocess.run(cmd, cwd=ROOT, env=e, stdout=log, stderr=subprocess.STDOUT, timeout=float(job.get('timeout', 1800))).returncode
