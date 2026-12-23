@@ -18,3 +18,4 @@ build/layout_v*.json     linguist-generated
 build/rtlive/bake_lights_v*.js  -diff linguist-generated
 site/js/lib/**           linguist-vendored
 package-lock.json        -diff linguist-generated
+*.cmd text eol=crlf

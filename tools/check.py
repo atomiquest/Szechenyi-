@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEXT = ('.js', '.mjs', '.py', '.sh', '.c', '.cpp', '.html', '.css', '.json', '.md', '.yml', '.txt', '.gitignore', '.gitattributes')
+TEXT = ('.js', '.mjs', '.py', '.sh', '.cmd', '.c', '.cpp', '.html', '.css', '.json', '.md', '.yml', '.txt', '.gitignore', '.gitattributes')
 IMAGES = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.exr', '.hdr', '.tif', '.heic')
 PLACES = ('site/tex/', 'site/assets/statues/', 'docs/')                 # the only homes of pictures
 PATTERNS = {
