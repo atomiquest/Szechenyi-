@@ -21,6 +21,22 @@ PAGE = r"""(?:\bfrom\s*|\bimport\s*\(\s*|\bfetch\(\s*|\bsrc=|\bhref=|\burl\(\s*|
 ALLOWED = {('package-lock.json', 'e-mail address')}                     # a note of npm
 
 
+def numbers(f):
+    """Arrays of measurements may stay; an array that could be a picture (two long sides, or bytes in bulk) is reported."""
+    try:
+        import numpy
+        data = numpy.load(f'{ROOT}/{f}', allow_pickle=False)
+        arrays = [(k, data[k]) for k in data.files]
+    except Exception as e:
+        return [f'{f}: cannot be read here ({type(e).__name__})']
+    out = []
+    for k, a in arrays:
+        long = sorted(a.shape, reverse=True)[:2]
+        if len(long) == 2 and long[1] >= 128 or a.dtype.kind in 'ub' and a.dtype.itemsize == 1 and a.dtype.kind == 'u' and a.size > 3000:
+            out.append(f'{f}: array {k} {a.shape} {a.dtype} could be a picture')
+    return out
+
+
 def main():
     files = sorted(set(git('ls-files', '-co', '--exclude-standard').split('\n')) - {''})
     files = [f for f in files if os.path.exists(f'{ROOT}/{f}')]
@@ -37,6 +53,8 @@ def main():
             found += picture(f)
         elif ext in TEXT:
             found += text(f, patterns)
+        elif ext == '.npz':
+            found += numbers(f)
         elif f != 'site/.nojekyll':
             found.append(f'{f}: unexpected kind of file')
     total = sum(os.path.getsize(f'{ROOT}/{f}') for f in files)

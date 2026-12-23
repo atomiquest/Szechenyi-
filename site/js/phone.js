@@ -13,7 +13,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export class Phone {
   constructor() {
     this.rung = START; this.fps = 0; this.trimmed = false; this.far = []; this.tick = 0;
-    this.n = this.t = this.clock = 0; this.wait = 2; this.slow = this.good = 0; this.from = null; this.back = -1; this.block = 0; this.pause = 60; this.pace = 0; this.fixed = 0.3;      // see measure(); fixed: share of the time that does not depend on the size (shapes, orders to the card)
+    this.n = this.t = this.clock = 0; this.wait = 2; this.slow = this.good = 0; this.trial = null; this.hist = []; this.usual = 1 / 60; this.block = 0; this.pause = 60; this.pace = 0; this.fixed = 0.3;      // see measure(); fixed: share of the time that does not depend on the size (shapes, orders to the card)
   }
   get size() { return RUNGS[this.rung]; }
   // L: quality level (main.js, LEVELS); w, h: window in CSS pixels
@@ -32,26 +32,41 @@ export class Phone {
     this.rung = RUNGS.findIndex(r => 1.1 * (rest + pixels * r.px) < 21 || (rest > 13 && pixels * r.px < 8)); if (this.rung < 0) this.rung = LAST; this.trim();
   }
   // After every picture. Returns true when another size is needed. Up to 60 pictures a second are drawn, 30 are the least that feels alive.
-  // Slow: a smaller size, chosen to reach the goal at once. If that changes nothing (a battery saver, the browser or the processor sets the
-  // pace), the sharp picture comes back and stays. Fast for five seconds: one size up, taken back when it was too much.
+  // A halt (something arrived, was built or sent) says nothing about the size and is left out. Slow for two seconds: a smaller size, chosen to
+  // reach the goal at once, three sizes at most. Steady for a few seconds: one size up. Every step is a trial: the two seconds after it are
+  // compared with the time before, and the step is taken back when it did not do what it was for, so that a smaller picture stays only where it
+  // makes the page faster and a sharper one only where it costs nothing. Where a battery saver, the browser or the processor sets the pace, that
+  // leads to the sharp picture, because shrinking changes nothing there.
   measure(dt) {
+    if (dt > Math.max(0.2, 4 * this.usual)) { this.usual += (Math.min(dt, 1) - this.usual) * 0.05; this.n = this.t = 0; if (this.wait < 1) this.wait = 1; return false; }      // a halt; where every picture takes that long, it soon counts as usual
+    this.usual += (dt - this.usual) * 0.1;
     this.n++; this.t += dt; if (this.t < 0.7 || this.n < 3) return false;
     const fps = this.n / this.t; this.clock += this.t; this.n = this.t = 0; if (this.wait > 0) { this.wait--; return false; } this.fps = fps;
-    if (this.back >= 0) { const b = this.back; this.back = -1; if (fps < 46) { this.block = this.clock + this.pause; this.pause *= 4; return this.go(b); } }
-    if (this.from && this.rung > this.from.rung) {
-      const f = this.from; this.from = null; if (fps < f.fps * 1.12 && f.fps > 24) { this.pace = f.fps; return this.go(f.rung); }
+    const T = this.trial;
+    if (T) {
+      T.sum += fps; if (++T.n < 2) return false; this.trial = null; const now = T.sum / T.n; this.hist = [now];
+      if (T.up) {      // sharper than before: did it cost pictures?
+        if (now < T.fps * 0.88 && now < 55) { this.trial = { up: false, probe: true, rung: this.rung, fps: now, sum: 0, n: 0 }; this.block = this.clock + this.pause; this.pause = Math.min(this.pause * 2, 900); return this.go(T.rung); }
+        this.good = 6; return false;      // it cost nothing: the next size is tried soon
+      }
+      if (now < T.fps * 1.12) {      // smaller than before and no faster: back to the sharper one, and this pace is how this phone runs
+        this.pace = T.probe ? this.pace : T.fps; if (T.probe) { this.block = 0; this.pause = Math.max(60, this.pause / 2); } const r = T.rung; this.go(r); this.good = T.probe ? 4 : 0; return true;
+      }
+      return false;
     }
     if (fps > 50) this.pace = 0;
     if (fps < 38 && !(this.pace && fps > this.pace * 0.8)) {
-      this.good = 0; if (++this.slow < (fps < 24 ? 1 : 2) || this.rung === LAST) return false; this.from = { rung: this.rung, fps };
-      const want = this.cost(this.rung) * clamp(fps / 46, 0.3, 0.95); let r = this.rung + 1; while (r < LAST && this.cost(r) > want) r++; return this.go(r);
+      this.good = 0; this.hist.length = 0; if (++this.slow < (fps < 20 ? 1 : fps < 30 ? 2 : 3) || this.rung === LAST) return false;
+      const want = this.cost(this.rung) * clamp(fps / 46, 0.3, 0.95), most = Math.min(LAST, this.rung + 3); let r = this.rung + 1; while (r < most && this.cost(r) > want) r++;
+      this.trial = { up: false, probe: false, rung: this.rung, fps, sum: 0, n: 0 }; return this.go(r);
     }
-    this.slow = 0; this.good = fps > 56 ? this.good + 1 : 0;
-    if (this.good > 7 && this.rung > 0 && this.clock > this.block) { this.back = this.rung; return this.go(this.rung - 1); }
+    this.slow = 0; this.good++; this.hist.push(fps); if (this.hist.length > 4) this.hist.shift();
+    const mean = this.hist.reduce((a, b) => a + b, 0) / this.hist.length;
+    if (this.good > 7 && this.rung > 0 && this.clock >= this.block && mean >= 42) { this.trial = { up: true, rung: this.rung, fps: mean, sum: 0, n: 0 }; return this.go(this.rung - 1); }
     return false;
   }
-  go(r) { this.rung = clamp(r, 0, LAST); this.wait = 1; this.slow = this.good = 0; this.trim(); return true; }
-  rest() { this.n = this.t = 0; this.wait = 1; this.from = null; }      // after a break: the next second does not count
+  go(r) { this.rung = clamp(r, 0, LAST); this.wait = 1; this.slow = this.good = 0; this.hist.length = 0; this.trim(); return true; }
+  rest() { this.n = this.t = 0; this.wait = 1; if (this.trial) { this.trial.sum = this.trial.n = 0; } }      // after a break: the next second does not count
 
   // From how many metres on the mirror image leaves a thing out: it is small and wavy.
   mirror(o) {

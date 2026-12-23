@@ -26,6 +26,10 @@ try {
   if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) throw new Error('WebGL cannot draw into float textures');
 } catch (e) { new UI().error(e); throw e; }         // say so instead of leaving a black page
 renderer.toneMapping = THREE.NoToneMapping; renderer.info.autoReset = false;
+// The library keeps a buffer bound while a read-back that does not wait is under way; a read-back that waits fails then and returns nothing.
+// So the waiting kind puts that buffer aside for its moment. (The ray tracer takes the light around it both ways.)
+{ const read = renderer.readRenderTargetPixels.bind(renderer), gl = renderer.getContext();
+  renderer.readRenderTargetPixels = (...a) => { const b = gl.PIXEL_PACK_BUFFER ? gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) : null; if (!b) return read(...a); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); try { return read(...a); } finally { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b); } }; }
 const coarse = matchMedia('(pointer: coarse)').matches;
 
 // ------------------------------------------------------------------ quality
@@ -208,7 +212,7 @@ async function later(rays) {
   const add = async load => { const g = await load?.({ attach: false }); if (g) { await show(g); if (phone) { phone.learn(g); if (load === world.things) reflection.simplify(g).catch(() => {}); } } };
   const guests = async () => {
     const p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] }); p.update(camera, 0); p.group.updateMatrixWorld(true);
-    await show(p.group, scene); folk = p; water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn]));
+    await show(p.group, scene); folk = p; if (window.APP) window.APP.folk = p; water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn]));
   };
   const walkers = async () => {                    // they share the pictures of the others
     const { buildWalkers } = await import('./walkers.js'), w = await buildWalkers({ loader, lighting, layout, folk, water, fountains, visitor: walker, hear: (...a) => sound?.other?.(...a), near: PEOPLE_NEAR[state.quality], time }); w.update({ camera });
@@ -349,7 +353,7 @@ boot().then(() => {
   // test hook: render n frames from a given eye point without the live loop
   window.shot = (pos, look, n = 24, opt = {}) => { ui.hide?.(); if (opt.fov) { camera.fov = opt.fov; camera.updateProjectionMatrix(); } walker.frozen = true;
     camera.position.set(...pos); camera.lookAt(...look); camera.updateMatrixWorld(); const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); walker.yaw = e.y; reflection.valid = false; fog.reset(); post.resetHistory(); rt?.reset(); for (let i = 0; i < n; i++) frame(1 / 30); return JSON.stringify(renderer.info.render); };
-  window.APP = { rt, photo, reflection, layout, loader, setRays, togglePhoto, THREE, renderer, scene, camera, lighting, world, fog, water, post, walker, state, setParam, goTo, frame, ui, evening, phone, sound };
+  window.APP = { rt, photo, reflection, layout, loader, setRays, togglePhoto, THREE, renderer, scene, camera, lighting, world, fog, water, post, walker, state, setParam, goTo, frame, ui, evening, phone, sound, folk, crowd, fountains, ropes };
   // Ray tracing is on from the start where the card is made for it. ?rt=off|reflections|full|live|photo decides otherwise.
   const wish = Q.get('rt'), able = /RTX [2-9]0|RTX [2-9]\d{3}|RX [67]\d{3}/.test(gpu) && /high|max/.test(state.quality); if (!coarse) ui.offerRays?.();
   later(() => wish !== 'photo' && !state.rays && setRays({ live: 'full', full: 'full', reflections: 'reflections', off: 'off' }[wish] || (able && !TEST ? 'full' : 'off')));
