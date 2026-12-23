@@ -12,10 +12,11 @@ A job is a JSON object. "type" is one of:
   show     {"site", "w", "h", "query"}                                                       key N from the start to the end, a picture every four seconds
   page     {"site", "query", "size": "1280x800"}                                             the real page: title, enter, walk
   film     {"site", "takes": "day,lamps,leda,you", "w", "h", "tex", "query", "speed"}        pictures of the film, then film.mp4 if ffmpeg is there
-Every job may carry "timeout" (seconds, default 1800), "window" (headless | hidden | shown) and "fresh": true (a new browser profile:
-all shaders are compiled again).
+Every job may carry "timeout" (seconds, default 1800), "window" (headless | hidden | shown), "fresh": true (a new browser profile:
+all shaders are compiled again) and "overlay": {"js/fog.js": "candidates/fog_x.js", ...} (the job runs on a copy of the page in which these
+files are exchanged; the copy is removed afterwards).
 """
-import glob, json, os, subprocess, sys, time, zipfile
+import glob, json, os, shutil, subprocess, sys, time, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE)); os.chdir(ROOT)
 PY = sys.executable; say = lambda *a: print(time.strftime('%H:%M:%S'), *a, flush=True)
 INBOX, JOBS, OUT = 'inbox', 'jobs', 'out'
@@ -44,7 +45,15 @@ def unpack():
     return n and os.path.getmtime(__file__) != me
 
 def command(job, out):
-    k = job['type']; site = inside(job.get('site', 'site')); q = job.get('query'); w, h = str(job.get('w', 1280)), str(job.get('h', 800)); env = {}
+    k = job['type']; site = inside(job.get('site', 'site')); q = job.get('query')
+    if job.get('overlay'):                          # a copy of the page with some files exchanged, for trying a candidate beside the page as it is
+        v = os.path.join(out, '_site'); shutil.rmtree(v, ignore_errors=True); shutil.copytree(site, v)
+        for rel, src in job['overlay'].items():
+            t = os.path.abspath(os.path.join(v, rel))
+            if os.path.commonpath([t, v]) != v: raise ValueError('outside the page: ' + rel)
+            shutil.copyfile(inside(src), t)
+        site = v
+    w, h = str(job.get('w', 1280)), str(job.get('h', 800)); env = {}
     s = lambda name: [PY, os.path.join(HERE, name)]
     def file(name, data):
         f = os.path.join(out, name); json.dump(data, open(f, 'w')); return f
@@ -86,6 +95,7 @@ def run(path):
             try: res['exit'] = subprocess.run(cmd, cwd=ROOT, env=e, stdout=log, stderr=subprocess.STDOUT, timeout=float(job.get('timeout', 1800))).returncode
             except subprocess.TimeoutExpired: res['exit'] = 'timeout'
         if job.get('type') == 'film' and res['exit'] == 0: res['video'] = encode(out)
+        shutil.rmtree(os.path.join(out, '_site'), ignore_errors=True)
     except Exception as e: res['error'] = str(e)[:500]
     res['seconds'] = round(time.time() - t0, 1); res['files'] = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, '/') for d, _, fs in os.walk(out) for f in fs)[:400]
     res['tail'] = open(os.path.join(out, 'log.txt'), encoding='utf8', errors='replace').read()[-1500:] if os.path.exists(os.path.join(out, 'log.txt')) else ''
