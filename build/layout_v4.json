@@ -2575,14 +2575,14 @@
   },
   {
    "node": "triton_group_l",
-   "x": -7.65,
+   "x": -7.45,
    "z": -10.95,
    "rotY": 0,
    "pedestal_h": 1.25
   },
   {
    "node": "triton_group_r",
-   "x": 7.65,
+   "x": 7.45,
    "z": -10.95,
    "rotY": 0,
    "pedestal_h": 1.25

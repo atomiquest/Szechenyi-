@@ -58,8 +58,8 @@ L['statues']=[
  {'node':'statue_thermal','x':34.1,'z':0,'rotY':1.5708,'pedestal_h':1.5},
  {'node':'statue_leisure','x':-34.1,'z':0,'rotY':-1.5708,'pedestal_h':1.5},
  {'node':'venus_group','x':0,'z':-10.75,'rotY':0,'pedestal_h':1.3},
- {'node':'triton_group_l','x':-7.65,'z':-10.95,'rotY':0,'pedestal_h':1.25},
- {'node':'triton_group_r','x':7.65,'z':-10.95,'rotY':0,'pedestal_h':1.25}]
+ {'node':'triton_group_l','x':-7.45,'z':-10.95,'rotY':0,'pedestal_h':1.25},
+ {'node':'triton_group_r','x':7.45,'z':-10.95,'rotY':0,'pedestal_h':1.25}]
 L['pavilions']=[[24.4,-8.8,0],[-24.4,-8.8,0]]
 L['fountains']=[[60.3,-0.2,2.3]]; L['planters']=[[-60.1,-0.1,2.1]]      # the left one is a round stone ring with earth and shrubs
 # railings on the copings (y=0.10): x0,z0,x1,z1,y ; long runs are cut into pieces of whole 1.1 m units by the page

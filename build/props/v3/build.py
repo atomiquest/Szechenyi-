@@ -3,15 +3,18 @@ import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(_
 import sys, os, time, pickle, importlib, traceback; import kit
 D = os.path.dirname(os.path.abspath(__file__)); PD = D + '/parts'; os.makedirs(PD, exist_ok=True)
 NEW = {  # node name in the page: module.function
+ 'triton_group_l': 'tritons.triton_group_l',
+ 'triton_group_r': 'tritons.triton_group_r',      # sculpted in ../tritons.py (maps and pickle, about 4 minutes)
  'lamp': 'metal.lamp', 'lamp_half': 'metal.lamp_half', 'shower_post': 'metal.shower_post', 'terrace_lamp': 'metal.terrace_lamp', 'wall_lantern': 'metal.wall_lantern', 'stair_rail': 'metal.stair_rail', 'swim_rail': 'metal.swim_rail',
  'urn': 'stone.urn', 'fountain_tiered': 'stone.fountain_tiered', 'planter_tiered': 'stone.planter_tiered',
  'bench_iron': 'yardiron.bench_iron', 'chair_iron': 'yardiron.chair_iron', 'tree_guard': 'yardiron.tree_guard', 'lounger': 'yardiron.lounger', 'lounger_up': 'yardiron.lounger_up', 'guard_podium': 'yardiron.guard_podium', 'pool_lift': 'yardiron.pool_lift', 'table_iron': 'yardiron.table_iron', 'bin_dome': 'yardiron.bin_dome', 'bin_ribbed': 'yardiron.bin_ribbed', 'ash_post': 'yardiron.ash_post', 'stanchion': 'yardiron.stanchion', 'roof_ladder': 'yardiron.roof_ladder', 'roof_hooks': 'yardiron.roof_hooks', 'flood_pair': 'yardiron.flood_pair', 'flood_pair_off': 'yardiron.flood_pair_off', 'vent_elbow': 'yardiron.vent_elbow', 'sat_dish': 'yardiron.sat_dish', 'lightning_rod': 'yardiron.lightning_rod', 'wall_speakers': 'yardiron.wall_speakers', 'cable_run': 'yardiron.cable_run',
  'towel_rack_a': 'fabric.towel_rack_a', 'towel_rack_b': 'fabric.towel_rack_b', 'towel_rack_c': 'fabric.towel_rack_c', 'bench_towels_a': 'fabric.bench_towels_a', 'bench_towels_b': 'fabric.bench_towels_b', 'bench_towels_c': 'fabric.bench_towels_c', 'bench_towels_d': 'fabric.bench_towels_d', 'chair_towels_a': 'fabric.chair_towels_a', 'chair_towels_b': 'fabric.chair_towels_b', 'chair_towels_c': 'fabric.chair_towels_c', 'chair_towels_d': 'fabric.chair_towels_d', 'table_towels': 'fabric.table_towels', 'lounger_stack': 'fabric.lounger_stack',
  'wall_sign': 'signs.wall_sign', 'wall_sign_left': 'signs.wall_sign_left', 'info_sign': 'signs.info_sign', 'menu_board': 'signs.menu_board', 'chalk_stand': 'signs.chalk_stand', 'rail_plate': 'signs.rail_plate', 'small_plate': 'signs.small_plate', 'wall_clock': 'signs.wall_clock', 'life_buoy': 'signs.life_buoy', 'life_buoy_post': 'signs.life_buoy_post', 'pole_hook': 'signs.pole_hook', 'guard_chair': 'signs.guard_chair', 'chess_board': 'signs.chess_board', 'deck_mat': 'signs.deck_mat',
+ 'venus_group': 'venus.final', 'statue_leisure': 'bather2.final',      # sculpted in ../venus.py (writes its pickle and maps itself, 2-3 minutes)
  'oleander': 'plants.oleander_pot', 'conifer': 'plants.conifer', 'xmas_tree': 'plants.xmas_tree', 'tree_bare': 'plants.tree_bare', 'tree_bare_wide': 'plants.tree_bare_wide', 'pot_shrub': 'plants.pot_shrub', 'tub_shrub': 'plants.tub_shrub'}
-OLD = ['statue_thermal', 'statue_leisure', 'venus_group', 'triton_group_l', 'triton_group_r', 'pavilion', 'fence_bar_unit', 'fence_post', 'railing_arc', 'flood_ground', 'slippers', 'towel']
+OLD = ['statue_thermal', 'pavilion', 'fence_bar_unit', 'fence_post', 'railing_arc', 'flood_ground', 'slippers', 'towel']
 def part(n):
-    mod, fn = NEW[n].split('.'); t = time.time(); r = getattr(importlib.import_module(mod), fn)(); m, o = r if isinstance(r, tuple) else (r, {}); p = kit.finish(n, m, **o); f = PD + '/' + n + '.pkl'; pickle.dump(p, open(f + '.tmp', 'wb')); os.replace(f + '.tmp', f)
+    mod, fn = NEW[n].split('.'); t = time.time(); r = getattr(importlib.import_module(mod), fn)(); m, o = r if isinstance(r, tuple) else (r, {}); p = r if isinstance(r, kit.Part) else kit.finish(n, m, **o); f = PD + '/' + n + '.pkl'; pickle.dump(p, open(f + '.tmp', 'wb')); os.replace(f + '.tmp', f)
     print('%-18s %6d tris %s %s %s %.1f s' % (n, p.tris, p.lo.round(2), p.hi.round(2), {k: len(v['I']) // 3 for k, v in p.prims.items()}, time.time() - t), flush=True)
 def glb():
     old = kit.read_glb(ROOT+'/build/bake/props_new.glb'); P = []; miss = []

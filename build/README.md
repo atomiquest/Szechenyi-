@@ -25,7 +25,7 @@ Run them from the top of the repository. The order matters for the first run; la
 | 1 | `python3 build/gen_layout_v4.py` | the plan for scripts and page, from `build/plan/plan.json`: `build/layout_v4.json`, `site/js/layout_v4.js` |
 | 2 | `python3 build/arch/arch.py --final` | buildings and ground: `build/bake/arch_raw.glb`, `build/arch/colliders.json` |
 | 3 | `python3 build/props/props.py --maps`<br>`cp build/props/cache/props_tmp.glb build/bake/props_new.glb` | statues, glass pavilions, railings: also `site/assets/statues/` |
-| 4 | `python3 build/props/v3/build.py part all`<br>`python3 build/props/v3/build.py glb` | lamps, furniture, plants, signs, joined with the models of step 3: `build/props/v3/props_v3.glb` |
+| 4 | `python3 build/props/v3/build.py part all`<br>`python3 build/props/v3/build.py glb` | lamps, furniture, plants, signs and the sculpted groups (`venus.py`, `bather2.py`, `tritons.py`, 2 to 4 minutes each), joined with the models of step 3: `build/props/v3/props_v3.glb` |
 | 5 | `python3 build/props/v3/place_v4.py js` | where these things stand: a block of `site/js/scene_data_v4.js` |
 | 6 | `build/pack4.sh` | compressed models: `site/assets/arch_v4*.json`, `props_v4*.json`, `colliders_v4.json` |
 | 7 | `build/tex/build_all.sh windows`<br>`python3 build/tojson.py` | textures, noise, rooms behind the windows: `site/tex/` |

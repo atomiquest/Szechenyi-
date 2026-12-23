@@ -185,16 +185,20 @@ function mirrorList(root) {
   root.traverse(o => { const far = o.userData.mirrorFar; if (far === undefined) return; if (!o.boundingSphere && !o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
     small.push({ o, far, ball: (o.boundingSphere || o.geometry.boundingSphere).clone().applyMatrix4(o.matrixWorld) }); });
 }
-// Things that arrive after the start: full pictures, fine ornaments.
-async function later() {
-  const add = async load => { const g = await load?.(); if (!g) return; mirrorList(g); lighting.renderShadows(renderer, scene); rt?.refresh(); fog.reset(); post.touch(); };
-  const guests = async () => {                     // the people: their shaders are compiled before anybody appears, so nothing stutters
-    const p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] });
-    p.update(camera, 0); p.group.updateMatrixWorld(true);
-    renderer.setRenderTarget(post.sceneTarget); const ready = renderer.compileAsync(p.group, camera, scene); renderer.setRenderTarget(null); await ready.catch(e => console.warn(e));
-    folk = p; scene.add(p.group); water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn])); return p.group;
+// Things that arrive after the start. On a slow line the order counts: furniture and statues, people and the traced scene (rays), fine
+// ornaments; the full pictures come in beside them. Shaders are compiled before anything appears, so nothing stutters.
+async function later(rays) {
+  const show = async (g, parent = world.root) => {
+    renderer.setRenderTarget(post.sceneTarget); const ready = renderer.compileAsync(g, camera, scene); renderer.setRenderTarget(null); await ready.catch(e => console.warn(e));
+    parent.add(g); g.updateMatrixWorld(true); mirrorList(g); lighting.renderShadows(renderer, scene); rt?.refresh(); fog.reset(); post.touch();
   };
-  await Promise.all([loader.fetchFull(), add(world.more), add(guests)]).catch(e => console.warn('later:', e)); window.SHARP = true;
+  const add = async load => { const g = await load?.({ attach: false }); if (g) await show(g); };
+  const guests = async () => {
+    const p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] }); p.update(camera, 0); p.group.updateMatrixWorld(true);
+    await show(p.group, scene); folk = p; water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn]));
+  };
+  const models = (async () => { await add(world.things); await Promise.all([guests(), rays?.()]); await add(world.more); })();
+  await Promise.all([loader.fetchFull(models), models]).catch(e => console.warn('later:', e)); window.SHARP = true;
 }
 
 // Compiles all shaders before the first picture, in parallel where the browser can. The render target matters: three.js builds
@@ -305,10 +309,11 @@ canvas.addEventListener('webglcontextrestored', () => {
   if (rtLoad) { photo?.stop(); rt?.setQuality('off'); rt = photo = rtLoad = null; setRays(state.rays || 'off'); }     // its pictures were made on the lost card: load it afresh
 });
 
+let idle = 0;
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = (now - last) / 1000; last = now;
-  if (!running || lost || document.hidden) return;
+  if (!running || lost || document.hidden) { if (!running && !lost && ++idle % 5 === 0) loader?.sharpen(renderer); return; }      // the title is up: the full pictures go on arriving behind it
   if (photo?.active) { if (innerWidth === seen.w && innerHeight === seen.h) { photo.tick(); return; } photo.stop(); }
   if (stale || ((innerWidth !== seen.w || innerHeight !== seen.h || devicePixelRatio !== seen.d) && now - seen.t > 150)) { stale = false; resize(); }   // before drawing, so nothing flashes
   frame(Math.min(dt, 0.1)); measure(dt); if (FRAME.index % 5 === 0) loader?.sharpen(renderer);
@@ -321,7 +326,6 @@ boot().then(() => {
   window.APP = { rt, photo, reflection, layout, loader, setRays, togglePhoto, THREE, renderer, scene, camera, lighting, world, fog, water, post, walker, state, setParam, goTo, frame, ui };
   // Ray tracing is on from the start where the card is made for it. ?rt=off|reflections|full|live|photo decides otherwise.
   const wish = Q.get('rt'), able = /RTX [2-9]0|RTX [2-9]\d{3}|RX [67]\d{3}/.test(gpu) && /high|max/.test(state.quality); if (!coarse) ui.offerRays?.();
-  if (wish !== 'photo') setRays({ live: 'full', full: 'full', reflections: 'reflections', off: 'off' }[wish] || (able && !TEST ? 'full' : 'off'));
-  later();
+  later(() => wish !== 'photo' && !state.rays && setRays({ live: 'full', full: 'full', reflections: 'reflections', off: 'off' }[wish] || (able && !TEST ? 'full' : 'off')));
   window.READY = true; if (!TEST) requestAnimationFrame(loop);
 }).catch(e => { console.error(e); ui.error?.(e); });

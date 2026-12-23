@@ -6,11 +6,13 @@ air, and you can walk right through them.
 
 **[Open the courtyard](https://atomiquest.github.io/Szechenyi-/)**
 
-![Your own shadow stands in the steam above the pool, taller than the houses](docs/your-shadow-in-the-steam.jpg)
+![A twin lamp stands before a floodlight; its post and arms draw dark lines through the glowing steam](docs/a-lamp-in-the-steam.jpg)
 
-| ![The statue of Leda on her fountain, a floodlight glows in the steam behind her](docs/leda-by-floodlight.jpg) | ![Dark stripes hang in the steam where the bars of the railing block the light](docs/shadow-of-the-railing.jpg) | ![Venus on the cascade, her shadow falls on the round yellow wall](docs/venus-on-the-wall.jpg) |
+| ![The statue of Leda on her fountain, a floodlight glows in the steam behind her](docs/leda-by-floodlight.jpg) | ![Dark stripes hang in the steam where the bars of the railing block the light](docs/shadow-of-the-railing.jpg) | ![Your own shadow stands in the steam above the pool, taller than the houses](docs/your-shadow-in-the-steam.jpg) |
 | :---: | :---: | :---: |
-| Leda by floodlight | The railing's shadow in the steam | Venus and her shadow |
+| Leda by floodlight | The railing's shadow in the steam | Your own shadow |
+
+![Venus and her companions on the cascade of the swimming pool; her shadow falls on the round yellow wall](docs/venus-on-the-wall.jpg)
 
 All pictures were rendered by the page itself.
 
@@ -26,9 +28,9 @@ python3 -m http.server 8000 --directory site
 Then open <http://localhost:8000>. If the page stays blank on Windows, the system sends scripts with the wrong type; use
 `python tools/serve.py` instead.
 
-The courtyard opens after about 20 MB. Finer textures, the people and small ornaments follow in the background, about 35 MB;
-ray tracing needs 7 MB more. three.js comes from jsDelivr and two typefaces come from Google Fonts; everything else is in
-`site/`.
+The courtyard opens after about 13 MB (7 MB from a server that compresses). Statues, people, finer textures and small ornaments
+follow in the background, about 43 MB; ray tracing needs 7 MB more. three.js comes from jsDelivr and two typefaces come from
+Google Fonts; everything else is in `site/`.
 
 **Browser.** WebGL 2 is required. The page is developed and tested in Chromium (Chrome, Edge). Firefox 115 and Safari 16.4 or
 newer have everything it uses, but nobody has tried them yet.
@@ -43,7 +45,7 @@ newer have everything it uses, but nobody has tried them yet.
 | <kbd>Shift</kbd> | walk faster |
 | <kbd>E</kbd> | get into the water and out again (near a pool) |
 | <kbd>F</kbd> | raise your arms; your shadow in the steam does the same |
-| <kbd>1</kbd> to <kbd>8</kbd> | places in the courtyard |
+| <kbd>1</kbd> to <kbd>9</kbd> | places in the courtyard |
 | <kbd>L</kbd> | panel: steam, wind, each floodlight, exposure, picture quality, ray tracing |
 | <kbd>P</kbd> | ray-traced photo: time stands still while the picture becomes clean, then you can save it |
 | <kbd>H</kbd> | show the controls |
@@ -87,12 +89,15 @@ ray-traced photo nothing is filtered: pictures are averaged until the result is 
 **Sharpness.** The scene is drawn smaller than the screen and with a slightly different offset each time. Together with the
 pictures before it, this makes a sharp picture at full size (`js/taa.js`).
 
-**Baked light.** Light that never changes is computed beforehand with a small path tracer on top of Embree. It is stored in
-lightmaps for the ground and the walls, and in a 3D grid for everything that stands free or moves.
+**Baked light.** Light that never changes is computed beforehand. It is stored in lightmaps for the ground and the walls, traced
+on a graphics card with the page's own ray tracer, and in a 3D grid for everything that stands free or moves, made with a small
+path tracer on top of Embree.
 
-**Models and textures.** Apart from the scanned statues and the body shapes of the bathers, nothing was modelled or painted by
-hand. Python scripts build the architecture and the objects, and scripts in C and NumPy compute the textures. See
-[build/README.md](build/README.md).
+**Models and textures.** Nothing was modelled or painted by hand. Python scripts build the architecture and the objects, and
+scripts in C and NumPy compute the textures. The statues are sculpted by scripts too: posed bodies and heads from free scans and
+from MakeHuman, joined with cloth, rock, waves and dolphins that are pure mathematics. Poses and positions follow photographs of
+the real groups; sides that no photograph shows are invented, and the statue of the leisure pool, opposite Leda, was made after a
+written description only. See [build/README.md](build/README.md).
 
 **The plan.** Buildings, pools, lamps and trees stand where they stand in the real courtyard, mostly to within half a metre.
 The outline comes from OpenStreetMap; heights and positions were measured on a photogrammetry scan and in photographs.
@@ -132,8 +137,8 @@ The scan was used to measure the building. None of its geometry and none of its 
 | What | From | Licence |
 | --- | --- | --- |
 | Outline of the buildings and pools | [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) | ODbL |
-| Statues: scans of a nymph, Penelope and Hermes, also used for the figure of Leda | [Three D Scans](https://threedscans.com/) by Oliver Laric, in the [reduced versions](https://github.com/keijiro/ThreeDScans) by Keijiro Takahashi | not copyrighted, free to use |
-| Bathers: body, shapes and skins they were made from ([details](build/people/CREDITS.txt)) | [MakeHuman](http://www.makehumancommunity.org/) | CC0 |
+| Statues: bodies and heads from scans of a nymph, Hermes, a marble player and a shepherd boy | [Three D Scans](https://threedscans.com/) by Oliver Laric, in the [reduced versions](https://github.com/keijiro/ThreeDScans) by Keijiro Takahashi | not copyrighted, free to use |
+| Bathers, and the bodies of Venus and her companions: body, shapes and skins they were made from ([details](build/people/CREDITS.txt)) | [MakeHuman](http://www.makehumancommunity.org/) | CC0 |
 | [three.js](https://threejs.org/) r180, loaded from jsDelivr | three.js authors | MIT |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer), packs and thins out the models | Arseny Kapoulkine | MIT |
 | Typefaces [Forum](https://fonts.google.com/specimen/Forum) and [Golos Text](https://fonts.google.com/specimen/Golos+Text); [Inter](https://rsms.me/inter/) on the painted signs | Google Fonts, Rasmus Andersson | SIL Open Font License 1.1 |

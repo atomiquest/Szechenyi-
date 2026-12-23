@@ -135,7 +135,7 @@ void main(){
     // f1, f0: small blurred steam pictures of now and then; here lies g times as much steam as on average around here.
     vec4 f1 = textureLod(tFog, uv, 0.0), f0 = textureLod(tFogPrev, pv, 0.0);
     float g = clamp((1.0 - now.a) / max(1.0 - f1.a, 0.004), 0.0, 1.5), gone = clamp(f1.a / max(f0.a, 0.02), 0.5, 2.0);
-    h = enc(q.rgb); h += clamp(enc(max(q.rgb * (1.0 + g * (gone - 1.0)) + g * (f1.rgb - f0.rgb * gone), 0.0)) - h, -0.012, 0.012);
+    h = enc(q.rgb); h += clamp(enc(max(q.rgb * (1.0 + g * (gone - 1.0)) + g * (f1.rgb - f0.rgb * gone), 0.0)) - h, -0.05, 0.05);
   }
   float move = min(speed * 3.0, 1.0), wild = aux.w;
   if (aux.z < 0.0) n *= aux.z > -5e-5 ? 0.0 : 1.0 - smoothstep(0.2, 1.2, speed);        // newly uncovered

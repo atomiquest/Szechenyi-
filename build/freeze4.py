@@ -18,7 +18,8 @@ def used(p):
     b=os.path.basename(p); stem=re.sub(r'_(a|n|o|orm|ao|normal)\.(jpg|webp|png)$','',b)
     return b in js or re.search(r"['\"`/]"+re.escape(stem)+r"['\"`_]",js) is not None
 OLD=re.compile(r'tex/(cobble|granite|plaster_yellow|stone_light|stone_grey)_|droplets'); folk=bool(re.search(r"from './people.js'",''.join(open(q).read() for p,q in src.items() if p in('js/world.js','js/main.js'))))
-drop=sorted(p for p in src if not used(p) or OLD.search(p) or (not folk and re.search(r'people',p))); print('left out, nobody asks for them:',drop)
+scans=re.findall(r"'(\w+)'",re.search(r'export const SCANS = \[(.*?)\]',open(R+'js/scene_data_v4.js').read()).group(1)); stale=lambda p: p.startswith('assets/statues/') and os.path.basename(p).split('_')[0] not in scans      # maps of statues that this plan no longer shows
+drop=sorted(p for p in src if stale(p) or not used(p) or OLD.search(p) or (not folk and re.search(r'people',p))); print('left out, nobody asks for them:',drop)
 for p in drop: del src[p]
 h=lambda p:hashlib.md5(open(p,'rb').read()).hexdigest(); ch=[]
 for p,q in src.items():

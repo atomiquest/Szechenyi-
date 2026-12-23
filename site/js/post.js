@@ -136,7 +136,7 @@ export class Post {
     this.noise = blueNoise || makeBlueNoise(64); this.noise.wrapS = this.noise.wrapT = THREE.RepeatWrapping;
     // Taste. All of it may be changed at run time.
     this.look = {
-      ev: 0, adapt: 0.85, average: -1.5, middle: -2.55, tau: 0.7,      // overall stops; how far the eye follows; log2 brightness of an average view; where it lands; seconds
+      ev: -0.18, adapt: 0.85, average: -1.5, middle: -2.55, tau: 0.7,      // overall stops; how far the eye follows; log2 brightness of an average view; where it lands; seconds
       bloom: 0.055, spread: [0.58, 0.59, 0.56, 0.52, 0.48],            // share of the light that glows; from tight to wide
       large: 0.95, detail: 1.16, lift: 0.5, radius: 0.10, edges: 0.6, // local contrast
       white: [0.945, 1.015, 1.01], saturation: 1.08, hue: 0.7, toe: 0.14, warmth: 0.5, vignette: 0.16, grain: 0.006, sharp: 0.55,

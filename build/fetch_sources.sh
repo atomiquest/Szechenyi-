@@ -13,7 +13,7 @@ get() {      # folder, repository, commit, parts of it
 }
 
 # Statues (props/): not copyrighted, see Assets/ThreeDScans/Acknowledgement.txt there
-get ThreeDScans keijiro/ThreeDScans d7c6be2a997fb38ec850d7a0f03fa627bd736216 Assets/ThreeDScans/{Athena,Hermes,Nymph,Penelope}
+get ThreeDScans keijiro/ThreeDScans d7c6be2a997fb38ec850d7a0f03fa627bd736216 Assets/ThreeDScans/{Athena,Hermes,MarblePlayer,Nymph,Penelope,SphepherdBoy}
 # People (people/): body, shapes, skeleton, skins and masks of the MakeHuman project, CC0
 get makehuman makehumancommunity/makehuman a8bc2d54ff0ac92e78ff71431b1023eda42bf482 makehuman/data/{3dobjs,rigs,targets}
 get makehuman-data makehuman-js/makehuman-data e5d1a42cb469025a6d2b3ecea3e0252e6feccc1f public/data/skins

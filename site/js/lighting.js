@@ -174,7 +174,10 @@ export class Lighting {
   // light of lamps, sky and pools is worked out here instead, without shadows.
   async loadVolume(ld, path = 'tex/light_volume.json') {
     ld.bytes('assets/visitor.json').then(b => this.visitor.setBody(JSON.parse(new TextDecoder().decode(b)))).catch(e => console.warn('no body for the own shadow:', e));      // may arrive later
-    try { this.setVolume(unpackVolume(await new Response(new Blob([await ld.packed(path)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())); return true; }
+    try {
+      const q = ld.numbers ? await ld.numbers(path) : { buffer: await ld.packed(path) }; if (q.grey) { this.setVolume(volumeOf(q.head, sheetReader(q))); return true; }
+      this.setVolume(unpackVolume(await new Response(new Blob([q.buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())); return true;
+    }
     catch (e) { console.warn('light volume:', e); return false; }
   }
   setVolume({ dim, col, dirA, dirB, min = VOL.min, size = VOL.size, warp = VOL.warp }) {
@@ -244,13 +247,24 @@ function rgb9e5(r, g, b) {
 // log2 green, log2 red/green, log2 blue/green, direction of the red-green light, direction of the blue light. Bytes are differences to
 // the neighbour on the left (first column: to the row before). Levels above `fine` are stored at half resolution.
 function unpackVolume(buf) {
-  const len = new DataView(buf).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), src = new Uint8Array(buf, 4 + len);
-  const [nx, ny, nz] = h.dim, N = nx * ny * nz, F = [], hx = nx / 2, hz = nz / 2; let o = 0;
+  const len = new DataView(buf).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), src = new Uint8Array(buf, 4 + len); let o = 0;
+  return volumeOf(h, (p, k, w, d, t) => { for (let z = 0; z < d; z++) for (let x = 0, q = z * w; x < w; x++, q++) t[q] = src[o++] + (x ? t[q - 1] : z ? t[q - w] : 0); });
+}
+// The same planes side by side in one grey picture (build/greys.py), three planes in a row; levels begin at multiples of 16 pixels.
+function sheetReader({ head: h, grey, picture: [W] }) {
+  const up = v => Math.ceil(v / 16) * 16, [nx, ny, nz] = h.dim, fx = up(nx), fz = up(nz), cx = up(nx / 2), cz = up(nz / 2), rows = Math.ceil(h.fine / 2), cw = up(Math.max(2 * fx, 4 * cx)), ch = rows * fz + Math.ceil((ny - h.fine) / 4) * cz;
+  return (p, k, w, d, t) => {
+    const f = k < h.fine, i = f ? k : k - h.fine, x0 = (p % 3) * cw + (f ? (i % 2) * fx : (i % 4) * cx), y0 = Math.floor(p / 3) * ch + (f ? Math.floor(i / 2) * fz : rows * fz + Math.floor(i / 4) * cz);
+    for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) t[z * w + x] = grey[(y0 + z) * W + x0 + x];
+  };
+}
+// h: header. read(plane, level, width, depth, target): fills in one level.
+function volumeOf(h, read) {
+  const [nx, ny, nz] = h.dim, N = nx * ny * nz, F = [], hx = nx / 2, hz = nz / 2;
   for (let p = 0; p < 9; p++) {
     const out = new Float32Array(N), t = new Uint8Array(nx * nz);
     for (let k = 0; k < ny; k++) {
-      const w = k < h.fine ? nx : hx, d = k < h.fine ? nz : hz;
-      for (let z = 0; z < d; z++) for (let x = 0, q = z * w; x < w; x++, q++) t[q] = src[o++] + (x ? t[q - 1] : z ? t[q - w] : 0);
+      const w = k < h.fine ? nx : hx, d = k < h.fine ? nz : hz; read(p, k, w, d, t);
       for (let z = 0; z < nz; z++) for (let x = 0, q = nx * (k + ny * z); x < nx; x++, q++) {
         if (w === nx) { out[q] = t[z * w + x]; continue; }
         const X = Math.max(0, Math.min(w - 1.001, x / 2 - 0.25)), Z = Math.max(0, Math.min(d - 1.001, z / 2 - 0.25)), i = X | 0, j = Z | 0, a = X - i, b = Z - j, r = j * w + i;

@@ -41,19 +41,23 @@ export class Loader {
     })());
     return this.cache.get(path);
   }
-  async image(path) { return shrink(await picture(new Blob([await this.bytes(path)], { type: path.endsWith('png') ? 'image/png' : path.endsWith('webp') ? 'image/webp' : 'image/jpeg' })), this.maxSize); }
+  async image(path) { const im = await picture(new Blob([await this.bytes(path)], { type: path.endsWith('png') ? 'image/png' : path.endsWith('webp') ? 'image/webp' : 'image/jpeg' })); return /surf_layers/.test(path) ? im : shrink(im, this.maxSize); }       // surf_layers: a stack of small tiles, needed as it is
   // Small versions of the pictures, all in one file. The courtyard opens with them; the full ones follow while the visitor looks around.
   small() { return this._small ||= !this.m['tex/small.json'] ? Promise.resolve({}) : this.bytes('tex/small.json').then(b => JSON.parse(new TextDecoder().decode(b))).catch(() => ({})); }
   // Fetches the full versions, two at a time. They are put in place one by one by sharpen(), between two pictures.
-  async fetchFull(first = /pave|plas|lime|gran|leda/) {
+  async fetchFull(models = null, first = /lm4|pave|plas|lime|gran|leda/) {
     this.cb = null; const list = this.rest.splice(0).sort((a, b) => first.test(b.path) - first.test(a.path));
     const work = async () => { for (let q; (q = list.shift());) try { q.img = await this.image(q.path); this.sharp.push(q); while (this.sharp.length > 3) await new Promise(f => setTimeout(f, 200)); } catch (e) { console.warn('picture:', q.path, e); } };
-    await Promise.all([work(), work()]);
+    await Promise.all([work(), Promise.resolve(models).then(work)]);       // the second one waits for the models
   }
   // Puts one finished picture in place. Returns false when there is nothing to do.
-  sharpen(renderer) { const q = this.sharp.shift(); if (!q) return false; q.t.dispose(); q.t.image = q.img; q.t.needsUpdate = true; renderer.initTexture(q.t); return true; }
+  sharpen(renderer) { const q = this.sharp.shift(); if (!q) return false; if (q.t.userData.full) { q.t.userData.full(q.img); return true; } q.t.dispose(); q.t.image = q.img; q.t.needsUpdate = true; renderer.initTexture(q.t); return true; }
+  // The same, or numbers kept as the brightness of a WebP picture: { format, picture: [width, height], data }.
+  async numbers(path) { const j = JSON.parse(new TextDecoder().decode(await this.bytes(path))), b = unbase64(j.data); return j.picture ? { ...j, grey: await greys(b, ...j.picture) } : { ...j, buffer: b.buffer }; }
   async volume(path, n, channels) {
-    const t = new THREE.Data3DTexture(new Uint8Array(await this.packed(path)), n, n, n);
+    const q = await this.numbers(path), d = q.grey ? new Uint8Array(n * n * n * channels) : new Uint8Array(q.buffer);
+    if (q.grey) { const W = q.picture[0], row = W / n; for (let c = 0, i = 0; c < channels; c++) for (let z = 0; z < n; z++, i++) { const X = (i % row) * n, Y = Math.floor(i / row) * n; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) d[(x + n * (y + n * z)) * channels + c] = q.grey[(Y + y) * W + X + x]; } }
+    const t = new THREE.Data3DTexture(d, n, n, n);
     t.format = channels === 4 ? THREE.RGBAFormat : THREE.RedFormat; t.minFilter = t.magFilter = THREE.LinearFilter;
     t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping; t.unpackAlignment = 1; t.needsUpdate = true; return t;
   }
@@ -75,6 +79,11 @@ function unbase64(s) {
 async function picture(blob) {
   if (globalThis.createImageBitmap) try { return await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); } catch { /* the old way, then */ }
   const url = URL.createObjectURL(blob), im = new Image(); im.src = url; await im.decode(); URL.revokeObjectURL(url); return im;
+}
+// Brightness of every pixel of a grey picture.
+async function greys(bytes, w, h) {
+  const im = await picture(new Blob([bytes], { type: 'image/webp' })), cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0);
+  const d = g.getImageData(0, 0, w, h).data, out = new Uint8Array(w * h); for (let i = 0; i < out.length; i++) out[i] = d[i * 4 + 1]; return out;
 }
 function shrink(img, max) {
   const k = max / Math.max(img.width, img.height); if (k >= 1) return img;
@@ -107,26 +116,31 @@ export async function buildWorld(ld, lighting, layout, opts) {
   // statues with their own scanned normal and occlusion maps
   const scans = {};
   for (const n of opts.scans) scans[n] = Promise.all([ld.tex(`assets/statues/${n}_normal.jpg`, { repeat: false }), ld.tex(`assets/statues/${n}_ao.jpg`, { repeat: false })]);
-  const scanMat = {};
+  const scanMat = {}, marbled = (normalMap, aoMap) => { const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, normalMap, aoMap, roughness: 0.42, specularIntensity: 0.8 }); m.normalScale.set(1, -1); return marbleScan(m, lighting, material); };
   for (const n of opts.scans) {
     const [nm, ao] = await scans[n];
-    const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, normalMap: nm, aoMap: ao, roughness: 0.42, specularIntensity: 0.8 });
-    m.normalScale.set(1, -1); scanMat[n] = marbleScan(m, lighting, material);
+    scanMat[n] = marbled(nm, ao);
   }
+  // The same stone without maps, for the rocks and waves that the statues stand on.
+  let rough; const pixel = (...c) => { const q = new THREE.DataTexture(new Uint8Array(c), 1, 1); q.needsUpdate = true; return q; }, rock = () => { if (!rough) { rough = marbled(pixel(128, 128, 255, 255), pixel(255, 255, 255, 255)); rough.name = 'prop:marble'; } return rough; };
 
-  const protos = {};
-  props.updateMatrixWorld(true);
-  for (const node of [...props.children]) {
-    const parts = [];
-    node.traverse(o => { if (!o.isMesh) return;
-      const g = unpack(o.geometry).applyMatrix4(o.matrixWorld);   // prototypes sit at the origin
-      const nm = o.material.name, scan = opts.scans.find(s => nm === 'marble_' + s);
-      parts.push({ g, name: nm, m: scan ? scanMat[scan] : material(nm, 'prop', { color: g.attributes.color, clone: () => o.material.clone() }) }); });
-    protos[node.name] = parts;
-  }
+  const protos = {}, waiting = [];                // waiting: things whose model comes after the start
+  const learn = props => {
+    props.updateMatrixWorld(true);
+    for (const node of [...props.children]) {
+      const parts = [];
+      node.traverse(o => { if (!o.isMesh) return;
+        const g = unpack(o.geometry).applyMatrix4(o.matrixWorld);   // prototypes sit at the origin
+        const nm = o.material.name, scan = opts.scans.find(s => nm === 'marble_' + s);
+        parts.push({ g, name: nm, m: scan ? scanMat[scan] : nm === 'marble' && /^(statue|venus|triton)/.test(node.name) ? rock() : material(nm, 'prop', { color: g.attributes.color, clone: () => o.material.clone() }) }); });
+      protos[node.name] = parts;
+    }
+  };
+  learn(props);
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0);
+  let group = root;
   const place = (name, all) => {                  // all: [x, y, z, rotY, scale, extra stretch along x]
-    if (!protos[name]) { console.warn('missing prop', name); return; }
+    if (!protos[name]) { waiting.push([name, all]); return; }
     const parts = new Map(), many = all.length * protos[name].reduce((a, p) => a + (p.g.index?.count || 0) / 3, 0) > 12000;
     // heavy groups: one batch per 30 m of the courtyard, so that whatever is behind the camera is skipped
     for (const it of all) { const k = many ? Math.floor(it[0] / 30) : 0; parts.has(k) ? parts.get(k).push(it) : parts.set(k, [it]); }
@@ -139,7 +153,7 @@ export async function buildWorld(ld, lighting, layout, opts) {
       im.computeBoundingSphere(); im.name = name; im.userData.prop = name;
       const far = p.name === 'foliage' && name === 'urn' ? 25 : MIRROR_FAR[name]; if (far !== undefined) im.userData.mirrorFar = far;
       if (!/glass_clear|flood_lens/.test(p.name)) im.layers.enable(SHADOW_LAYER);
-      root.add(im);
+      group.add(im);
     }
   };
   for (const s of layout.statues) place(s.node, [[s.x, s.pedestal_h, s.z, s.rotY]]);
@@ -163,9 +177,16 @@ export async function buildWorld(ld, lighting, layout, opts) {
   root.add(fallenLeaves(layout, opts.extra, material('foliage', 'prop')));
 
   root.traverse(o => { if (o.isMesh) { o.matrixAutoUpdate = false; } });
-  // Fine ornaments come after the start: one can walk around without them for a few seconds.
-  const more = async () => { if (!layout.files?.fine) return null; const g = building(await ld.glb(layout.files.fine), 40); g.traverse(o => { if (o.isMesh) o.matrixAutoUpdate = false; }); root.add(g); g.updateMatrixWorld(true); return g; };
-  return { root, material, more };
+  // After the start: the rest of the furniture, and the fine ornaments. One can walk around without them for a few seconds.
+  // attach: puts what has arrived into the courtyard at once; the page first compiles its shaders.
+  const still = g => { g.traverse(o => { if (o.isMesh) o.matrixAutoUpdate = false; }); g.updateMatrixWorld(true); return g; };
+  const more = async ({ attach = true } = {}) => { if (!layout.files?.fine) return null; const g = still(building(await ld.glb(layout.files.fine), 40)); if (attach) root.add(g); return g; };
+  const things = async ({ attach = true } = {}) => {
+    if (layout.files?.propsMore) learn(await ld.glb(layout.files.propsMore)); const list = waiting.splice(0); if (!list.length) return null;
+    group = new THREE.Group(); for (const [name, all] of list) protos[name] ? place(name, all) : console.warn('missing prop', name); const g = still(group); group = root; if (attach) root.add(g); return g;
+  };
+  if (!layout.files?.propsMore) for (const [name] of waiting.splice(0)) console.warn('missing prop', name);
+  return { root, material, more, things };
 }
 // Beyond this distance (metres) a small prop is thinner than a pixel of the mirror image and is left out of it.
 const MIRROR_FAR = { fence_bar_unit: 25, fence_post: 40, handrail: 25, slippers: 0, towel: 15, bench_towels: 20, robe_rack: 30 };

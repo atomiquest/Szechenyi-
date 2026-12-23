@@ -55,17 +55,22 @@ def pot_shrub():
     L.put(m); return m, dict(angle={'*': 40, G: 50}, ao=(24, .35, True), amin=.12)
 def _tree(seed, H_, crown, trunk, r0, detail=1.):
     """bare plane tree as in a reference picture: clear stem, then a fan of long arching branches that all turn upwards, fine straight twigs"""
-    m = Mesh(); rng = np.random.default_rng(seed); C = {0: .75, 1: .82, 2: .9, 3: .95}
+    m = Mesh(); rng = np.random.default_rng(seed); C = {0: .75, 1: .82, 2: .9, 3: .95, 4: .95}
     def limb(p, d, L, r, lev):
-        seg = [6, 5, 3, 1][lev]; k = [9, 5, 3, 3][lev]; P = [p]; q = p.copy(); dd = d / np.linalg.norm(d)
-        for i in range(seg): dd = dd + rng.normal(0, [.03, .05, .07, .05][lev], 3) + np.array([0, [.0, .20, .16, .06][lev], 0]); dd /= np.linalg.norm(dd); q = q + dd * L / seg; P.append(q.copy())
-        P = np.array(P); sc = np.linspace(1, [.55, .30, .35, .4][lev], seg + 1); V, F, T = sweep(P, circ(r, k), up=(1, .02, .03) if abs(dd[1]) > .5 else (0, 1, 0), scale=sc, caps=False); m.add(V, F, T, 'bark', np.full((len(V), 3), C[lev])); return P, sc
+        seg = [6, 5, 3, 2, 1][lev]; k = [9, 5, 3, 3, 3][lev]; P = [p]; q = p.copy(); dd = d / np.linalg.norm(d)
+        for i in range(seg): dd = dd + rng.normal(0, [.03, .05, .07, .07, .05][lev], 3) + np.array([0, [.0, .20, .16, .10, .05][lev], 0]); dd /= np.linalg.norm(dd); q = q + dd * L / seg; P.append(q.copy())
+        P = np.array(P); sc = np.linspace(1, [.55, .30, .35, .45, .4][lev], seg + 1); V, F, T = sweep(P, circ(r, k), up=(1, .02, .03) if abs(dd[1]) > .5 else (0, 1, 0), scale=sc, caps=False); m.add(V, F, T, 'bark', np.full((len(V), 3), C[lev])); return P, sc
     P, sc = limb(np.zeros(3), np.array([.02, 1, .01]), trunk + (H_ - trunk) * .45, r0, 0); m.add(*lathe([(r0 * 1.5, -.05), (r0 * 1.25, .06), (r0 * 1.06, .22), (r0, .40)], 9), 'bark', (.7, .7, .7)); n1 = int(26 * detail)
     for i in range(n1):
         t = (i + .5) / n1; y = trunk + (P[-1, 1] - trunk) * t ** .85; b = np.array([np.interp(y, P[:, 1], P[:, k]) for k in range(3)]); a = i * 2.39996 + rng.normal(0, .3); sp = math.radians(76 - 48 * t + rng.normal(0, 6)); d = np.array([math.sin(a) * math.sin(sp), math.cos(sp), math.cos(a) * math.sin(sp)]); L1 = min((H_ - y) * (1.02 - .1 * t), crown * 1.55) * rng.uniform(.82, 1.05); P1, s1 = limb(b, d, L1, r0 * (.36 - .12 * t), 1); n2 = int(7 * detail) + 1
-        for j in range(n2):
-            u = .22 + .74 * (j + .6) / n2; x = u * (len(P1) - 1); k = min(int(x), len(P1) - 2); b2 = P1[k] + (P1[k + 1] - P1[k]) * (x - k); ax = P1[k + 1] - P1[k]; ax /= np.linalg.norm(ax); q = np.cross(ax, rng.normal(0, 1, 3)); q /= np.linalg.norm(q); d2 = ax * .78 + q * .55 + [0, .30, 0]; L2 = L1 * (.40 - .16 * u) * rng.uniform(.8, 1.25); P2, s2 = limb(b2, d2, L2, r0 * .085 * (1.1 - .45 * u), 2)
-            for w in range(3): z = .35 + .28 * w; x = z * (len(P2) - 1); k = min(int(x), len(P2) - 2); b3 = P2[k] + (P2[k + 1] - P2[k]) * (x - k); ax = P2[k + 1] - P2[k]; ax /= np.linalg.norm(ax); q = np.cross(ax, rng.normal(0, 1, 3)); q /= np.linalg.norm(q); limb(b3, ax * .8 + q * .5 + [0, .25, 0], L2 * rng.uniform(.35, .6), r0 * .038, 3)
+        for j in range(n2 + 1):
+            if j == n2: ax = P1[-1] - P1[-2]; ax /= np.linalg.norm(ax); L2 = L1 * rng.uniform(.26, .36); P2, s2 = limb(P1[-1] - ax * .02, ax, L2, r0 * (.36 - .12 * t) * .30, 2)      # the branch runs out into a long thin end
+            else:
+                u = .22 + .74 * (j + .6) / n2; x = u * (len(P1) - 1); k = min(int(x), len(P1) - 2); b2 = P1[k] + (P1[k + 1] - P1[k]) * (x - k); ax = P1[k + 1] - P1[k]; ax /= np.linalg.norm(ax); q = np.cross(ax, rng.normal(0, 1, 3)); q /= np.linalg.norm(q); d2 = ax * .78 + q * .55 + [0, .30, 0]; L2 = L1 * (.40 - .16 * u) * rng.uniform(.8, 1.25); P2, s2 = limb(b2, d2, L2, r0 * .085 * (1.1 - .45 * u), 2)
+            for w in range(6):                          # twigs, and twigs on the twigs: together they are the haze around a winter crown
+                z = .18 + .155 * w; x = z * (len(P2) - 1); k = min(int(x), len(P2) - 2); b3 = P2[k] + (P2[k + 1] - P2[k]) * (x - k); ax = P2[k + 1] - P2[k]; ax /= np.linalg.norm(ax); q = np.cross(ax, rng.normal(0, 1, 3)); q /= np.linalg.norm(q); L3 = max(L2 * rng.uniform(.34, .62) * (1.1 - .45 * z), .16); P3, s3 = limb(b3, ax * .8 + q * .52 + [0, .25, 0], L3, r0 * .036, 3)
+                for v in (.34, .72):
+                    x = v * 2; k = min(int(x), 1); b4 = P3[k] + (P3[k + 1] - P3[k]) * (x - k); ax = P3[k + 1] - P3[k]; ax /= np.linalg.norm(ax); q = np.cross(ax, rng.normal(0, 1, 3)); q /= np.linalg.norm(q); limb(b4, ax * .82 + q * .5 + [0, .2, 0], L3 * rng.uniform(.40, .66), r0 * .022, 4)
     return m, dict(angle=70, ao=None)
 def tree_bare(): return _tree(5, 7.3, 2.3, 2.3, .155)
 def tree_bare_wide(): return _tree(9, 8.6, 3.6, 2.4, .20)

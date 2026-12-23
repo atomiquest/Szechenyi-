@@ -22,9 +22,9 @@ export function setSurfaceQuality({ relief = 10, reliefRange = 7, detailRange = 
 const SETS = {
   cobble: { f: 'pave', t: 2, n: 1, r: 1, c: [1.16, 1.15, 1.13], h: 0.020, d: [2, 4.0, 0.42, 0.8], w: [1, 0, 0.10, 0], m: [0, 0, 0, 0], e: [0.40, 0.40, 0.07, 0] },
   granite: { f: 'gran', t: 1.5, n: 1, r: 1, c: [1.20, 1.21, 1.22], h: 0, d: [4, 5.0, 0.5, 0.8], w: [1, 0.5, 0.12, 0.8], m: [0, 0, 0, 0], e: [0.47, 0.20, 0.09, 1] },
-  tile_blue: { f: 'tile_blue', t: 1.2, n: 0.8, r: 0.7, c: [1, 1, 1], h: 0, d: [5, 5, 0.10, 0.2], w: [0.7, 0, 0.05, 0], m: [0, 0, 0, 0], e: [1.35, 0.30, 0.10, 0] },
+  tile_blue: { f: 'tile_blue', t: 1.2, n: 0.8, r: 0.7, c: [1.75, 1.42, 1.32], h: 0, d: [5, 5, 0.10, 0.2], w: [0.7, 0, 0.05, 0], m: [0, 0, 0, 0], e: [1.35, 0.30, 0.10, 0] },
   plaster_yellow: { f: 'plas', t: 2.4, n: 0.36, r: 1, c: [1.12, 1.22, 1.02], h: 0, d: [3, 3.3, 0.30, 0.8], w: [0.75, 0.70, 0.10, 0.25], m: [0, 0, 0, 1], e: [0.7, 0.5, 0, 0] },
-  stone_light: { f: 'lime', t: 2, n: 0.9, r: 1, c: [1.10, 1.11, 1.10], h: 0, d: [2, 4.0, 0.60, 1.0], w: [1.0, 0.85, 0.15, 0.9], m: [0.46, 1.05, 0.8, 0], e: [0.5, 0.8, 1, 1] },
+  stone_light: { f: 'lime', t: 2, n: 0.9, r: 1, c: [1.36, 1.35, 1.31], h: 0, d: [2, 4.0, 0.50, 0.6], w: [0.85, 0.42, 0.15, 0.9], m: [0.46, 1.05, 0.8, 0], e: [0.5, 0.8, 1, 1] },
   stone_grey: { f: 'lime', t: 2, n: 1.0, r: 1, c: [0.60, 0.565, 0.49], h: 0, d: [2, 4.0, 0.70, 1.0], w: [1.0, 0.75, 0.18, 0.8], m: [0.74, 1.55, 0.8, 0], e: [0.9, 0.8, 0, 0] },
   marble: { f: 'marble', o: 'orm', t: 2, n: 0.7, r: 0.9, c: [1, 1, 1], h: 0, d: [4, 5.0, 0.35, 0.6], w: [0.9, 0.5, 0.10, 0.5], m: [0, 0, 0, 0], e: [0.3, 0.3, 0, 0] },
   iron_green: { f: 'iron_green', o: 'orm', t: 1, n: 0.7, r: 0.85, c: [1.9, 1.42, 1.22], h: 0, d: [5, 5.0, 0.8, 1.0], w: [0.8, 0, 0.10, 0.6], m: [0, 0, 0, 0], e: [0, 0, 0, 0], b: 1 },
@@ -40,7 +40,7 @@ SETS.plaster_cream = { ...SETS.plaster_yellow, c: [1.24, 1.60, 3.55], m: [0, 0, 
 SETS.tile_cream = { ...SETS.tile_dark, f: 'pool_tile', c: [1.26, 0.90, 0.60] };                    // pale yellow tiles of the statue platforms
 SETS.iron_green.e = [0, 0, 0, 0];
 // Things without a texture: [colour, roughness, metalness, sheen]. The models carry tint and shading in their vertex colours.
-const PLAIN = { bark: [[0.024, 0.017, 0.012], 0.85], wood_white: [[0.66, 0.66, 0.68], 0.42], paint: [[1, 1, 1], 0.42], iron_white: [[0.72, 0.72, 0.70], 0.38], glass_off: [[0.70, 0.68, 0.62], 0.22],
+const PLAIN = { bark: [[0.046, 0.037, 0.029], 0.9], wood_white: [[0.66, 0.66, 0.68], 0.42], paint: [[1, 1, 1], 0.42], iron_white: [[0.72, 0.72, 0.70], 0.38], glass_off: [[0.70, 0.68, 0.62], 0.22],
   steel: [[0.62, 0.63, 0.64], 0.32, 0.9], rubber: [[1, 1, 1], 0.75], cloth_terry: [[1, 1, 1], 0.92, 0, 0.5], sign: [[1, 1, 1], 0.5] };
 const TWO_SIDED = new Set(['cloth_terry']), FLOOR = new Set(['cobble', 'granite', 'tile_blue']);      // FLOOR: lies flat; pedestals and pool walls that belong to the ground mesh are shaded like walls
 const METAL = { brass: 1, copper_dark: 0.6, roof_zinc: 0.6 };
@@ -62,7 +62,17 @@ const GRAIN_APPLY = /* glsl */`
     if (fine > 0.0 && uGrain.y > 0.0){ bool top = n.y > max(n.x, n.z), side = n.x > n.z; vec2 q = top ? vBathPos.xz : side ? vBathPos.zy : vBathPos.xy, qx = top ? X.xz : side ? X.zy : X.xy, qy = top ? Y.xz : side ? Y.zy : Y.xy;
       vec3 d = textureGrad(uLayers, vec3(q * uGrain.y, uGrain.x), qx * uGrain.y, qy * uGrain.y).rgb, T = top || !side ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0), B = top ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
       diffuseColor.rgb *= 1.0 + (d.z - 0.5) * 2.0 * uGrain.w * fine; normal = normalize(normal + mat3(viewMatrix) * (T * (d.x * 2.0 - 1.0) + B * (d.y * 2.0 - 1.0)) * uGrain.z * fine); } }`;
-const GRAIN = { cloth_terry: [4, 9.0, 0.55, 0.45], rubber: [4, 6.0, 0.35, 0.25], paint: [5, 4.0, 0.10, 0.10], iron_white: [5, 4.0, 0.12, 0.15], bark: [2, 5.0, 0.80, 0.80], wood_white: [5, 3.0, 0.12, 0.12] };
+const GRAIN = { cloth_terry: [4, 9.0, 0.55, 0.45], rubber: [4, 6.0, 0.35, 0.25], paint: [5, 4.0, 0.10, 0.10], iron_white: [5, 4.0, 0.12, 0.15], bark: [2, 5.0, 0.35, 0.40], wood_white: [5, 3.0, 0.12, 0.12] };
+
+// Bark: plates between long furrows that branch and join.
+const BARK_APPLY = /* glsl */`
+  { vec3 X = dFdx(vBathPos), Y = dFdy(vBathPos); float dist = length(vViewPosition), near = 1.0 - smoothstep(7.0, 22.0, dist);
+    vec2 w = vBathN.xz * vBathN.xz; w /= w.x + w.y + 1e-3; const vec2 k = vec2(4.2, 0.72);                      // no branch: Direct3D wants its derivatives outside of one
+      vec3 m = textureGrad(uLayers, vec3(vBathPos.zy * k, 0.0), X.zy * k, Y.zy * k).rgb * w.x + textureGrad(uLayers, vec3(vBathPos.xy * k + 0.37, 0.0), X.xy * k, Y.xy * k).rgb * w.y;
+      float furrow = smoothstep(0.70, 0.97, 1.0 - abs(m.g * 2.0 - 1.0)), h = (0.35 * m.r - furrow) * 0.011 * near;
+      diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(1.45, 1.42, 1.38) * (0.60 + 0.80 * m.r), vec3(0.30, 0.27, 0.25), furrow), near);
+      vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition), r1 = cross(sy, normal), r2 = cross(normal, sx); float det = dot(sx, r1);
+      normal = normalize(abs(det) * normal - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2)); }`;
 
 const SURF_PARS = /* glsl */`
   varying vec3 vSurfUv;     // metres on the surface (along the wall, down), a shift for every placed prop
@@ -183,7 +193,7 @@ const SURF_MAIN = /* glsl */`
     else { q = vec2(uv.x + vSurfUv.z, -P.y); qx = vec2(Ux.x, Px.y); qy = vec2(Uy.x, Py.y); }
     vec3 w0 = sLayer(q, qx, qy, 0.13, 0.0), w1 = vec3(0.5, 0.5, 0.3);
     if (dist < 80.0){ vec2 k = vec2(1.0, 0.36); w1 = sLayer(q * k + 3.1, qx * k, qy * k, 0.62, 0.0); }
-    float steep = 1.0 - smoothstep(0.55, 0.85, abs(Ng.y)), joint = 0.0, tint = 0.0;
+    float steep = 1.0 - smoothstep(0.55, 0.85, abs(Ng.y)), joint = 0.0, tint = 0.0, seal = 0.0;
     #ifdef BATH_WX
       if (wx.b < 0.6) tint = wx.b - 0.275;
       else if (wx.b < 0.93 && uSurfD.x > 0.0 && steep > 0.5){                                        // ashlar: courses with staggered upright joints
@@ -198,7 +208,8 @@ const SURF_MAIN = /* glsl */`
       alb *= 1.0 - 0.30 * smoothstep(th - 0.05, th, f) * (1.0 - a); alb = mix(alb, vec3(0.52, 0.475, 0.385) * (0.85 + 0.3 * w1.r), a); rough = mix(rough, 0.92, a); }
     #ifdef BATH_WX
       if (uSurfE.w > 0.5 && max(abs(abs(P.x) - uPlan.y), abs(P.z)) < uPlan.z && P.y < uPlan.w + 0.02){   // round pedestals of the two bathers' statues: sealed joints, a stained lip, always damp from the spray
-        float h = uPlan.w - P.y; joint = max(joint, steep * smoothstep(0.35, 0.80, wx.r) * smoothstep(0.42, 0.50, h) * 0.8);
+        float h = uPlan.w - P.y; seal = steep * smoothstep(0.35, 0.80, wx.r) * smoothstep(0.42, 0.50, h); joint = max(joint, seal * smoothstep(0.50, 0.74, w1.g) * 0.5);      // pale mortar, here and there a crack
+        alb = mix(alb, vec3(0.43, 0.40, 0.34), seal * 0.55); alb *= mix(vec3(1.0), vec3(0.90, 0.97, 0.60), steep * smoothstep(0.50, 0.80, w0.g * 0.55 + w1.g * 0.45) * 0.75);      // a breath of moss
         alb *= mix(vec3(1.0), vec3(0.52, 0.43, 0.335), steep * (1.0 - smoothstep(0.28, 0.36, h)) * (0.50 + 0.50 * smoothstep(0.25, 0.75, w0.g * 0.35 + w1.g * 0.65)) * (0.3 + 0.7 * smoothstep(0.02, 0.13, h)));
         alb *= vec3(0.80, 0.765, 0.70); rough *= 0.86;
       }
@@ -207,7 +218,7 @@ const SURF_MAIN = /* glsl */`
     float often = smoothstep(0.34, 0.80, w0.r * 0.55 + w0.g * 0.25 + w1.g * 0.20), drip = smoothstep(0.16, 0.80, wx.g * uSurfC.y * (w1.b * 1.40 + 0.06 + 0.25 * w0.g) * (0.35 + 0.95 * often)) * steep;
     alb *= mix(vec3(1.0), vec3(0.46, 0.405, 0.34), drip * 0.80); rough -= 0.10 * drip;
     alb *= mix(vec3(1.0), vec3(0.80, 0.70, 0.575), smoothstep(0.45, 0.95, (1.0 - w0.g) * 0.55 + w1.g * 0.30 + wx.g * 0.35) * uSurfC.y * 0.75 * steep * step(0.001, uSurfD.x));   // iron-brown clouds in the limestone
-    float soot = clamp(wx.r * (0.40 + 1.05 * w1.g) * uSurfC.x, 0.0, 0.90); alb *= mix(vec3(1.0), vec3(0.30, 0.255, 0.21), soot); ao *= 1.0 - 0.35 * wx.r;
+    float dark = wx.r * (1.0 - 0.8 * seal), soot = clamp(dark * (0.40 + 1.05 * w1.g) * uSurfC.x, 0.0, 0.90); alb *= mix(vec3(1.0), vec3(0.30, 0.255, 0.21), soot); ao *= 1.0 - 0.35 * dark;
     alb *= mix(vec3(1.0), vec3(0.60, 0.585, 0.54), up * uSurfE.y * smoothstep(0.25, 0.8, w1.g * 0.6 + w0.g * 0.4));
     float foot = (1.0 - smoothstep(0.05, 0.7 + 1.1 * w0.r, P.y - 0.25 * w1.b)) * steep * uSurfE.x; alb *= mix(vec3(1.0), vec3(0.58, 0.555, 0.52), foot); rough *= 1.0 - 0.22 * foot;
     alb *= mix(vec3(1.0), vec3(0.26, 0.225, 0.19), joint); ao *= 1.0 - 0.5 * joint;
@@ -346,9 +357,30 @@ export function describeWindows(mesh, gap = 0) {
 
 // ------------------------------------------------------------------ materials
 async function layerArray(ld) {                       // the layers of surf_layers.jpg as one array texture
-  const t = await ld.tex('tex/surf_layers.jpg'), im = t.image, S = im.width, n = Math.round(im.height / S), cv = document.createElement('canvas'); cv.width = S; cv.height = im.height;
-  const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0); const a = new THREE.DataArrayTexture(new Uint8Array(g.getImageData(0, 0, S, im.height).data.buffer), S, S, n);
-  a.format = THREE.RGBAFormat; a.wrapS = a.wrapT = THREE.RepeatWrapping; a.minFilter = THREE.LinearMipmapLinearFilter; a.magFilter = THREE.LinearFilter; a.generateMipmaps = true; a.anisotropy = 4; a.needsUpdate = true; t.dispose(); return a;
+  const t = await ld.tex('tex/surf_layers.jpg'), a = new THREE.DataArrayTexture(null, 1, 1, 1);
+  const fill = im => {
+    const S = im.width, n = Math.round(im.height / S), cv = document.createElement('canvas'); cv.width = S; cv.height = im.height; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0);
+    a.dispose(); a.image = { data: new Uint8Array(g.getImageData(0, 0, S, im.height).data.buffer), width: S, height: S, depth: n }; a.needsUpdate = true;
+  };
+  a.format = THREE.RGBAFormat; a.wrapS = a.wrapT = THREE.RepeatWrapping; a.minFilter = THREE.LinearMipmapLinearFilter; a.magFilter = THREE.LinearFilter; a.generateMipmaps = true; a.anisotropy = 4;
+  fill(t.image); t.userData.full = fill; t.dispose(); return a;      // full: called again when the picture has arrived in full size
+}
+
+// Frosted globe with the bulb inside: white-hot in the middle, golden towards the edge, as in photographs.
+function lampGlass() {
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  m.onBeforeCompile = s => {
+    s.vertexShader = s.vertexShader.replace('void main() {', 'varying vec3 vGlobeN, vGlobeV;\nvoid main() {').replace('#include <project_vertex>', `#include <project_vertex>
+      { mat4 gm = modelMatrix;
+      #ifdef USE_INSTANCING
+        gm = modelMatrix * instanceMatrix;
+      #endif
+      vGlobeN = mat3(gm) * normal; vGlobeV = cameraPosition - (gm * vec4(position, 1.0)).xyz; }`);
+    s.fragmentShader = s.fragmentShader.replace('void main() {', 'varying vec3 vGlobeN, vGlobeV;\nvoid main() {').replace('#include <color_fragment>', `#include <color_fragment>
+      { float c = clamp(dot(normalize(vGlobeN), normalize(vGlobeV)), 0.0, 1.0), bulb = smoothstep(0.66, 0.995, c);
+        diffuseColor.rgb = vec3(1.0, 0.60, 0.125) * mix(1.7, 4.2, c * c) + vec3(1.0, 0.84, 0.58) * 24.0 * bulb * bulb; }`);
+  };
+  m.customProgramCacheKey = () => 'lampGlass'; return m;
 }
 
 export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }) {
@@ -388,7 +420,7 @@ export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }
       m = new THREE.MeshStandardMaterial({ color: 0x07090b, roughness: 0.05, metalness: 0, emissive: 0xffffff, envMapIntensity: 1.1 });
       patchMaterial(m, lighting, { key, uniforms: { ...shared, uAtlas: { value: atlas }, uRoom: { value: ROOMS.map(r => new THREE.Vector4(...r)) }, uGlow: WINDOW_GLOW, uApse: v4(ax, az, ar + 2.0, layout.court.apse_top ?? 9.5) },
         vertexPars: 'attribute vec4 aWin, aPane; attribute vec2 aHalf; varying vec4 vWin, vPane; varying vec2 vHalf;\n', vertexMain: 'vWin = aWin; vPane = aPane; vHalf = aHalf;', extraPars: GLASS_PARS, afterNormal: GLASS_MAIN });
-    } else if (name === 'glass_lamp') m = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.42).multiplyScalar(9) });
+    } else if (name === 'glass_lamp') m = lampGlass();
     else if (name === 'flood_lens') m = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.80, 0.42).multiplyScalar(60) });
     else if (name === 'flood_body') m = patchMaterial(new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45, metalness: 0.4 }), lighting, { key });
     else if (name === 'glass_clear') m = new THREE.MeshStandardMaterial({ color: 0xaac4c4, roughness: 0.06, transparent: true, opacity: 0.16, depthWrite: false });
@@ -401,7 +433,7 @@ export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }
       m.color.setRGB(...c); if (sheen) { m.sheen = sheen; m.sheenRoughness = 0.8; m.sheenColor.setScalar(0.35); }
       if (name === 'sign') m.map = signs;
       if (lm) { m.lightMap = lm; m.lightMapIntensity = lightmaps.scale; }
-      patchMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, uniforms: { ...shared, uGrain: v4(...(GRAIN[name] || [0, 0, 0, 0])) }, extraPars: MACRO + GRAIN_PARS, afterNormal: (name === 'sign' ? '' : MACRO_APPLY) + GRAIN_APPLY });
+      patchMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, uniforms: { ...shared, uGrain: v4(...(GRAIN[name] || [0, 0, 0, 0])) }, extraPars: MACRO + GRAIN_PARS, afterNormal: (name === 'sign' ? '' : MACRO_APPLY) + (name === 'bark' ? BARK_APPLY : '') + GRAIN_APPLY });
     } else m = patchMaterial((src?.clone?.() ?? new THREE.MeshStandardMaterial({ color: 0x807868, roughness: 0.7 })), lighting, { key });
     m.name = key; made.set(key, m); return m;
   }
@@ -457,7 +489,8 @@ export function marbleScan(m, lighting, material) {
       float fine = 1.0 - smoothstep(uSurfQ.z * 0.3, uSurfQ.z, dist);
       if (fine > 0.0){ vec3 d = textureGrad(uLayers, vec3(q * 5.0, 4.0), qx * 5.0, qy * 5.0).rgb; c *= 1.0 + (d.z - 0.5) * 0.9 * fine; roughnessFactor += (0.5 - d.z) * 0.22 * fine;
         vec3 T = side ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0); normal = normalize(normal + mat3(viewMatrix) * (T * (d.x * 2.0 - 1.0) + vec3(0.0, d.y * 2.0 - 1.0, 0.0)) * 0.22 * fine * (1.0 - w.y)); }
-      diffuseColor.rgb = c; roughnessFactor = mix(roughnessFactor, 0.62, honey * 0.6); }`,
+      diffuseColor.rgb = c * mix(vec3(0.30, 0.26, 0.22), vec3(1.0), smoothstep(0.05, 0.95, vColor.r));      // vertex colours: where little of the sky is seen
+      roughnessFactor = mix(roughnessFactor, 0.62, honey * 0.6); }`,
     // light bleeding through thin marble edges
     afterLights: 'outgoingLight += diffuseColor.rgb * vec3(1.0, 0.8, 0.6) * 0.03 * lampLight(vBathPos);' });
 }
