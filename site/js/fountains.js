@@ -68,18 +68,34 @@ float flap(float a, float t, float l){ float s = t - uTime;
 const SHINE_GLSL = /* glsl */`
 ${LIGHT_GLSL}
 uniform float uDay;
-void shine(vec3 p, vec3 V, out vec3 amb, out vec3 key, out vec3 dir, out vec3 thru){
-  vec3 d; amb = lampLight(p, d); amb *= 0.0796 * (1.0 - 0.55 * dot(d, V));
-  key = vec3(0.0); thru = vec3(0.0); dir = vec3(0.0, 1e-4, 0.0);
+uniform vec2 uFill;
+uniform vec4 uSpark;                         // in a floodlight: strength of the flash of single drops, of the glint along strings, of the lit mist; seconds over which a flying drop is drawn out
+// T: direction along a string of water (or vec3(0.0)). Besides the light of shine():
+// flash: what ONE drop sends to the eye. It is a lens (most of the light goes on within 30 degrees of its way), its skin mirrors the lamp to all sides, and
+//        some comes back near 42 degrees from the lamp, where the rainbow stands. Whiter than the lamp: a glint is too bright for its colour to show.
+// line:  what a string mirrors along its whole length when it lies right, as a wet hair does.
+// All of it is light of the floodlights: nothing before they come on, nothing in the shadow of the statue.
+// haze:  what mist sends to the eye: droplets as fine as these send nearly all light on close to its way, so mist shows between the eye and a lamp and hardly anywhere else.
+void shineAll(vec3 p, vec3 V, vec3 T, out vec3 amb, out vec3 key, out vec3 dir, out vec3 thru, out vec3 flash, out vec3 line, out vec3 haze){
+  vec3 d = vec3(0.0); amb = lampLight(p, d); amb *= 0.0796 * (1.0 - 0.55 * dot(d, V));
+  key = vec3(0.0); thru = vec3(0.0); flash = vec3(0.0); line = vec3(0.0); haze = vec3(0.0); dir = vec3(0.0, 1e-4, 0.0);
   for (int i = 0; i < ${SPOT_N}; i++){
-    vec3 L; float ds, at = spotAtten(i, p, L, ds);
+    vec3 L = vec3(0.0); float ds = 0.0, at = spotAtten(i, p, L, ds);
     if (at < 1e-5) continue;
-    float s = spotShadow(i, p, 0.00004); if (s <= 0.0) continue;
+    float s = spotShadow(i, p, 0.00004);
     // light that bounces about between drops loses some of its colour
-    vec3 E = uSpotCol[i]; E = mix(E, vec3(dot(E, vec3(0.3, 0.6, 0.1))), 0.3) * (at * s); float q = 1.4225 + 1.3 * dot(L, V);
-    key += E; dir += L * dot(E, vec3(0.3, 0.6, 0.1)); thru += E * (0.0460 / (q * sqrt(q)));
+    vec3 U = uSpotCol[i] * at, E0 = U * s, E = mix(E0, vec3(dot(E0, vec3(0.3, 0.6, 0.1))), 0.3), W = mix(E0, vec3(dot(E0, vec3(0.3, 0.6, 0.1))), 0.55); float c = dot(L, V), q = 1.4225 + 1.3 * c, on = 0.0460 / (q * sqrt(q));
+    // In the shadow of the statue, of the drum or of the bushes the water is not black: the steam beside and above the shadow stands in the beam and hands some of its light on, as a soft
+    // light from the lamp's side (uFill: share of the beam that arrives so, for the light that goes on to the eye and for the light on the water's face).
+    U = mix(U, vec3(dot(U, vec3(0.3, 0.6, 0.1))), 0.3) * (1.0 - s);
+    key += E + U * uFill.y; dir += L * dot(E + U * uFill.y, vec3(0.3, 0.6, 0.1)); thru += E * on + U * (uFill.x * min(on, 0.45));
+    if (s <= 0.0) continue;
+    float m = 1.5625 + 1.5 * c; haze += mix(E0, E, 0.5) * min(0.0348 / (m * sqrt(m)), 1.0);
+    float f = 1.7396 + 1.72 * c, bow = (c - 0.743) / 0.11; flash += W * (0.07 + min(0.0207 / (f * sqrt(f)), 2.0) + 0.16 * exp(-bow * bow));
+    vec3 h = L + V; float th = dot(h, T) / max(length(h), 1e-3); th = 1.0 - th * th; th *= th; th *= th; th *= th; line += W * (th * th * th);      // ^24
   }
 }
+void shine(vec3 p, vec3 V, out vec3 amb, out vec3 key, out vec3 dir, out vec3 thru){ vec3 a = vec3(0.0), b = vec3(0.0), c = vec3(0.0); shineAll(p, V, vec3(0.0), amb, key, dir, thru, a, b, c); }
 `;
 
 const SURFACE_GLSL = /* glsl */`
@@ -87,7 +103,8 @@ uniform vec4 uLook;                          // white light sent back, light let
 // Radiance of foaming water. n: normal, V: to the eye, white: 0 clear strings .. 1 dense foam
 vec3 foamy(vec3 n, vec3 V, vec3 amb, vec3 key, vec3 dir, vec3 thru, float white){
   float len = length(dir); vec3 L = dir / max(len, 1e-5);
-  float d = dot(n, L), body = mix(0.08, 0.24, white) * (0.42 + 0.58 * d) + 0.06 * white;
+  float d = dot(n, L); d = d < 0.0 ? -0.8 * d : d;                              // water is thin and clear: lit from the far side it is nearly as bright as lit from this side
+  float body = mix(0.08, 0.24, white) * (0.42 + 0.58 * d) + 0.06 * white;
   vec3 h = normalize(L + V); float c = max(dot(n, h), 0.0), g = c * c; g *= g; g *= g; g *= g;           // ^16
   return amb * uLook.w * (0.80 + 0.35 * n.y) + key * (body * uLook.x + 0.10 * g * uLook.z) + thru * (uLook.y * mix(1.15, 0.75, white));
 }
@@ -217,7 +234,7 @@ void main(){
 
 const SHEET_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
 in vec4 aSheet;                              // -1..1 across, 0..1 along the flight, net, shell (-1..1)
-out vec4 vM, vT; out vec3 vP, vN, vF, vAmb, vKey, vDir, vThru;
+out vec4 vM, vT; out vec3 vP, vN, vF, vAmb, vKey, vDir, vThru, vFlash, vLine;
 void main(){
   float u = aSheet.x, l = aSheet.z, T; vec3 o, v; launch(u, l, o, v, T);
   float a = u * ${f(FAN.half)}, t = aSheet.y * T * 1.02; vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0), side = vec3(-sin(a), 0.0, cos(a)), n = normalize(cross(side, w)); if (n.y < 0.0) n = -n;
@@ -226,11 +243,11 @@ void main(){
   float off = l * 3.0; vec2 m = vec2(a * ${f(KU)}, (t - uTime) * ${f(KV)});
   vM = vec4(m * vec2(1.0, 1.0) + vec2(off * 0.37, off * 0.61), m * vec2(1.0, 0.5) + vec2(off * 0.23, off * 0.17)); vT = vec4(t, u, l, aSheet.w);
 #ifdef DEPTH_ONLY
-  vAmb = vKey = vDir = vThru = vec3(0.0);
+  vAmb = vKey = vDir = vThru = vFlash = vLine = vec3(0.0);
 #else
-  shine(vP, normalize(cameraPosition - vP), vAmb, vKey, vDir, vThru);
+  vec3 hz = vec3(0.0); shineAll(vP, normalize(cameraPosition - vP), normalize(vF), vAmb, vKey, vDir, vThru, vFlash, vLine, hz);
 #endif
-  float under = mix(0.70, 1.0, l) * (0.80 + 0.20 * aSheet.w); vKey *= under; vThru *= mix(0.8, 1.0, l);      // what lies above takes light away
+  float under = mix(0.70, 1.0, l) * (0.80 + 0.20 * aSheet.w); vKey *= under; vThru *= mix(0.8, 1.0, l); vFlash *= under; vLine *= under;      // what lies above takes light away
   gl_Position = projectionMatrix * viewMatrix * q;
 }`;
 const SHEET_TEAR = /* glsl */`
@@ -242,7 +259,7 @@ vec2 tear(vec4 w, float mark, float t, float u, float shell, float graze){
   return vec2(smoothstep(a - s, a + s, w.x), clamp((w.x - a) * 2.6, 0.0, 1.0));
 }`;
 const SHEET_FRAG = HEAD + /* glsl */`
-in vec4 vM, vT; in vec3 vP, vN, vF, vAmb, vKey, vDir, vThru; out vec4 o; uniform vec3 cameraPosition; uniform float uSkin, uShells, uVeil;
+in vec4 vM, vT; in vec3 vP, vN, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; out vec4 o; uniform vec3 cameraPosition; uniform float uSkin, uShells, uVeil; uniform vec4 uSpark;
 ` + SHEET_TEAR + SURFACE_GLSL + /* glsl */`
 void main(){
   vec4 w = texture(uWeb, vM.xy); vec2 mk = texture(uMarks, vM.zw).xy; float t = vT.x, mark = mix(mk.x, 0.5, 0.65 * smoothstep(0.10, 0.38, t)), dash = mk.y * smoothstep(0.02, 0.28, t);
@@ -258,6 +275,9 @@ void main(){
   vec2 g = vec2(w.z, w.w) * 22.0; g /= max(1.0, length(g)); vec3 m = normalize(n - cross(vN, vF) * g.x - vF * g.y);
   float white = clamp(0.75 - 0.5 * t + 0.4 * c.y, 0.0, 1.0);
   vec3 col = foamy(m, V, vAmb, vKey, vDir, vThru, white) * (0.58 + 0.36 * mark + 0.60 * c.y + 0.80 * dash);
+  // in a floodlight: the small waves on the skins (the dashes, which ride with the water) flash like drops, and the strings into which a skin tears glint along their length
+  float knot = smoothstep(0.35, 0.90, c.y) * smoothstep(0.10, 0.40, t);
+  col += vFlash * (uSpark.x * (4.0 * dash * dash + 1.2 * knot * mark)) + vLine * (uSpark.y * 0.55 * knot);
   o = vec4(col * a, a * uVeil);                // water does not swallow light: some of what lies behind comes through
 #endif
 }`;
@@ -266,19 +286,19 @@ void main(){
 
 const STRAND_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
 in vec3 position; in vec4 aSeed;            // -1..1 across, 0..1 along; place in the fan, skin, thickness, number
-out vec4 vR; out vec3 vP, vS, vF, vAmb, vKey, vDir, vThru; out float vL;
+out vec4 vR; out vec3 vP, vS, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; out float vL;
 void main(){
   float id = aSeed.w, T; vec3 o, v, r = h3(vec2(id, 3.0)); float u = aSeed.x + 0.012 * (n2(vec2(uTime * 1.1, id * 3.7)) - 0.5); launch(u, aSeed.y, o, v, T); v *= 0.96 + 0.08 * r.x;
   float t = position.y * T * 1.03; vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0); float a = u * ${f(FAN.half)}, s = t - uTime;
   p += vec3(-sin(a), 0.0, cos(a)) * (0.03 + 0.10 * t) * t * 2.0 * (n2(vec2(s * 9.0, id * 5.1)) + 0.5 * n2(vec2(s * 21.0, id * 7.7)) - 0.75) + vec3(0.0, flap(a, t, aSeed.y), 0.0);
   vec4 q = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - q.xyz; float D = length(V); V /= D; vF = normalize(mat3(modelMatrix) * w); vS = cross(vF, V); float sl = length(vS); vS = sl > 1e-3 ? vS / sl : vec3(0.0, 1.0, 0.0);
   float R = aSeed.z * (0.75 + 0.5 * n2(vec2(s * 11.0, id * 2.3))) * (1.0 + 1.1 * t); float R1 = max(R, 1.2 * D / (projectionMatrix[1][1] * uViewH)); vL = R / R1; R = R1;
-  shine(q.xyz, V, vAmb, vKey, vDir, vThru);
+  vec3 hz = vec3(0.0); shineAll(q.xyz, V, vF, vAmb, vKey, vDir, vThru, vFlash, vLine, hz);
   vR = vec4(position.x, t, s * ${f(KV)} + r.y, r.z + id * 0.0713); vL *= smoothstep(0.2, 0.9, D);
   q.xyz += vS * (position.x * R); vP = q.xyz; gl_Position = projectionMatrix * viewMatrix * q;
 }`;
 const STRAND_FRAG = HEAD + /* glsl */`
-in vec4 vR; in vec3 vP, vS, vF, vAmb, vKey, vDir, vThru; in float vL; out vec4 o; uniform vec3 cameraPosition; uniform sampler2D uWeb; uniform float uWater, uVeil;
+in vec4 vR; in vec3 vP, vS, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; in float vL; out vec4 o; uniform vec3 cameraPosition; uniform sampler2D uWeb; uniform float uWater, uVeil; uniform vec4 uSpark;
 ` + SURFACE_GLSL + /* glsl */`
 void main(){
   // h: thickness of the water across the strand. Round at first; the tearing tile eats into it, so its edge is ragged and in the end only clumps are left.
@@ -290,14 +310,20 @@ void main(){
   vec3 V = normalize(cameraPosition - vP); vec2 g = -vec2(-1.32 * x + 16.0 * w.z + 22.0 * q.z, 7.0 * w.w + 9.0 * q.w); g *= 0.75 / max(1.0, length(g) * 0.8);
   vec3 n = normalize(vS * g.x + vF * g.y + V * sqrt(max(1.0 - dot(g, g), 0.05)));
   float white = clamp(0.35 + 0.9 * h, 0.0, 1.0);
-  o = vec4(foamy(normalize(n + vec3(0.0, 0.7, 0.0) + V * 0.4), V, vAmb, vKey, vDir, vThru, white) * (0.74 + 0.56 * clamp(h, 0.0, 0.9)) * a, a * uVeil * 0.85);
+  vec3 col = foamy(normalize(n + vec3(0.0, 0.7, 0.0) + V * 0.4), V, vAmb, vKey, vDir, vThru, white) * (0.74 + 0.56 * clamp(h, 0.0, 0.9));
+  // in a floodlight a string is a mirror all along: a thin line of light where its round side faces half way between lamp and eye; it breaks up where the string does.
+  // Its knots and clumps flash like drops.
+  vec3 Hm = normalize(normalize(vDir) + V), Hp = Hm - vF * (dot(Hm, vF) / max(dot(vF, vF), 1e-4)); float xh = dot(Hp, vS) / max(length(Hp) * length(vS), 1e-3), dx = (x - 0.8 * xh) / 0.26;
+  float lit = exp(-dx * dx) * smoothstep(0.10, 0.55, h), clump = smoothstep(0.62, 1.05, h + 0.5 * (w.x - 0.5));
+  col += vLine * (uSpark.y * 1.5 * lit * (0.35 + 1.3 * w.x)) + vFlash * (uSpark.x * 1.6 * clump);
+  o = vec4(col * a, a * uVeil * 0.85);
 }`;
 
 // ================================================================== bits and splashes
 
 const BIT_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + SURFACE_GLSL + /* glsl */`
 in vec3 position; in float aId;
-out vec2 vQ; out vec3 vC; out float vA;
+out vec2 vQ; out vec3 vC, vG; out float vA;
 void main(){
   vec3 r0 = h3(vec2(aId, 17.0)); float life = ${f(512 / 692)}, ph = uTime / life + r0.x, cyc = mod(floor(ph), 911.0), k = fract(ph); vec3 r = h3(vec2(aId, cyc)), q = h3(vec2(aId + 0.5, cyc + 3.0)) - 0.5, z = h3(vec2(aId + 0.25, cyc + 9.0));
   float u = r.x * 2.0 - 1.0, l = r.y * 1.2 - 0.05, T; u = r0.z < 0.012 ? sign(u) * (1.03 + 0.22 * abs(u)) : u * 0.99; vec3 o, v; launch(u, l, o, v, T); v += q * vec3(0.42, 0.70, 0.42);
@@ -305,13 +331,16 @@ void main(){
   vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D; vec3 F = normalize(mat3(modelMatrix) * w), S = cross(F, V); float sl = length(S); S = sl > 1e-3 ? S / sl : vec3(1.0, 0.0, 0.0); vec3 U = cross(V, S);
   float size = mix(0.075, 0.190, z.x * z.x) * (0.55 + 1.1 * t), len = size * mix(0.85, 1.7, smoothstep(0.1, 0.9, sl));
   vA = smoothstep(0.08, 0.28, t) * smoothstep(0.0, 0.03, p.y + uLip.x) * smoothstep(0.35, 1.3, D) * mix(1.0, 0.65, r0.y);
-  vec3 amb, key, dir, thru; shine(c.xyz, V, amb, key, dir, thru); vC = foamy(normalize(vec3(0.0, 0.8, 0.0) + V * 0.9), V, amb, key, dir, thru, 0.75) * (0.85 + 0.65 * z.y * z.y);
+  vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), hz = vec3(0.0); shineAll(c.xyz, V, vec3(0.0), amb, key, dir, thru, flash, line, hz);
+  vC = foamy(normalize(vec3(0.0, 0.8, 0.0) + V * 0.9), V, amb, key, dir, thru, 0.75) * (0.85 + 0.65 * z.y * z.y);
+  float turn = 0.5 + 0.5 * cos(6.2832 * (t * (1.1 + 1.5 * z.y) + r.z)); turn *= turn; turn *= turn; turn *= turn;      // a lump of water wobbles as it flies: its glint comes and goes with it, about a tenth of a second at a time
+  vG = flash * (uSpark.x * (0.5 + 5.0 * turn));
   vec2 e = position.xy; if (z.z > 0.5) e.x = -e.x; vQ = (floor(vec2(fract(r.z * 7.0), r.z) * 3.999) + 0.5 + 0.5 * e) * 0.25;
   c.xyz += S * (position.x * size) + U * (position.y * len); gl_Position = vA > 0.002 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);
 }`;
 const BIT_FRAG = HEAD + /* glsl */`
-in vec2 vQ; in vec3 vC; in float vA; out vec4 o; uniform sampler2D uDrops;
-void main(){ vec2 d = texture(uDrops, vQ).xy; float a = d.x * vA; if (a < 0.004) discard; o = vec4(vC * (0.74 + 0.80 * d.y) * a, a * 0.75); }`;
+in vec2 vQ; in vec3 vC, vG; in float vA; out vec4 o; uniform sampler2D uDrops;
+void main(){ vec2 d = texture(uDrops, vQ).xy; float a = d.x * vA; if (a < 0.004) discard; o = vec4((vC * (0.74 + 0.80 * d.y) + vG * smoothstep(0.40, 0.90, d.y)) * a, a * 0.75); }`;
 
 const SPLASH_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
 in vec3 position; in float aId;
@@ -328,6 +357,56 @@ void main(){
 const SPLASH_FRAG = HEAD + /* glsl */`
 in vec4 vQ; in vec3 vC; in float vA, vB; out vec4 o; uniform sampler2D uCrown;
 void main(){ vec2 a = texture(uCrown, vQ.xy).xy, b = texture(uCrown, vec2(vQ.z, vQ.y)).xy, c = mix(a, b, vQ.w); float k = c.x * vA * vB; if (k < 0.004) discard; o = vec4(vC * (0.55 + 0.6 * c.y) * k, k); }`;
+
+// ================================================================== sparkle: single drops in the floodlights, and the mist around the fall
+
+// Drops too small to be seen for themselves: each is a point of light while it crosses a beam, drawn out along its flight as the eye and a camera see it (uSpark.w seconds),
+// never thinner than a good pixel (then weaker instead). The light belongs to the drop and travels with it; in the statue's shadow it is out.
+const GLINT_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
+in vec3 position; in float aId;
+out vec2 vQ; out vec3 vC; out float vA;
+void main(){
+  vec3 r0 = h3(vec2(aId, 29.0)); float life = 512.0 / floor(512.0 / (0.62 + 0.30 * r0.y)), ph = uTime / life + r0.x, cyc = mod(floor(ph), 947.0), k = fract(ph);
+  vec3 r = h3(vec2(aId, cyc + 0.5)), q = h3(vec2(aId + 0.5, cyc + 7.0)) - 0.5, z = h3(vec2(aId + 0.25, cyc + 13.0));
+  float u = (r.x * 2.0 - 1.0) * 1.03, l = r.y * 1.25 - 0.10, T = 0.0; vec3 o = vec3(0.0), v = vec3(0.0); launch(u, l, o, v, T); v += q * vec3(0.60, 0.95, 0.60);
+  float t = k * life; vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0); p.y += 0.6 * flap(u * ${f(FAN.half)}, t, l);
+  vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D;
+  vec3 F = mat3(modelMatrix) * w; float sp = length(F); F /= max(sp, 1e-3);
+  vec3 A = F - V * dot(F, V); float sl = length(A); A = sl > 1e-3 ? A / sl : vec3(0.0, 1.0, 0.0); vec3 S = cross(A, V);
+  float hp = D / (projectionMatrix[1][1] * uViewH), R = mix(0.0016, 0.0042, z.x * z.x), R1 = max(R, 1.5 * hp), Lh = max(0.5 * sp * sl * uSpark.w, R1);
+  vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), hz = vec3(0.0); shineAll(c.xyz, V, vec3(0.0), amb, key, dir, thru, flash, line, hz);
+  float turn = 0.5 + 0.5 * cos(6.2832 * (t * (1.2 + 1.6 * z.y) + r.z)); turn *= turn; turn *= turn; turn *= turn;      // the drop wobbles: its glint comes and goes, about a tenth of a second at a time
+  vC = flash * (uSpark.x * 420.0 * (0.20 + 1.8 * turn) * (0.5 + 1.5 * z.z) * R * R / (R1 * Lh));
+  vA = smoothstep(0.03, 0.12, t) * smoothstep(0.0, 0.04, p.y + uLip.x) * smoothstep(0.3, 1.0, D); vQ = position.xy;
+  c.xyz += S * (position.x * R1) + A * (position.y * Lh); gl_Position = vA * max(vC.r, vC.g) > 0.004 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);      // without a floodlight on it there is nothing to draw
+}`;
+const GLINT_FRAG = HEAD + /* glsl */`
+in vec2 vQ; in vec3 vC; in float vA; out vec4 o;
+void main(){ float x = 1.0 - vQ.x * vQ.x, a = x * x * (1.0 - smoothstep(0.5, 1.0, abs(vQ.y))) * vA; if (a < 0.003) discard; vec3 c = min(vC, vec3(16.0)) * a; o = vec4(c, min(2.0 * max(c.r, c.g), 0.9)); }`;      // alpha: as far as it shows, flying water is here (taa.js)
+
+// Mist: the finest droplets hang about the fall for a few seconds, carried on by the air that the water drags along, then lifted by the warm air. Too fine to be seen
+// except where a floodlight shines through them towards the eye. Soft balls of it, lit at their corners, so the edge of the statue's shadow goes through them.
+const MIST_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
+in vec3 position; in float aId; uniform float uWater;
+out vec3 vQ, vC;
+void main(){
+  vec3 r0 = h3(vec2(aId, 43.0)); float life = 512.0 / floor(512.0 / (2.8 + 2.0 * r0.y)), ph = uTime / life + r0.x, cyc = mod(floor(ph), 877.0), k = fract(ph), age = k * life;
+  vec3 r = h3(vec2(aId + 0.25, cyc)), q = h3(vec2(aId + 0.75, cyc + 5.0));
+  float u = (r.x * 2.0 - 1.0) * 0.97, T = 0.0; vec3 o = vec3(0.0), v = vec3(0.0); launch(u, r.y, o, v, T);
+  vec3 p = fly(o, v, T * mix(0.40, 1.0, sqrt(q.x))), out_ = normalize(vec3(v.x, 0.0, v.z) + 1e-4);      // born along the fall, most of it where the water comes down
+  p += out_ * ((0.5 + 0.9 * q.y) * (1.0 - exp(-age * 0.9))) + vec3(0.0, (0.10 + 0.34 * q.z) * age, 0.0);      // the falling water drags air along; then the warm air of the pool lifts the mist, into the beams that pass over the fall
+  p.xz += 0.35 * (vec2(n2(vec2(age * 0.5 + aId, 1.5)), n2(vec2(age * 0.5 + aId, 8.5))) - 0.5);
+  float R = (0.30 + 0.34 * r0.z) * (0.55 + 0.85 * k); p.y = max(p.y, 0.35 * R - uLip.x);
+  vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D; vec3 S = normalize(vec3(V.z, 0.0, -V.x) + 1e-5), U = cross(V, S), e = S * position.x + U * position.y;
+  vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), haze = vec3(0.0); shineAll(c.xyz + e * (0.5 * R), V, vec3(0.0), amb, key, dir, thru, flash, line, haze);
+  float env = smoothstep(0.0, 0.10, k) * (1.0 - smoothstep(0.40, 1.0, k)) * smoothstep(1.2, 3.5, D);
+  vC = haze * (uSpark.z * 1.1 * env * (0.6 + 0.8 * q.z));      // fine droplets send nearly all light on, close to its way: the mist shows between the eye and a lamp
+  c.xyz += e * R; vQ = vec3(position.xy, c.y - uWater);
+  gl_Position = max(vC.r, vC.g) > 0.003 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);      // unlit mist is not seen: nothing is drawn
+}`;
+const MIST_FRAG = HEAD + /* glsl */`
+in vec3 vQ, vC; out vec4 o;
+void main(){ float a = max(exp(-3.0 * dot(vQ.xy, vQ.xy)) - 0.0498, 0.0) * 1.052 * smoothstep(0.0, 0.30, vQ.z); if (a < 0.002) discard; o = vec4(vC * a, 0.0); }`;      // light only: it hides nothing and marks nothing as moving
 
 // ================================================================== foam on the pool
 
@@ -373,11 +452,12 @@ void main(){
 
 // ================================================================== the object
 
-const KINDS = ['foam', 'sheet', 'strand', 'bit', 'splash', 'sheetDepth'];      // in the order in which they are drawn
+const KINDS = ['foam', 'sheet', 'strand', 'bit', 'splash', 'sheetDepth', 'mist', 'glint'];
+const ORDER = { foam: 6.0, sheet: 6.1, strand: 6.2, bit: 6.3, splash: 6.4, mist: 6.43, glint: 6.46, sheetDepth: 6.5 };      // the order in which they are drawn
 const N = {                                  // what each quality level draws per fountain
-  low: { nets: [0.5], shells: [-0.6, 0.6], across: 48, along: 14, strands: 26, bits: 120, splashes: 40, web: 512 },
-  medium: { nets: [0.15, 0.9], shells: [-0.6, 0.6], across: 64, along: 18, strands: 40, bits: 280, splashes: 90, web: 1024 },
-  high: { nets: [0.05, 0.5, 0.95], shells: [-1, 0, 1], across: 112, along: 30, strands: 60, bits: 900, splashes: 320, web: 1024 },
+  low: { nets: [0.5], shells: [-0.6, 0.6], across: 48, along: 14, strands: 26, bits: 120, splashes: 40, web: 512, glints: 220, mist: 10 },
+  medium: { nets: [0.15, 0.9], shells: [-0.6, 0.6], across: 64, along: 18, strands: 40, bits: 280, splashes: 90, web: 1024, glints: 650, mist: 22 },
+  high: { nets: [0.05, 0.5, 0.95], shells: [-1, 0, 1], across: 112, along: 30, strands: 60, bits: 900, splashes: 320, web: 1024, glints: 1500, mist: 64 },
 };
 N.max = N.high;
 
@@ -385,12 +465,13 @@ export class Fountains {
   constructor(lighting, layout, { quality = 'high' } = {}) {
     this.layout = layout; this.object = new THREE.Group(); this.object.name = 'fountains'; this.fans = fans(layout);
     const t = () => ({ value: null });
-    this.uniforms = { ...lighting.uniforms, uTime: { value: 0 }, uLip: { value: new THREE.Vector2(this.fans[0].y - layout.water_y, this.fans[0].r) }, uReach: { value: new THREE.Vector2(...fanReach(layout)) }, uViewH: { value: 1000 }, uWater: { value: layout.water_y }, uMore: { value: 0 }, uVeil: { value: 0.85 }, uDay: { value: 1 }, uSkin: { value: 0.3 }, uShells: { value: 3 }, uLook: { value: new THREE.Vector4(0.73, 0.76, 1.3, 1.2) },
+    this.uniforms = { ...lighting.uniforms, uTime: { value: 0 }, uLip: { value: new THREE.Vector2(this.fans[0].y - layout.water_y, this.fans[0].r) }, uReach: { value: new THREE.Vector2(...fanReach(layout)) }, uViewH: { value: 1000 }, uWater: { value: layout.water_y }, uMore: { value: 0 }, uVeil: { value: 0.85 }, uDay: { value: 1 }, uSkin: { value: 0.3 }, uShells: { value: 3 }, uLook: { value: new THREE.Vector4(0.73, 2.0, 1.3, 1.2) }, uSpark: { value: new THREE.Vector4(1, 1, 1, 0.022) }, uFill: { value: new THREE.Vector2(0.5, 0.12) },
       uWeb: t(), uMarks: t(), uDrops: t(), uCrown: t(), uFoam: t() };
     const mat = (name, vertexShader, fragmentShader, more = {}) => new THREE.RawShaderMaterial({ name, glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms: this.uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
       // premultiplied. The alpha of the picture tells the temporal upscaler where something flies (1 still, 0 moving), so every layer takes its share away from it
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquationAlpha: THREE.ReverseSubtractEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor, ...more });
     this.mats = { foam: mat('foam', FOAM_VERT, FOAM_FRAG), sheet: mat('sheet', SHEET_VERT, SHEET_FRAG), strand: mat('strand', STRAND_VERT, STRAND_FRAG), bit: mat('bit', BIT_VERT, BIT_FRAG), splash: mat('splash', SPLASH_VERT, SPLASH_FRAG),
+      mist: mat('mist', MIST_VERT, MIST_FRAG, { blendDst: THREE.OneFactor }), glint: mat('glint', GLINT_VERT, GLINT_FRAG, { blendDst: THREE.OneFactor }),      // glints only add light; their alpha still says: something flies here
       // drawn last, without colour: the steam is laid over the picture by depth, so it has to know where dense water is. And there the
       // alpha becomes 0, or the upscaler would take the water for something that stands still in one pixel and flies in the next
       sheetDepth: mat('sheetDepth', SHEET_VERT, SHEET_FRAG, { defines: { DEPTH_ONLY: 1 }, depthWrite: true, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor, blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor }) };
@@ -399,11 +480,11 @@ export class Fountains {
 
   setQuality(quality = 'high') {
     if (quality === this.quality) return; const q = N[quality] || N.high; if (this.q && this.q.web !== q.web) this.ready = false; this.quality = quality; this.q = q; const lip = { drop: this.uniforms.uLip.value.x, r: this.uniforms.uLip.value.y };
-    const geo = { foam: foamGrid(), sheet: sheetGrid(q, lip), strand: strandGrid(q), bit: cards(q.bits), splash: cards(q.splashes, true) }, ball = new THREE.Sphere(new THREE.Vector3(2.9, -0.35, 0), 6.3); this.uniforms.uShells.value = q.shells.length; this.uniforms.uMore.value = [0.13, 0.05, 0][q.nets.length - 1]; this.uniforms.uSkin.value = 1.5 / (q.shells.length * Math.sqrt(q.nets.length));
+    const geo = { foam: foamGrid(), sheet: sheetGrid(q, lip), strand: strandGrid(q), bit: cards(q.bits), splash: cards(q.splashes, true), mist: cards(q.mist), glint: cards(q.glints) }, ball = new THREE.Sphere(new THREE.Vector3(2.9, -0.35, 0), 6.3); this.uniforms.uShells.value = q.shells.length; this.uniforms.uMore.value = [0.13, 0.05, 0][q.nets.length - 1]; this.uniforms.uSkin.value = 1.5 / (q.shells.length * Math.sqrt(q.nets.length));
     geo.sheetDepth = middle(geo.sheet, q); for (const k in geo) geo[k].boundingSphere = k === 'foam' ? new THREE.Sphere(new THREE.Vector3(3.5, -1.2, 0), 8.6) : ball;
     const old = new Set(this.object.children.map(o => o.geometry));
     if (!this.object.children.length) for (const a of this.fans) KINDS.forEach((k, i) => {
-      const o = new THREE.Mesh(geo[k], this.mats[k]); o.name = 'fountain_' + k; o.userData.kind = k; o.position.set(a.x, a.y, a.z); o.rotation.y = a.side > 0 ? 0 : Math.PI; o.layers.set(0); o.renderOrder = 6 + i * 0.1; o.updateMatrix(); o.matrixAutoUpdate = false;
+      const o = new THREE.Mesh(geo[k], this.mats[k]); o.name = 'fountain_' + k; o.userData.kind = k; o.position.set(a.x, a.y, a.z); o.rotation.y = a.side > 0 ? 0 : Math.PI; o.layers.set(0); o.renderOrder = ORDER[k]; o.updateMatrix(); o.matrixAutoUpdate = false;
       if (k !== 'sheet') o.userData.mirrorFar = 0;                               // left out of the mirror image
       o.onBeforeRender = r => { if (!this.ready) this.prepare(r); const t = r.getRenderTarget(); this.uniforms.uViewH.value = t ? t.height : r.domElement.height; };
       this.object.add(o);

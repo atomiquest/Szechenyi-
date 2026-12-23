@@ -127,10 +127,10 @@ void main(){
     // at 4 m, climbing at 2 m a second, thinning from 4.5 m up and gone by 7 m (8 m right before the lamp). One layer only: seen through
     // several, rags add up to an even veil. Drawn from the curled threads of the noise and from the wisps, not from its puffs: steam, not cotton.
     vec2 rz = foot - uRag.xy; rz = vec2(dot(rz, uRag.zw), dot(rz, vec2(-uRag.w, uRag.z)));
-    float curtain = smoothstep(0.6, 1.8, in_) * (1.0 - smoothstep(3.6, 5.6, in_)) * exp(-(rz.y + 2.0) * (rz.y + 2.0) / 40.0) * smoothstep(-7.0, -3.0, rz.x);
+    float curtain = smoothstep(0.6, 1.8, in_) * (1.0 - smoothstep(3.6, 5.6, in_)) * exp(-(rz.y + 3.0) * (rz.y + 3.0) / 70.0) * smoothstep(-7.0, -3.0, rz.x);
     float ragTop = 6.2 + 1.2 * exp(-rz.y * rz.y / 8.0), bornR = uTime - uH / 2.0;
-    float rag = 0.9 * pick(vec3(foot / 16.0 + 0.37, bornR * 0.13), vec4(0.0, 0.0, 0.0, 1.0)) + 0.6 * n.a + 0.4 * n.r;
-    high += curtain * 0.55 * smoothstep(0.58, 0.92, rag) * smoothstep(3.4, 4.6, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
+    float rag = 0.9 * pick(vec3(foot / 16.0 + 0.37, bornR * 0.16), vec4(0.0, 0.0, 0.0, 1.0)) + 0.6 * n.a + 0.4 * n.r;
+    high += curtain * 0.55 * smoothstep(0.48, 0.82, rag) * smoothstep(3.4, 4.6, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
     // finding 7 of the critic: over the hot inlet before the statue the water lies hidden under a fog that glows in the floodlight
     vec2 fb = foot - uInlet.xy + vec2(2.3, 0.3); fb = vec2(0.8 * fb.x - 0.6 * fb.y, 0.6 * fb.x + 0.8 * fb.y);      // 9 m long towards the deck by the statue, 6 m across                                                    // beside the statue's drum, towards the fountain, 6 m across
     float fogbank = min(0.90 * exp(-fb.x * fb.x / 14.0 - fb.y * fb.y / 9.0), 0.55) * exp(-uH / 1.3) * (0.6 + 0.4 * smoothstep(-0.8, 1.0, n.r + 0.5 * n.a));
@@ -290,8 +290,9 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
     X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.80 * exp(-g1 * g1 * g1) + uFar[i].y / (1.0 + g2 * g2)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));
     // The steam itself, close to a wing's floodlight and seen within a few degrees of it: a rag that crosses before the lamp lights up as it passes,
     // brightest at the lamp, and fades as it climbs away. So the glow has the outline of the rags, not of a disc. rim: the share of real steam here.
-    float lobe = i == 0 || i == 5 ? rim * exp(-off * 85.0) * (1.0 - smoothstep(20.0, 30.0, ds)) * smoothstep(3.3, 4.8, p.y - uWaterY) : 0.0;      // above 4 m only: the steam before the wall under the lamp stays as it is
-    X += (em / (em + 0.3) * uGain.w * 1.5 * lobe) * uGlow[i];
+    float lobe = i == 0 || i == 5 ? rim * exp(-off * 55.0) * (1.0 - smoothstep(20.0, 30.0, ds)) * smoothstep(3.3, 4.8, p.y - uWaterY) : 0.0;      // above 4 m only: the steam before the wall under the lamp stays as it is
+    lobe *= 1.0 - 0.4 * smoothstep(6.0, 8.0, p.y - uWaterY);                    // thinning upward: steam in lamplight, not a flame
+    X += (em / (em + 0.3) * uGain.w * 2.0 * lobe) * mix(uGlow[i], vec3(0.75, 0.65, 0.47), 0.6);      // pale gold of the same brightness as the lamp's own deep yellow: what many droplets hand on loses colour
     float e = dot(X, LUMA), sh = 1.0;
     if (e > 0.02 * dot(L, LUMA) + 0.0005){        // a beam that adds less than a fiftieth to the light of this place shows no shadow: no need to look for one
       // Each step looks from another point of the lamp's glass: edges get a penumbra that grows with the distance from whatever throws the shadow.
