@@ -60,7 +60,9 @@ def compose():
             a=cv2.remap(f,((sx*k*.5+.5)*S-.5).astype(np.float32),((.5-sy*k*.5)*S-.5).astype(np.float32),cv2.INTER_CUBIC); print('stand-in',i)
         a=np.minimum(a.astype(np.float32),8); H,S=a.shape[:2]; m=cv2.medianBlur(a,3); sp=(a.mean(-1)>m.mean(-1)*1.6+.02); a=np.where(sp[...,None],m,a)          # fireflies
         g=cv2.GaussianBlur(a,(0,0),S/40.); a=cv2.GaussianBlur(a,(0,0),.8)*.88+g*.16; n=(2048,768) if i==8 else (512,512); c=cv2.resize(a,n,interpolation=cv2.INTER_CUBIC) if (S,H)!=n else a; c=np.maximum(c,0)
-        if i==8: c=c/np.percentile(c.mean(-1),62); c=c**1.10*tgt[i]
+        if i==8:                                                                 # nothing was built beyond the outer arches: fill them with softly lit wall
+            k=np.clip(1-cv2.GaussianBlur(c.mean(-1),(0,0),1.5)/.24,0,1)[...,None]; v=np.linspace(1.05,.80,c.shape[0],dtype=np.float32)[:,None,None]; c=c*(1-k)+k*v*np.percentile(c.mean(-1),40)*np.array([1.18,1.0,.66],np.float32); c=cv2.GaussianBlur(c,(0,0),1.7)
+            c=c/np.percentile(c.mean(-1),62); c=c**1.10*tgt[i]
         else: c=(c/c.mean())**1.10*tgt[i]*.8
         c=1.10*c/(1+.35*c); x,y=(0,0) if i==8 else (i%4*512,768+i//4*512); A[y:y+n[1],x:x+n[0]]=c; print(i,'mean',c.mean((0,1)).round(3),'p5',np.percentile(c,5).round(3),'p99',np.percentile(c,99).round(3))
     jpg(OUT+'/window_atlas2.jpg',dither(l2s(A)[...,::-1]*255),88); cv2.imwrite(HERE+'/prev/window2.png',np.clip(l2s(A)[...,::-1]*255,0,255).astype(np.uint8)); print('KB',os.path.getsize(OUT+'/window_atlas2.jpg')//1024)

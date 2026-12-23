@@ -10,7 +10,7 @@ def occlusion(tr, P, N, k, rng, far=.45, off=.003):
     D = view.hemi(N, k, rng); O = np.repeat(P + N * off, k, 0); return 1 - tr.blocked(O, D.reshape(-1, 3), far).reshape(-1, k).mean(1)
 
 
-def finish(g, tris=(5000, 900), ribbons=True):
+def finish(g, tris=(8500, 1500), ribbons=True):
     """g: Figure after all building steps. Returns dict(img=(albedo+alpha, normal, orm), lod0=[parts], lod1=[parts])"""
     T, tm, cv, rng = g.T, g.cv.tm, g.cv, g.rng; Y, N = g.Y, g.N; low = CUT if g.kind == 'bath' else -9
     # --- occlusion on the fine mesh
@@ -20,13 +20,14 @@ def finish(g, tris=(5000, 900), ribbons=True):
     # --- thickness: how far a ray gets inside before it leaves again
     th = np.full(len(Y), .1); K = 6; D = view.hemi(-N[i], K, rng); q = body.scene.run(np.repeat(Y[i] - N[i] * .0008, K, 0).astype(np.float32), D.reshape(-1, 3).astype(np.float32), query='DISTANCE'); q = np.where((q > 0) & (q < .2), q, .2).reshape(-1, K); th[i] = np.exp(-q / .0055).mean(1)
     for _ in range(2): th = .5 * th + .5 * (A @ th) / dg
-    # --- maps
-    aoT = np.clip(tm.at(ao), 0, 1); thT = np.clip(tm.at(th) * 1.5, 0, 1); hairy = g.hairmask; ns = getattr(g, 'notskin', np.zeros(len(aoT))); B = (.25 + .75 * thT) * (1 - np.clip(hairy * 1.15, 0, 1)) * (1 - ns); orm = tm.image(np.stack([aoT, g.sk['rough'], B], 1)); x, y, n = EYE; orm[y - 2:y + n + 2, x - 2:x + n + 2] = [1, .1, 0]; orm[y:y + n, x:x + n, 1] = g.eyer; x, y, w, h = HAIRTILE; orm[y - 2:y + h + 2, x - 2:x + w + 2] = [1, .34, 0]
+    # --- maps (translucency 0.10 marks cloth)
+    aoT = np.clip(tm.at(ao), 0, 1); thT = np.clip(tm.at(th) * 1.5, 0, 1); hairy = g.hairmask; ns = getattr(g, 'notskin', np.zeros(len(aoT))); aoT = aoT * (1 - ns) + ns; B = (.25 + .75 * thT) * (1 - np.clip(hairy * 1.15, 0, 1)) * (1 - ns) + .10 * ns; orm = tm.image(np.stack([aoT, g.sk['rough'], B], 1)); x, y, n = EYE; orm[y - 2:y + n + 2, x - 2:x + n + 2] = [1, .1, 0]; orm[y:y + n, x:x + n, 1] = g.eyer; x, y, w, h = HAIRTILE; orm[y - 2:y + h + 2, x - 2:x + w + 2] = [1, .34, 0]
     for x, y, w, h in (MOUTH, TEETH): orm[y - 3:y + h + 3, x - 3:x + w + 3] = [1, .22, 0]
     nrm = np.zeros((T.H, T.W, 3), np.float32); nrm[:] = (0, 0, 1); nrm[tm.ok] = tm.normal(g.himg, g.Y0); nrm = nrm[tm.near[0], tm.near[1]]
-    if hasattr(g, 'hatbox'): x, y, w, h, r = g.hatbox; orm[y - 3:y + h + 3, x - 3:x + w + 3] = [1, r, 0]; nrm[y - 3:y + h + 3, x - 3:x + w + 3] = flat(g.himg, y - 3, y + h + 3, x - 3, x + w + 3, .57 / w); orm[y:y + 40, x + w + 12:x + w + 36] = [1, .9, 0]
+    if hasattr(g, 'hatbox'): x, y, w, h, r = g.hatbox; orm[y - 3:y + h + 3, x - 3:x + w + 3] = [1, r, .1]; nrm[y - 3:y + h + 3, x - 3:x + w + 3] = flat(g.himg, y - 3, y + h + 3, x - 3, x + w + 3, .57 / w); orm[y:y + 40, x + w + 12:x + w + 36] = [1, .9, .1]
     x, y, w, h = HAIRTILE; nrm[y - 2:y + h + 2, x - 2:x + w + 2] = flat(g.himg, y - 2, y + h + 2, x - 2, x + w + 2, .0009); 
     for x, y, w, h in ((EYE + (EYE[2],)), MOUTH, TEETH): nrm[y - 2:y + h + 2, x - 2:x + w + 2] = (0, 0, 1)
+    for x, y, w, h, r, mpt in getattr(g, 'rects', ()): orm[y - 3:y + h + 3, x - 3:x + w + 3] = [1, r, .1]; nrm[y - 3:y + h + 3, x - 3:x + w + 3] = flat(g.himg, y - 3, y + h + 3, x - 3, x + w + 3, mpt)
     img = np.concatenate([g.img, np.ones(g.img.shape[:2] + (1,), np.float32)], 2)
     # --- turn weights for the slow head movement
     turn = ss(cv.Vt[:, 1] * 100, 141.5, 151.5) * g.isHead + ss(cv.Vt[:, 1] * 100, 141.5, 151.5) * ~g.isHead * (np.abs(cv.Vt[:, 0]) < .12); breathe = ss(cv.Vt[:, 1] * 100, 112, 124) * ss(cv.Vt[:, 1] * 100, 146, 134) * (np.abs(cv.Vt[:, 0]) < .2)
@@ -36,14 +37,14 @@ def finish(g, tris=(5000, 900), ribbons=True):
     skin = dict(P=P, N=Nn, UV=uv, F=WF, C=C, tw=tw, mat='person_skin'); parts = [skin]
     if hasattr(g, 'suit_'):
         s = g.suit_; F = s['F'][(s['P'][s['F']][:, :, 1] > low).any(1)]
-        if len(F): F, P, Nn, uv = meshio.compact(F, s['P'], s['N'], s['UV']); parts.append(dict(P=P, N=Nn, UV=uv, F=F, C=np.ones((len(P), 4)), tw=np.zeros(len(P)), mat='person_cloth', big=True))
+        if len(F): F, P, Nn, uv = meshio.compact(F, s['P'], s['N'], s['UV']); o = occlusion(tr, P, Nn, 40, rng, .35, .005); C = np.zeros((len(P), 4)); C[:, :3] = np.clip(.10 + .95 * o, 0, 1)[:, None]; parts.append(dict(P=P, N=Nn, UV=uv, F=F, C=C, tw=np.zeros(len(P)), mat='person_cloth', big=True))
     for p in g.parts:
         F = p['F'][(p['P'][p['F']][:, :, 1] > low).any(1)]
         if not len(F): continue
         F, P, Nn, uv, C = meshio.compact(F, p['P'], p['N'], p['UV'], p['C']); C = np.concatenate([C[:, :3], np.zeros((len(C), 1))], 1)
-        if p.get('eye'): o = occlusion(tr, P, Nn, 40, rng, .06, .0012); C[:, :3] *= (np.clip(o * 1.25, .05, 1) ** 1.3)[:, None]
+        if p.get('eye'): o = occlusion(tr, P, Nn, 40, rng, .06, .0012); C[:, :3] *= (np.clip(o * 1.12, .05, 1) ** 1.6)[:, None]
         elif p['mat'] != 'person_eye': o = occlusion(tr, P, Nn, 32, rng, .3, .004); C[:, :3] *= np.clip(.12 + .95 * o, 0, 1)[:, None]
-        parts.append(dict(P=P, N=Nn, UV=uv, F=F, C=C, tw=np.full(len(P), p['hw']), mat=p['mat'], low=p.get('low', True), eye=p.get('eye')))
+        parts.append(dict(P=P, N=Nn, UV=uv, F=F, C=C, tw=np.full(len(P), p['hw']), mat=p['mat'], low=p.get('low', True), eye=p.get('eye'), cap=p.get('cap'), centre=p.get('centre')))
     # --- decimation with the face enlarged and everything under water shrunk
     fc = g.tohead_t(np.array([[0, 154.2, 11.]]), g.cv.Vt[T.F[T.fname == 'head']].mean(1) * 100, g.Y0[T.F[T.fname == 'head']].mean(1))[0]
     def warp(P):
@@ -53,14 +54,17 @@ def finish(g, tris=(5000, 900), ribbons=True):
     jobs, who = [], []
     for lod in (0, 1):
         for i, p in enumerate(parts):
-            if lod and p.get('low') is False: continue
-            n = len(p['F']); tgt = {True: tris[0], False: tris[1]}[lod == 0] if i == 0 else (int(min(n, max(420, n * .13)) if lod == 0 else 130) if p.get('big') else n if lod == 0 and p.get('eye') else (44 if p.get('eye') else int(min(n, 900 if lod == 0 else max(60, n * .16)))))
+            if lod and p.get('low') is False or not lod and p.get('low') == 'only': continue
+            n = len(p['F']); tgt = {True: tris[0], False: tris[1]}[lod == 0] if i == 0 else (int(min(n, max(700, n * .22)) if lod == 0 else 280) if p.get('big') else n if lod == 0 and p.get('eye') else (44 if p.get('eye') else int(min(n, (p.get('cap') or 900) if lod == 0 else max(48, min(n, p.get('cap') or 900) * .22)))))
             W = warp(p['P']); s = np.ptp(W, 0).max(); at = np.concatenate([p['N'], p['UV'] / T.W, p['tw'][:, None]], 1); wn = .035 if lod == 0 else .02; jobs.append(dict(P=W, F=p['F'], target=tgt, A=at, w=[wn] * 3 + [.35, .35, .02], flags=['Prune'] if i == 0 else [])); who.append((lod, i))
     R = meshio.simplify(jobs); out = [[], []]
     for (lod, i), F in zip(who, R):
         p = parts[i]
         if not len(F): continue
-        F, P, Nn, uv, C, tw = meshio.compact(F, p['P'], p['N'], p['UV'], p['C'], p['tw']); out[lod].append(dict(P=P, N=Nn, UV=uv, F=F, C=C, UV2=uv2(P, tw), mat=p['mat']))
+        F, P, Nn, uv, C, tw = meshio.compact(F, p['P'], p['N'], p['UV'], p['C'], p['tw'])
+        if lod and p.get('big'): P = P + Nn * .0022                                                   # coarse cloth must not dip into coarse skin
+        if lod and p.get('eye'): P = p['centre'] + (P - p['centre']) * .965
+        out[lod].append(dict(P=P, N=Nn, UV=uv, F=F, C=C, UV2=uv2(P, tw), mat=p['mat']))
     # --- locks (alpha), first level only
     if ribbons and g.cards:
         PP, NN, UU, FF, CC = [], [], [], [], []; o = 0

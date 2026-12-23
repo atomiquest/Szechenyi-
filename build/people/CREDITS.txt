@@ -1,0 +1,19 @@
+PEOPLE - sources and licences
+
+Used (all CC0 1.0, public domain dedication by the MakeHuman project):
+  * Base mesh "hm08", morph targets (macrodetails, face and body details, asymmetry, expression units), default rig and skin
+    weights: github.com/makehumancommunity/makehuman, folder makehuman/data. LICENSE.md, section C, and the header of each file:
+    "This asset was explicitly released as CC0 in september 2020".
+  * Skin pictures (512 px) for the broad colour of the skin: github.com/makehuman-js/makehuman-data, public/data/skins, the core
+    skins of MakeHuman 1.x: young/middleage/old caucasian male/female, young asian male/female, young african male/female. The
+    pictures themselves carry the CC0 / public domain mark of MakeHuman.org.
+  * Region masks (lips, lids, ears, face, nails): github.com/makehumancommunity/mpfb2, src/mpfb/data/textures. LICENSE.md, section C.
+
+Made here, no outside source: all hair, beards, brows and lashes, eyeballs and irises, swimwear, caps, beanie, glasses, bathrobe,
+towels, slippers, wristbands, poses, pores, wrinkles, moles, texture layout and atlas.
+
+Looked at and NOT used: MakeHuman hair, eyebrow, eyelash and eye proxies and clothes in makehuman-data (their files still carry an
+AGPL or CC BY note), MB-Lab (AGPL).
+
+The figures are invented. No face was modelled after a real person; photographs served only as a guide to typical
+ages, hair styles, swimwear, poses and density of the crowd.

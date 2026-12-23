@@ -24,7 +24,8 @@ RTCDevice rtcNewDevice(const char*); int rtcGetDeviceError(RTCDevice);
 RTCScene rtcNewScene(RTCDevice); void rtcSetSceneFlags(RTCScene, int); void rtcCommitScene(RTCScene);
 RTCGeometry rtcNewGeometry(RTCDevice, int); void rtcSetSharedGeometryBuffer(RTCGeometry, int, unsigned, int, const void*, size_t, size_t, size_t);
 void rtcSetGeometryMask(RTCGeometry, unsigned); void rtcCommitGeometry(RTCGeometry); void rtcAttachGeometryByID(RTCScene, RTCGeometry, unsigned);
-void rtcIntersect1(RTCScene, RTCRayHit*, void*); void rtcOccluded1(RTCScene, RTCRay*, void*);
+struct alignas(64) RTCRay16 { float ox[16], oy[16], oz[16], tnear[16], dx[16], dy[16], dz[16], time[16], tfar[16]; unsigned mask[16], id[16], flags[16]; };
+void rtcIntersect1(RTCScene, RTCRayHit*, void*); void rtcOccluded1(RTCScene, RTCRay*, void*); void rtcOccluded16(const int*, RTCScene, RTCRay16*, void*);
 }
 
 struct V3 { float x, y, z; };
@@ -65,17 +66,21 @@ static inline const uint16_t* leaving(size_t t, float u, float v) {
   const float* q = &G.uv[t * 6]; float w = 1 - u - v; int R = G.res[m], x = (int)((q[0] * w + q[2] * u + q[4] * v) * R), y = (int)((q[1] * w + q[3] * u + q[5] * v) * R); x = x < 0 ? 0 : x >= R ? R - 1 : x; y = y < 0 ? 0 : y >= R ? R - 1 : y;
   return &G.Bm[m][((size_t)y * R + x) * NC];
 }
-struct Sum { __m512 a; __m256 b; void clear() { a = _mm512_setzero_ps(); b = _mm256_setzero_ps(); }
-  void add(const Sum& o) { a = _mm512_add_ps(a, o.a); b = _mm256_add_ps(b, o.b); } void mad(const Sum& o, float k) { a = _mm512_fmadd_ps(o.a, _mm512_set1_ps(k), a); b = _mm256_fmadd_ps(o.b, _mm256_set1_ps(k), b); }
-  void store(float* f, float k) const { _mm512_storeu_ps(f, _mm512_mul_ps(a, _mm512_set1_ps(k))); _mm256_storeu_ps(f + 16, _mm256_mul_ps(b, _mm256_set1_ps(k))); } };
+struct Sum { __m256 a, b, c;                                                      // NC floats; AVX2 + F16C, so that it runs on any present x86 machine
+  void clear() { a = b = c = _mm256_setzero_ps(); }
+  void load(const float* f) { a = _mm256_loadu_ps(f); b = _mm256_loadu_ps(f + 8); c = _mm256_loadu_ps(f + 16); }
+  void half(const uint16_t* h) { const __m128i* p = (const __m128i*)h; a = _mm256_cvtph_ps(_mm_loadu_si128(p)); b = _mm256_cvtph_ps(_mm_loadu_si128(p + 1)); c = _mm256_cvtph_ps(_mm_loadu_si128(p + 2)); }
+  void add(const Sum& o) { a = _mm256_add_ps(a, o.a); b = _mm256_add_ps(b, o.b); c = _mm256_add_ps(c, o.c); }
+  void mad(const Sum& o, float k) { __m256 q = _mm256_set1_ps(k); a = _mm256_fmadd_ps(o.a, q, a); b = _mm256_fmadd_ps(o.b, q, b); c = _mm256_fmadd_ps(o.c, q, c); }
+  void store(float* f, float k) const { __m256 q = _mm256_set1_ps(k); _mm256_storeu_ps(f, _mm256_mul_ps(a, q)); _mm256_storeu_ps(f + 8, _mm256_mul_ps(b, q)); _mm256_storeu_ps(f + 16, _mm256_mul_ps(c, q)); } };
 struct Hit { bool sky, back; float t; size_t tri; };
 static inline Hit trace(V3 o, V3 d, float tn, unsigned mask, Sum& L) {
   RTCRayHit r; r.ray = {o.x, o.y, o.z, tn, d.x, d.y, d.z, 0, 1e9f, mask, 0, 0}; r.hit.geom = r.hit.prim = ~0u; r.hit.inst[0] = ~0u; rtcIntersect1(G.sc, &r, nullptr);
-  if (r.hit.geom == ~0u) { V3 s = skyAt(d); float f[NC] = {0}; memcpy(f + SKY, &s, 12); L.a = _mm512_loadu_ps(f); L.b = _mm256_loadu_ps(f + 16); return {true, false, 1e9f, 0}; }
+  if (r.hit.geom == ~0u) { V3 s = skyAt(d); float f[NC] = {0}; memcpy(f + SKY, &s, 12); L.load(f); return {true, false, 1e9f, 0}; }
   size_t t = G.base[r.hit.geom] + r.hit.prim; bool back = r.hit.nx * d.x + r.hit.ny * d.y + r.hit.nz * d.z > 0;
   if (back && !G.two[t]) { L.clear(); return {false, true, r.ray.tfar, t}; }
-  const uint16_t* B = leaving(t, r.hit.u, r.hit.v); L.a = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i*)B)); L.b = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)(B + 16)));
-  if (G.eg[t]) { float f[NC] = {0}; memcpy(f + (G.eg[t] - 1) * 3, &G.emit[t * 3], 12); L.a = _mm512_add_ps(L.a, _mm512_loadu_ps(f)); L.b = _mm256_add_ps(L.b, _mm256_loadu_ps(f + 16)); }
+  L.half(leaving(t, r.hit.u, r.hit.v));
+  if (G.eg[t]) { float f[NC] = {0}; memcpy(f + (G.eg[t] - 1) * 3, &G.emit[t * 3], 12); Sum e; e.load(f); L.add(e); }
   return {false, false, r.ray.tfar, t};
 }
 static inline bool blocked(V3 o, V3 d, float tn, float tf, unsigned mask) { RTCRay r{o.x, o.y, o.z, tn, d.x, d.y, d.z, 0, tf, mask, 0, 0}; rtcOccluded1(G.sc, &r, nullptr); return r.tfar < 0; }
@@ -90,13 +95,13 @@ static inline float shape(const Light& l, V3 toL, float d2, float dist) {    // 
   if (l.type == 3) return c > 0 ? c / std::max(d2, l.rad * l.rad) : 0;
   if (c < l.c0) return 0;
   float k = ss(l.c0, l.c1, c);
-  if (l.type == 2) { if (dist > l.far) return 0; float w = d2 / (l.far * l.far); w = 1 - w * w; k *= std::min(1.f, std::max(0.f, (l.cut + toL.y) * l.edge)); return k * w * w / (d2 + 2.5f); }
+  if (l.type == 2) { if (dist > l.far) return 0; float w = d2 / (l.far * l.far); w = 1 - w * w; k *= 1 - std::min(1.f, std::max(0.f, (-toL.y - l.cut) * l.edge)); return k * w * w / (d2 + 2.5f); }
   return k / std::max(d2, std::max(.04f, l.rad * l.rad));
 }
 
 extern "C" {
 int lb_init(size_t nv, const float* V, const float* N, size_t nt, const uint32_t* F, const float* uv, const uint8_t* map, const uint8_t* two, const float* emit, const uint8_t* eg, const size_t* base, int threads) {
-  THREADS = threads; setpriority(PRIO_PROCESS, 0, 5);
+  THREADS = threads;
   G.nv = nv; G.nt = nt; G.V.assign(V, V + nv * 3); G.V.resize(nv * 3 + 8, 0); G.N.assign(N, N + nv * 3); G.F.assign(F, F + nt * 3); G.uv.assign(uv, uv + nt * 6); G.map.assign(map, map + nt); G.two.assign(two, two + nt); G.emit.assign(emit, emit + nt * 3); G.eg.assign(eg, eg + nt); G.Bt.assign(nt * NC, 0); memcpy(G.base, base, sizeof(size_t) * 6);
   G.dev = rtcNewDevice(("threads=" + std::to_string(threads)).c_str()); G.sc = rtcNewScene(G.dev); rtcSetSceneFlags(G.sc, 1 << 2 /* robust */);
   for (int k = 0; k < 5; k++) { size_t n = base[k + 1] - base[k]; if (!n) continue; RTCGeometry g = rtcNewGeometry(G.dev, 0);
@@ -108,18 +113,19 @@ void lb_radiance_map(int m, int res, const uint16_t* B) { G.res[m] = res; G.Bm[m
 void lb_radiance_tri(size_t a, size_t n, const uint16_t* B) { memcpy(&G.Bt[a * NC], B, n * NC * 2); }
 
 // Which triangle covers each lightmap texel? out: tri (-1 none), position, geometric and smooth normal, dP per texel step in u and v.
-void lb_raster(int m, int R, float grow, int32_t* tri, float* P, float* Ng, float* Ns, float* J) {
-  std::vector<float> D((size_t)R * R, 1e9f); std::fill(tri, tri + (size_t)R * R, -1);
+// Only the rows r0 .. r1 - 1 are done; the arrays hold just these.
+void lb_raster(int m, int R, int r0, int r1, float grow, int32_t* tri, float* P, float* Ng, float* Ns, float* J) {
+  std::vector<float> D((size_t)R * (r1 - r0), 1e9f); std::fill(tri, tri + (size_t)R * (r1 - r0), -1);
   for (size_t t = 0; t < G.nt; t++) { if (G.map[t] != m) continue; const float* q = &G.uv[t * 6]; float X[3], Y[3]; for (int i = 0; i < 3; i++) { X[i] = q[i * 2] * R - .5f; Y[i] = q[i * 2 + 1] * R - .5f; }
     float det = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
-    int x0 = std::max(0, (int)std::ceil(std::min(X[0], std::min(X[1], X[2])) - grow)), x1 = std::min(R - 1, (int)std::floor(std::max(X[0], std::max(X[1], X[2])) + grow)), y0 = std::max(0, (int)std::ceil(std::min(Y[0], std::min(Y[1], Y[2])) - grow)), y1 = std::min(R - 1, (int)std::floor(std::max(Y[0], std::max(Y[1], Y[2])) + grow));
+    int x0 = std::max(0, (int)std::ceil(std::min(X[0], std::min(X[1], X[2])) - grow)), x1 = std::min(R - 1, (int)std::floor(std::max(X[0], std::max(X[1], X[2])) + grow)), y0 = std::max(r0, (int)std::ceil(std::min(Y[0], std::min(Y[1], Y[2])) - grow)), y1 = std::min(r1 - 1, (int)std::floor(std::max(Y[0], std::max(Y[1], Y[2])) + grow)); if (y0 > y1) continue;
     const uint32_t* f = &G.F[t * 3]; V3 A = P3(&G.V[f[0] * 3]), BB = P3(&G.V[f[1] * 3]), C = P3(&G.V[f[2] * 3]), e1 = BB - A, e2 = C - A, gn = norm(cross(e1, e2)), ju{0, 0, 0}, jv{0, 0, 0};
     if (std::fabs(det) > 1e-7f) { float i = 1 / det; ju = (e1 * (Y[2] - Y[0]) - e2 * (Y[1] - Y[0])) * i; jv = (e2 * (X[1] - X[0]) - e1 * (X[2] - X[0])) * i; }
     for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) { float b1 = 0, b2 = 0, d = 1e9f; bool in = false;
         if (std::fabs(det) > 1e-7f) { b1 = ((x - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (y - Y[0])) / det; b2 = ((X[1] - X[0]) * (y - Y[0]) - (x - X[0]) * (Y[1] - Y[0])) / det; in = b1 >= 0 && b2 >= 0 && b1 + b2 <= 1; if (in) d = 0; }
         if (!in) for (int i = 0; i < 3; i++) { int j = (i + 1) % 3; float ex = X[j] - X[i], ey = Y[j] - Y[i], l = ex * ex + ey * ey, s = l > 1e-12f ? ((x - X[i]) * ex + (y - Y[i]) * ey) / l : 0; s = s < 0 ? 0 : s > 1 ? 1 : s; float px = X[i] + ex * s - x, py = Y[i] + ey * s - y, dd = std::sqrt(px * px + py * py);
             if (dd < d) { d = dd; float w[3] = {0, 0, 0}; w[i] = 1 - s; w[j] = s; b1 = w[1]; b2 = w[2]; } }
-        size_t o = (size_t)y * R + x; if (d > grow || d >= D[o]) continue; D[o] = d; tri[o] = (int32_t)t;
+        size_t o = (size_t)(y - r0) * R + x; if (d > grow || d >= D[o]) continue; D[o] = d; tri[o] = (int32_t)t;
         float b0 = 1 - b1 - b2; V3 p = A * b0 + BB * b1 + C * b2, n = norm(P3(&G.N[f[0] * 3]) * b0 + P3(&G.N[f[1] * 3]) * b1 + P3(&G.N[f[2] * 3]) * b2); if (dot(n, gn) < .2f) n = gn;
         memcpy(P + o * 3, &p, 12); memcpy(Ng + o * 3, &gn, 12); memcpy(Ns + o * 3, &n, 12); memcpy(J + o * 6, &ju, 12); memcpy(J + o * 6 + 3, &jv, 12); } }
 }
@@ -136,18 +142,23 @@ void lb_direct(size_t n, const float* P, const float* Ng, const float* Ns, const
       for (int k = 0; k < nl; k++) { const Light& l = L[k]; V3 c{l.x, l.y, l.z}, d = c - p; float d2 = dot(d, d), dist = std::sqrt(d2); V3 w = d * (1 / dist); if (dot(w, s) < -l.rad / dist - .02f || dot(w, g) < -l.rad / dist - .02f) continue;
         float q = shape(l, w, d2, dist) * std::max(l.r, l.g); if (l.type != 0 && q <= 0 && l.rad < .3f) continue; q *= std::max(dot(w, s), .15f); if (q < cut) continue;
         int m = q > .12f ? samples : q > .03f ? std::max(1, samples / 2) : std::max(1, samples / 4); if (l.rad < .02f && !J) m = 1; float u0 = R.f(), v0 = R.f(), u1 = R.f(), v1 = R.f(), sum = 0;
+        RTCRay16 K; alignas(64) int on[16]; float part[16]; int nr = 0;               // shadow rays to one lamp are nearly parallel: traced sixteen at a time
+        auto flush = [&] { if (!nr) return; for (int q = 0; q < 16; q++) { on[q] = q < nr ? -1 : 0; K.tnear[q] = K.time[q] = 0; K.mask[q] = mask; K.id[q] = K.flags[q] = 0; } rtcOccluded16(on, G.sc, &K, nullptr); for (int q = 0; q < nr; q++) if (K.tfar[q] >= 0) sum += part[q]; nr = 0; };
         for (int j = 0; j < m; j++) { V3 o = p + jitter(J, X, i, fr(u1 + j * .7548777f), fr(v1 + j * .5698403f)) + g * .003f; float rr = std::sqrt((j + u0) / m) * l.rad, ph = 2 * (float)M_PI * fr(v0 + j * .618034f); V3 t, bt; basis(w, t, bt); V3 h = c + t * (rr * std::cos(ph)) + bt * (rr * std::sin(ph)) - o;
-          float e2 = dot(h, h), e = std::sqrt(e2); h = h * (1 / e); float cs = dot(h, s); if (cs <= 0 || dot(h, g) <= 0) continue; float f = shape(l, h, e2, e) * cs; if (f <= 0 || e - l.near < .01f) { sum += f > 0 ? f : 0; continue; } if (!blocked(o, h, 0, e - l.near, mask)) sum += f; }
+          float e2 = dot(h, h), e = std::sqrt(e2); h = h * (1 / e); float cs = dot(h, s); if (cs <= 0 || dot(h, g) <= 0) continue; float f = shape(l, h, e2, e) * cs; if (f <= 0) continue; if (e - l.near < .01f) { sum += f; continue; }
+          K.ox[nr] = o.x; K.oy[nr] = o.y; K.oz[nr] = o.z; K.dx[nr] = h.x; K.dy[nr] = h.y; K.dz[nr] = h.z; K.tfar[nr] = e - l.near; part[nr] = f; if (++nr == 16) flush(); }
+        flush();
         sum /= m; float* e = acc + (int)l.group * 3; e[0] += sum * l.r; e[1] += sum * l.g; e[2] += sum * l.b; }
       memcpy(E + i * NC, acc, sizeof acc); } });
 }
-// Everything else a surface sees: sky, windows, glowing water, lit walls. H: harmonic mean distance, ok: share of rays that did not start inside something.
-void lb_gather(size_t n, const float* P, const float* Ng, const float* Ns, const float* J, const float* X, int spp, unsigned mask, uint32_t seed, float* E, float* H, float* ok) {
-  par(n, 256, [&](size_t a, size_t b) { for (size_t i = a; i < b; i++) { V3 p = P3(P + i * 3), g = P3(Ng + i * 3), s = P3(Ns + i * 3), t, bt; basis(s, t, bt); Rng R(((uint64_t)seed << 40) ^ (i * 7 + 3)); float u0 = R.f(), v0 = R.f(), u1 = R.f(), v1 = R.f(); Sum sum, h_; sum.clear(); double hh = 0; int bad = 0;
+// Everything else a surface sees: sky, windows, glowing water, lit walls. H: harmonic mean distance, ok: share of rays that did not start inside something,
+// A: how closely it is hemmed in (0 open .. 1), by whatever stands nearer than reach.
+void lb_gather(size_t n, const float* P, const float* Ng, const float* Ns, const float* J, const float* X, int spp, unsigned mask, uint32_t seed, float reach, float* E, float* H, float* ok, float* A) {
+  par(n, 256, [&](size_t a, size_t b) { for (size_t i = a; i < b; i++) { V3 p = P3(P + i * 3), g = P3(Ng + i * 3), s = P3(Ns + i * 3), t, bt; basis(s, t, bt); Rng R(((uint64_t)seed << 40) ^ (i * 7 + 3)); float u0 = R.f(), v0 = R.f(), u1 = R.f(), v1 = R.f(); Sum sum, h_; sum.clear(); double hh = 0, near = 0; int bad = 0;
       for (int k = 0; k < spp; k++) { float u = (k + u0) / spp, ph = 2 * (float)M_PI * fr(v0 + k * .61803399f), r = std::sqrt(u), z = std::sqrt(std::max(0.f, 1 - u)); V3 d = t * (r * std::cos(ph)) + bt * (r * std::sin(ph)) + s * z; float c = dot(d, g); if (c <= 0) d = norm(d - g * (2 * c - .02f));
         Hit h = trace(p + jitter(J, X, i, fr(u1 + k * .7548777f), fr(v1 + k * .5698403f)) + g * .003f, d, 0, mask, h_); if (h.back) { bad++; continue; }
-        sum.add(h_); if (!h.sky) hh += 1 / std::max(h.t, .004f); }
-      int good = spp - bad; float w = good ? (float)M_PI / good : 0; sum.store(E + i * NC, w); H[i] = hh > 0 ? (float)(good / hh) : 1e3f; ok[i] = (float)good / spp; } });
+        sum.add(h_); if (!h.sky) { hh += 1 / std::max(h.t, .004f); if (h.t < reach) near += 1 - h.t / reach; } }
+      int good = spp - bad; float w = good ? (float)M_PI / good : 0; sum.store(E + i * NC, w); H[i] = hh > 0 ? (float)(good / hh) : 1e3f; ok[i] = (float)good / spp; A[i] = good ? (float)(near / good) : 1; } });
 }
 // Light field at free points, averaged over a box. O: 4 x NC per point: mean radiance, then mean of radiance x direction (x, y, z).
 // Positions behind walls are recognised by the back faces they see and are left out.
@@ -165,6 +176,11 @@ void lb_probes(size_t n, const float* C, const float* Hs, float ymin, int groups
         for (int k = 0; k < nl; k++) { const Light& l = L[k]; float ph = 6.2831853f * R.f(), rr = std::sqrt(R.f()) * l.rad; V3 c{l.x, l.y, l.z}, w = norm(c - o), t, bt; basis(w, t, bt); V3 h = c + t * (rr * std::cos(ph)) + bt * (rr * std::sin(ph)) - o; float d2 = dot(h, h), d = std::sqrt(d2); h = h * (1 / d);
           float f = shape(l, h, l.type == 0 ? d2 + .12f : d2, d) * (.25f / (float)M_PI); if (f * std::max(l.r, l.g) < cut) continue; if (d - l.near > .01f && blocked(o, h, 0, d - l.near, shadow)) continue; const float e[3] = {l.r * f, l.g * f, l.b * f}, y[4] = {1, h.x, h.y, h.z}; for (int q = 0; q < 4; q++) for (int c = 0; c < 3; c++) D[q * NC + (int)l.group * 3 + c] += e[c] * y[q]; } }
       float w = good ? 1.f / good : 0; float f[NC]; for (int q = 0; q < 4; q++) { A[q].store(f, w); for (int c = 0; c < NC; c++) O[(i * 4 + q) * NC + c] = f[c] + D[q * NC + c] * w; } ok[i] = (float)good / groups; } });
+}
+// First surface along each ray (for previews): triangle (-1 sky), barycentric u, v, distance.
+void lb_first(size_t n, const float* O, const float* D, unsigned mask, int32_t* tri, float* uvt) {
+  par(n, 4096, [&](size_t a, size_t b) { for (size_t i = a; i < b; i++) { RTCRayHit r; r.ray = {O[i * 3], O[i * 3 + 1], O[i * 3 + 2], .05f, D[i * 3], D[i * 3 + 1], D[i * 3 + 2], 0, 1e9f, mask, 0, 0}; r.hit.geom = ~0u; r.hit.inst[0] = ~0u; rtcIntersect1(G.sc, &r, nullptr);
+      tri[i] = r.hit.geom == ~0u ? -1 : (int32_t)(G.base[r.hit.geom] + r.hit.prim); uvt[i * 3] = r.hit.u; uvt[i * 3 + 1] = r.hit.v; uvt[i * 3 + 2] = r.ray.tfar; } });
 }
 // Smooths noise over neighbours on the same surface, found in space rather than in the atlas: no seams, no bleeding between charts.
 // The radius follows the distance to the surroundings (H), so shadows at contacts keep their edge.

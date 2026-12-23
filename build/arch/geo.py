@@ -56,7 +56,7 @@ class Tilt:
     """free frame: origin and an aim direction (local +d points along the aim)"""
     ds = None
     def __init__(s, o, aim):
-        N = np.array(aim, float); N /= np.linalg.norm(N); T = np.cross([0, 1, 0], N); T /= np.linalg.norm(T); U = np.cross(N, T)
+        N = np.array(aim, float); N /= np.linalg.norm(N); T = np.cross([0, 1, 0] if abs(N[1]) < .999 else [0, 0, 1], N); T /= np.linalg.norm(T); U = np.cross(N, T)
         s.o = np.array(o, float); s.M = np.stack([T, U, N])
     def map(s, V): return s.o+np.asarray(V)@s.M
     def basis(s, S): return np.repeat(s.M.reshape(1, 9), len(S), 0)
@@ -499,8 +499,9 @@ def build(o, bpy):
     fs = np.concatenate([[0], np.cumsum(sz)[:-1]]).astype(np.int64)
     ca = np.concatenate([np.full(len(p['sz']), math.cos(math.radians(p['ang']))) for p in ps])
     mi = np.concatenate([np.full(len(p['sz']), mats.index(p['mat'])) for p in ps]).astype(np.int32)
-    N = loop_normals(V, L, fs, sz, ca); f = F[L]
-    NW = N[:, :1]*f[:, 0:3]+N[:, 1:2]*f[:, 3:6]+N[:, 2:]*f[:, 6:9]
+    f = F[L]
+    if 'N' in ps[0]: NW = np.concatenate([p['N'] for p in ps])
+    else: N = loop_normals(V, L, fs, sz, ca); NW = N[:, :1]*f[:, 0:3]+N[:, 1:2]*f[:, 3:6]+N[:, 2:]*f[:, 6:9]
     B = np.stack([W[:, 0], -W[:, 2], W[:, 1]], 1); NB = np.stack([NW[:, 0], -NW[:, 2], NW[:, 1]], 1)
     me = bpy.data.meshes.new(o.name); me.vertices.add(len(B)); me.vertices.foreach_set('co', B.astype(np.float32).ravel())
     me.loops.add(len(L)); me.loops.foreach_set('vertex_index', L.astype(np.int32)); me.polygons.add(len(sz))

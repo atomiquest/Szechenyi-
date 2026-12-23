@@ -1,5 +1,5 @@
 // Step 2 of the ray tracing scene: bounding volume hierarchy over the triangle soup.
-//   bvh soup.bin tree.bin [stack=24] [passes=3] [grid origin x y z, water level, grid unit: drops what no ray can reach]
+//   bvh soup.bin tree.bin [stack=24] [passes=3] [place.bin: drops what no ray can reach]
 // Exact surface area heuristic (all split positions on all three axes, sorted once), leaves of 1..4 triangles, bounded depth,
 // then optimisation by reinsertion. Output: node bytes in depth-first order (see unpack.js) and the order of the triangles.
 #include <stdio.h>
@@ -79,8 +79,8 @@ static void emit(int i, int d){ if (leaf[i]){ out[on++] = N[i].n; hist[N[i].n]++
 
 // ---------------------------------------------------------------- triangles no ray can reach
 // Backs of ornaments, undersides, the hollow inside of the wings, everything sunk into a wall or below the water. Each side of
-// each triangle gets a weight: the share of its rays that pass through the air above the pools (up to 12 m), plus 0.6 times the
-// weight of whatever the other rays meet. A triangle stays when one of its sides has more than a few percent.
+// each triangle looks at random points in the open air of the courtyard (where the visitor stands and where light travels, up to
+// 12 m); what sees none of them may still be seen from a surface that does. 'trace cmp' checks that no ray notices the difference.
 static int *id0; static uint32_t rs = 88172645u;
 #pragma omp threadprivate(rs)
  static float rnd(){ rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return (rs >> 8) * (1.0f / 16777216); }
@@ -96,27 +96,22 @@ static int walkHit(const float *o, const float *d, float *th){    // nearest tri
     if (!sp) break; i = st[--sp]; }
   *th = t; return hit;
 }
-static int court(const float *o, const float *d, float tm, const float *G, float unit, float wy){      // does the ray cross the air above a pool before tm?
-  float p[3], q[3]; for (int j = 0; j < 3; j++){ p[j] = G[j] + o[j] * unit; q[j] = d[j] * unit; } float a = 0, b = tm;
-  if (fabsf(q[1]) < 1e-9f){ if (p[1] < wy || p[1] > 12) return 0; } else { float x = (wy - p[1]) / q[1], y = (12 - p[1]) / q[1]; if (x > y){ float t = x; x = y; y = t; } if (x > a) a = x; if (y < b) b = y; } if (a >= b) return 0;
-  { float x0 = a, x1 = b; for (int j = 0; j < 3; j += 2){ float h = j ? 9 : 25, k = fabsf(q[j]) < 1e-9f ? 1e-9f : q[j], x = (-h - p[j]) / k, y = (h - p[j]) / k; if (x > y){ float t = x; x = y; y = t; } if (x > x0) x0 = x; if (y < x1) x1 = y; } if (x0 < x1) return 1; }
-  for (int s = 1; s >= -1; s -= 2){ float R = s > 0 ? 20.7f : 19.5f, x = p[0] - 30 * s, A = q[0]*q[0] + q[2]*q[2] + 1e-12f, B = x*q[0] + p[2]*q[2], C = x*x + p[2]*p[2] - R*R, D = B*B - A*C; if (D <= 0) continue; D = sqrtf(D); float x0 = (-B - D) / A, x1 = (-B + D) / A; if (x0 < a) x0 = a; if (x1 > b) x1 = b;
-    float k = fabsf(q[0]) < 1e-9f ? 1e-9f : q[0], z = -x / k; if (k * s > 0){ if (z > x0) x0 = z; } else if (z < x1) x1 = z; if (x0 < x1) return 1; }
-  return 0;
-}
+static float *AIR; static int airN;                         // random points in the open air (scene.mjs)
+static void air(float *q){ memcpy(q, AIR + 3 * (int)(rnd() * airN), 12); }
 static int cull(const float *G, float wy, float unit){     // grid origin, water level, grid unit in metres
-  float *w = calloc(nt * 2, 4), W = (wy - G[1]) / unit; const int R = 16;
+  uint8_t *open = calloc(nt * 2, 1); float W = (wy - G[1]) / unit;
   for (int pass = 0; pass < 2; pass++){
     #pragma omp parallel for schedule(dynamic, 2048)
     for (int t = 0; t < nt; t++){ if (TB[t].hi[1] < W - 5) continue; rs = 1 + t * 2654435761u + pass * 77777u; uint16_t *a = V + 8 * I[t*3], *b = V + 8 * I[t*3+1], *c = V + 8 * I[t*3+2];
       float e[3], f[3], n[3]; for (int j = 0; j < 3; j++){ e[j] = (float)b[j] - a[j]; f[j] = (float)c[j] - a[j]; } n[0] = e[1]*f[2]-e[2]*f[1]; n[1] = e[2]*f[0]-e[0]*f[2]; n[2] = e[0]*f[1]-e[1]*f[0]; float l = 1 / sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]); for (int j = 0; j < 3; j++) n[j] *= l;
-      if (w[t*2] >= 1 || w[t*2+1] >= 1) continue;                      // one side in the open is enough
-      for (int sd = 0; sd < 2; sd++){ float s = sd ? -1 : 1, sum = 0; int r; for (r = 0; r < R && sum < 2; r++){ float u = rnd(), v = rnd(), o[3], d[3]; if (u + v > 1){ u = 1 - u; v = 1 - v; }
-          float z = 1 - 2 * rnd(), ph = 6.2831853f * rnd(), q = sqrtf(1 - z * z); d[0] = q * cosf(ph) + n[0] * s; d[1] = z + n[1] * s; d[2] = q * sinf(ph) + n[2] * s; float dl = 1 / sqrtf(d[0]*d[0]+d[1]*d[1]+d[2]*d[2] + 1e-9f); for (int j = 0; j < 3; j++){ d[j] *= dl; o[j] = a[j] + e[j] * u + f[j] * v + n[j] * s; }
-          if (o[1] < W) continue; float th; int h = walkHit(o, d, &th); if (court(o, d, h < 0 ? 1e6f : th, G, unit, wy)){ sum += 1; continue; }
-          if (pass && h >= 0){ uint16_t *x = V + 8 * I[h*3], *y = V + 8 * I[h*3+1], *k = V + 8 * I[h*3+2]; float g[3], m[3]; for (int j = 0; j < 3; j++){ g[j] = (float)y[j] - x[j]; m[j] = (float)k[j] - x[j]; } float dn = d[0]*(g[1]*m[2]-g[2]*m[1]) + d[1]*(g[2]*m[0]-g[0]*m[2]) + d[2]*(g[0]*m[1]-g[1]*m[0]); sum += 0.6f * w[h*2 + (dn > 0)]; } }
-        w[t*2+sd] = sum >= 2 ? 1 : sum / R; if (sum >= 2) break; } } }
-  int m = 0; for (int t = 0; t < nt; t++) if (w[t*2] > 0.04f || w[t*2+1] > 0.04f){ memmove(I + m * 3, I + t * 3, 12); TB[m] = TB[t]; id0[m] = t; m++; } printf("%d of %d triangles can be reached\n", m, nt); nt = m; free(w); return m;
+      if (open[t*2] || open[t*2+1]) continue;                            // one side is enough
+      for (int sd = 0; sd < 2; sd++){ float s = sd ? -1 : 1; int got = 0; for (int r = 0; r < (pass ? 24 : 72) && got < 1; r++){ float u = rnd(), v = rnd(), o[3], d[3], th; if (u + v > 1){ u = 1 - u; v = 1 - v; } for (int j = 0; j < 3; j++) o[j] = a[j] + e[j] * u + f[j] * v + n[j] * s;
+          if (o[1] < W) continue;
+          if (!pass){ float q[3], dn = 0; air(q); for (int j = 0; j < 3; j++){ d[j] = (q[j] - G[j]) / unit - o[j]; dn += d[j] * n[j]; } if (dn * s <= 0) continue; int h = walkHit(o, d, &th); got += h < 0 || th > 1; }
+          else { float z = 1 - 2 * rnd(), ph = 6.2831853f * rnd(), q = sqrtf(1 - z * z); d[0] = q * cosf(ph) + n[0] * s; d[1] = z + n[1] * s; d[2] = q * sinf(ph) + n[2] * s; int h = walkHit(o, d, &th); if (h < 0 || TB[h].lo[1] > 6000) continue;      // light bounced to it from below 11 m
+            uint16_t *x = V + 8 * I[h*3], *y = V + 8 * I[h*3+1], *k = V + 8 * I[h*3+2]; float g[3], m[3]; for (int j = 0; j < 3; j++){ g[j] = (float)y[j] - x[j]; m[j] = (float)k[j] - x[j]; } float df = d[0]*(g[1]*m[2]-g[2]*m[1]) + d[1]*(g[2]*m[0]-g[0]*m[2]) + d[2]*(g[0]*m[1]-g[1]*m[0]); got += open[h*2 + (df > 0)] == 1; } }
+        if (got) open[t*2+sd] = pass + 1; } } }
+  int m = 0; for (int t = 0; t < nt; t++) if (open[t*2] || open[t*2+1]){ memmove(I + m * 3, I + t * 3, 12); TB[m] = TB[t]; id0[m] = t; m++; } printf("%d of %d triangles can be reached\n", m, nt); nt = m; free(open); return m;
 }
 static void sortAll(){ for (int k = 0; k < 3; k++){ for (int i = 0; i < nt; i++) S[k][i] = i; axisCmp = k; qsort(S[k], nt, sizeof(int), cmp); } }
 
@@ -126,7 +121,7 @@ int main(int c, char **v){
   TB = malloc(nt * sizeof(Box)); for (int t = 0; t < nt; t++){ TB[t] = empty(); for (int k = 0; k < 3; k++){ uint16_t *p = V + 8 * I[t*3+k]; for (int j = 0; j < 3; j++){ if (p[j] < TB[t].lo[j]) TB[t].lo[j] = p[j]; if (p[j] > TB[t].hi[j]) TB[t].hi[j] = p[j]; } } }
   id0 = malloc(nt * 4); for (int i = 0; i < nt; i++) id0[i] = i; for (int k = 0; k < 3; k++) S[k] = malloc(nt * sizeof(int)); sortAll();
   tmp = malloc(nt * 4); RA = malloc((nt + 1) * 4); side = malloc(nt); N = malloc(2 * nt * sizeof(Node)); ind = 0;
-  root = build(0, nt, 0); if (c > 9){ float G[3] = { atof(v[5]), atof(v[6]), atof(v[7]) }; cull(G, atof(v[8]), atof(v[9])); sortAll(); nn = 0; root = build(0, nt, 0); printf("culled: %.1f s\n", now() - t0); } double t1 = now(); double ra = area(&N[root].b); printf("sweep: %.2f s, cost %.2f\n", t1 - t0, sah(root, ra));
+  root = build(0, nt, 0); if (c > 5){ float G[8]; FILE *a = fopen(v[5], "rb"); if (!a || fread(G, 4, 8, a) != 8) return 3; fseek(a, 32 + (long)(G[5] * 6 + G[6] * 9) * 4, SEEK_SET); airN = G[7]; AIR = malloc(airN * 12); if (fread(AIR, 12, airN, a) != airN) return 3; fclose(a); cull(G, G[4], G[3]); sortAll(); nn = 0; root = build(0, nt, 0); printf("culled: %.1f s\n", now() - t0); } double t1 = now(); double ra = area(&N[root].b); printf("sweep: %.2f s, cost %.2f\n", t1 - t0, sah(root, ra));
   heap = malloc(400000 * sizeof(HE)); order = malloc(nn * 4); keyv = malloc(nn * 4);
   for (int p = 0; p < passes; p++){ int m = 0; for (int i = 0; i < nn; i++){ int q = N[i].parent; keyv[i] = area(&N[i].b); if (q >= 0 && q != root) order[m++] = i; }
     qsort(order, m, 4, cmpk); int lim = m * (p == 0 ? 0.5 : 0.5), mv = 0; for (int i = 0; i < lim; i++) mv += reinsert(order[i]); printf("reinsertion %d: %d of %d moved, cost %.2f, %.1f s\n", p, mv, lim, sah(root, ra), now() - t1); if (mv < lim / 200) break; }

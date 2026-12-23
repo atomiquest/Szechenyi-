@@ -5,7 +5,7 @@ from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components
 KS = 4 / 3                                          # texture scale: 1 = 768 texels per slot
 R_ = lambda x: int(round(x * KS))
-SW, SH = R_(768), {'bath': R_(768), 'deck': R_(1024)}     # slot size in texels
+SW, SH = R_(768), {'bath': R_(768), 'deck': 1344}            # slot size in texels
 G = 5                                               # gutter
 
 

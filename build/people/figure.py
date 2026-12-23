@@ -1,5 +1,5 @@
 """Builds one person: morph -> pose -> hair, hat, swimwear -> occlusion -> textures of the slot -> two levels of detail."""
-import numpy as np, cv2, time, mh, view, topo, skin, hair, eyes, meshio
+import numpy as np, cv2, time, mh, view, topo, skin, hair, eyes, meshio, cloth
 from texel import *
 from rigpose import Pose, E_
 RIG = mh.Rig(); ES = 'expression/units/caucasian/'
@@ -20,9 +20,18 @@ VAR = [('nose/nose-hump', 'decr', 'incr', .35), ('nose/nose-scale-vert', 'decr',
 
 class Figure:
     def __init__(s, cfg):
-        s.c = c = dict(cfg); s.name = c['name']; s.kind = c.get('kind', 'bath'); s.cv, s.head = canvas(s.kind); s.T = s.cv.topo; s.rng = np.random.default_rng(c.get('seed', 1)); s.t0 = time.time(); s.male = c['gender'] > .5; s.parts = []      # extra opaque parts: dict(P N UV F C mat)
+        s.c = c = dict(cfg)
+        if c.get('kind') == 'deck': c.setdefault('wet', .28)
+        s.name = c['name']; s.kind = c.get('kind', 'bath'); s.cv, s.head = canvas(s.kind); s.T = s.cv.topo; s.rng = np.random.default_rng(c.get('seed', 1)); s.t0 = time.time(); s.male = c['gender'] > .5; s.parts = []      # extra opaque parts: dict(P N UV F C mat)
         s.cards = []; s.occl = []
         if s.male and s.kind == 'bath' and 'suit' not in c: c['suit'] = dict(type='shorts', col=[(.012, .018, .05), (.05, .012, .014), (.008, .045, .05), (.02, .02, .022)][c.get('seed', 0) % 4])
+
+    def build(s):
+        s.morph(); s.pose(); s.paint(); s.cover(); s.hat(); s.locks(); s.suit()
+        if s.kind == 'deck': cloth.dress(s)
+        s.face()
+        if s.c.get('glasses'): s.glasses()
+        return s
 
     # ---------------------------------------------------------------- shape
     def morph(s):
@@ -68,10 +77,10 @@ class Figure:
             if b.get('len', 0) > 0:                                                                     # grown beard: strands as on the scalp
                 f2 = hair.Field(s.head, dict(flow='beard')); i = np.nonzero(m > 0)[0]; L = hair.lic(f2, cv.X[i], (.10, .22, .5), .8, 31); k = np.clip(np.abs(L[:, 2] + .4 * L[:, 1]) / .8, 0, 1) ** .6; a = m[i] * np.clip(b.get('dens', 1.) * (1.30 + .22 * L[:, 0] - .22 * (1 - k)), 0, 1); q = bcl * ((.45 + .55 * k) * np.clip(1 + .3 * L[:, 0], .3, 2))[:, None]; sk['c'][i] = sk['c'][i] * (1 - a[:, None]) + q * a[:, None]; sk['h'][i] += a * (.0006 * k + .00015 * L[:, 0]); sk['rough'][i] = sk['rough'][i] * (1 - a) + a * .42; s.hairmask[i] = np.maximum(s.hairmask[i], a); s.beard = f2
             lay.append((skin.grow(cv, m * b.get('dens', 1.) * .16, fl, .16 + .35 * (b.get('len', 0) > 0), rng, .85, b.get('alpha', .5), .1, 3, jitter=.3), bcl * 1.1)); w = (m * .30 * b.get('shadow', 1.))[:, None]; sk['c'] = sk['c'] * (1 - w) + w * (bcl * .6 + sk['c'] * np.array([.42, .47, .55]))
-        if c.get('chest'):                                                                              # body hair
-            x, y, z = cv.X.T; g = c['chest']; d = (ga(np.abs(x), 0, 8.5) * ga(y, 125, 8) + .7 * ga(np.abs(x), 0, 2.2) * ga(y, 108, 14)) * (z > 6) * cv.body; fl = np.stack([np.sign(x) * -.6, -np.ones_like(x), .2 * np.ones_like(x)], 1); lay.append((skin.grow(cv, np.clip(d * g, 0, 1) * .30, fl, 1.0, rng, .62, .30, .45, 4, jitter=.55), hc * 1.2 + .006))
-        if s.male or c.get('armhair'):
-            ar = cv.body & (np.abs(cv.X[:, 0]) > 21); fl = np.zeros((len(cv.X), 3)); fl[:] = (0, -1, .1); lay.append((skin.grow(cv, ar * .035 * c.get('armhair', .6), fl, 1.2, rng, .6, .35, .3, 4, jitter=.4), hc * 1.3 + .01))
+        if c.get('chest'):                                                                              # body hair: at 2 mm per texel single hairs would look like scratches, so it is a soft, streaky darkening
+            x, y, z = cv.X.T; d = (ga(np.abs(x), 0, 8.0) * ga(y, 125, 7) + .6 * ga(np.abs(x), 0, 1.8) * ga(y, 108, 14)) * (z > 6) * cv.body * c['chest']; q = np.clip(.55 + .45 * noise(cv.X * .01 * np.array([1, .38, 1]), .0046, 2, 91), 0, 1); w = np.clip(d * (.10 + .30 * q), 0, .45)[:, None]; sk['c'] = sk['c'] * (1 - w) + w * (hc * 1.4 + sk['c'] * .30)
+        ex = np.array([13.1, -12.4, 18.4]) / 25.7; q = (cv.X - [35.3, 120.8, 2.0]) @ ex; w = ss(np.abs(q - 22.3), .95, .70) * (cv.X[:, 0] > 30) * (cv.body | cv.hand) * (c.get('band', 1) > 0)      # the bath's wristband
+        sk['c'] = sk['c'] * (1 - w[:, None]) + w[:, None] * np.array([.012, .085, .33]) * (.9 + .2 * ga(q, 22.3, .5))[:, None]; sk['h'] = sk['h'] + .0011 * w; sk['rough'] = sk['rough'] * (1 - w) + .38 * w; s.wristband = w
         img = tm.image(sk['c']); h = tm.image(sk['h'])
         for (a, b_), col in lay: img = img * (1 - a[..., None]) + a[..., None] * np.asarray(col) * b_[..., None]; h = h + .00010 * a * b_
         s.img, s.himg = img, h; s.trn = np.zeros(len(cv.X)); return s
@@ -96,15 +105,15 @@ class Figure:
             G, Nn = s.carry(Q + (Q - hair.O) / np.linalg.norm(Q - hair.O, axis=2, keepdims=True) * np.broadcast_to(H, Q.shape[:2])[..., None]); ok = ~np.isnan(G).any((1, 2)); wd = (np.broadcast_to(np.asarray(w)[..., None], (n, k)) * (1 - taper * t ** 2)) * .01; var = rng.integers(0, 10, n) if var is None else var; s.cards.append(hair.ribbons(G[ok], Nn[ok], wd[ok], var[ok], rng, roll, v1=v1))
         x, y, z = X.T; nape = ss(-z, -4, 1) * (y < 153); front = (z > 8) * 1.
         if fl == 'crown' and not hid:
-            L0 = st.get('short', 2.6); n = st.get('n', 190); P = roots((d > .15) * (1 + .8 * (y > 160)), n); L = rng.uniform(.65, 1.25, n) * L0 * np.where(P[:, 1] < 156, .65, 1.); put(P, L, 4, rng.uniform(.38, .75, n), .02, vol * .95, rng.uniform(.10, .55, n) * st.get('spike', 1.), taper=.5, roll=26)
-            P = roots(ss(d, -.05, .15) * ss(d, .75, .45) * (.35 + front), 60); put(P, rng.uniform(1.4, 2.6, 60) * st.get('fringe', 1.), 4, rng.uniform(.28, .55, 60), .02, .12, rng.uniform(.03, .30, 60), taper=.5, roll=22)
+            L0 = st.get('short', 2.6); n = int(st.get('n', 190) * 1.55); P = roots((d > .15) * (1 + .8 * (y > 160)), n); L = rng.uniform(.65, 1.25, n) * L0 * np.where(P[:, 1] < 156, .65, 1.); put(P, L, 4, rng.uniform(.38, .75, n), .02, vol * .95, rng.uniform(.10, .55, n) * st.get('spike', 1.), taper=.5, roll=26)
+            nf = 26 if st.get('line', {}).get('recede') else 84; P = roots(ss(d, -.05, .15) * ss(d, .75, .45) * (.35 + front), nf); put(P, rng.uniform(1.4, 2.6, nf) * st.get('fringe', .55 if nf < 60 else 1.), 4, rng.uniform(.28, .55, nf), .02, .12, rng.uniform(.03, .30, nf), taper=.5, roll=22)
         elif fl in ('back', 'tie', 'part') and not hid:
-            n = st.get('n', 95); P = roots((d > .2) * 1., n); put(P, rng.uniform(4, 8, n) * st.get('long', 1.), 7, rng.uniform(.5, .95, n), vol * .8, vol + .05, rng.uniform(-.02, .16, n), roll=12)
-            P = roots(ss(d, -.05, .12) * ss(d, .6, .35) * (.25 + front), 54); put(P, rng.uniform(3, 6.5, 54), 6, rng.uniform(.32, .7, 54), .02, vol + .06, rng.uniform(-.02, .12, 54), roll=14)
+            n = int(st.get('n', 95) * 1.7); P = roots((d > .2) * 1., n); put(P, rng.uniform(4, 8, n) * st.get('long', 1.), 7, rng.uniform(.5, .95, n), vol * .8, vol + .05, rng.uniform(-.02, .16, n), roll=12)
+            P = roots(ss(d, -.05, .12) * ss(d, .6, .35) * (.25 + front), 80); put(P, rng.uniform(3, 6.5, 80), 6, rng.uniform(.28, .6, 80), .02, vol + .06, rng.uniform(-.02, .12, 80), roll=14)
         if fl in ('back', 'crown', 'part') or hid:                                                       # ends at the nape and beside the ears
             f2 = hair.Field(s.head, dict(flow='down')); keep, s.fld = s.fld, f2; hl = st.get('line', {}); m = 34 if not s.male or hid else 26; dn = d if not hid else np.minimum(-(s.hatline(X)) + .35, d + .25); w = ss(dn, -.1, .2) * ss(dn, 1.1, .6) * (nape + .35 * ss(np.abs(x), 6.2, 7) * (z > 6.6) * (z < 9.5) + (.5 * (z < 3.2) * (y < 155) if hid else 0)); P = roots(w, m); put(P, rng.uniform(1.2, 2.6, m) * st.get('nape', 1.), 5, rng.uniform(.3, .6, m), .05 if not hid else .0, .10, rng.uniform(0, .22, m), taper=.55, roll=24); s.fld = keep
         if fl == 'tie' and not hid:                                                                      # wisps that slipped out
-            f2 = hair.Field(s.head, dict(flow='down')); keep, s.fld = s.fld, f2; P = roots(ss(d, -.1, .1) * ss(d, .5, .3) * (.4 * nape + 1. * ((z > 6.5) & (z < 11) & (y < 161))), 16); put(P, rng.uniform(1.5, 5., 16), 6, rng.uniform(.18, .36, 16), .02, .08, rng.uniform(0, .25, 16), taper=.6, roll=30); s.fld = keep
+            f2 = hair.Field(s.head, dict(flow='down')); keep, s.fld = s.fld, f2; P = roots(ss(d, -.1, .1) * ss(d, .5, .3) * (.5 * nape + 1. * ((z > 6.6) & (z < 8.8) & (y < 159))), 16); put(P, rng.uniform(1.5, 4.5, 16), 6, rng.uniform(.18, .36, 16), .02, .12, rng.uniform(.05, .35, 16), taper=.6, roll=30); s.fld = keep
         if st.get('bun'): s.bun(st)
         if st.get('pony'): s.pony(st)
         if st.get('hang'): s.hang(st)
@@ -147,6 +156,7 @@ class Figure:
         for q in ang: y = np.interp(abs(np.degrees(q) - 180), [0, 40, 70, 92, 110], [153.5, 154.0, 155.5, 157.8, 158.2]); P.append([np.sin(q) * 9, y, 5.3 + np.cos(q) * 9])
         P = np.array(P); P = s.head.on(P, st.get('vol', .42) + .05); G, n = s.carry(P); k = 10; C = np.stack([s.chain(G[i], n[i] * .25 + [0, -.8, -.12], L[i], k, .0065 + .004 * (i % 3), .45, .9) for i in range(m)]); C = np.concatenate([(G - (G - s.carry(s.head.on(P + [0, 3., 0], st.get('vol', .42) + .02))[0]))[:, None], C], 1); N2 = np.repeat(n[:, None], k + 1, 1)
         from scipy.spatial import cKDTree
+        i3, k3 = np.arange(0, m, 3), np.linspace(0, k, 4).round().astype(int); self_ = hair.ribbons(C[i3][:, k3], hair.nrm(s.kn[s.kd.query(C[i3][:, k3].reshape(-1, 3), 4)[1]].sum(1)).reshape(len(i3), 4, 3), np.full((len(i3), 4), .040) * [1, 1, .9, .55], np.zeros(len(i3), int), rng, 4); x_, y_, w_, h_ = HAIRTILE; s.parts.append(dict(P=self_[0], N=self_[1], UV=np.stack([x_ + 3 + (self_[2][:, 0] % 1.0001) * (w_ - 6), y_ + 3 + self_[2][:, 1] * (h_ - 6)], 1), F=self_[3], mat='person_skin', C=np.ones((len(self_[0]), 3)), hw=.6, low='only'))
         e, j = s.kd.query(C.reshape(-1, 3), 4); N2 = hair.nrm(s.kn[j].sum(1)).reshape(C.shape) * .8 + N2 * .2; t = np.linspace(0, 1, k + 1); s.cards.append(hair.ribbons(C, hair.nrm(N2), rng.uniform(.012, .020, m)[:, None] * (1 - .45 * t ** 2), rng.integers(0, 10, m), rng, 9)); C2 = C + rng.normal(0, .003, C.shape) + N2 * .003; q = rng.random(m) < .55; s.cards.append(hair.ribbons(C2[q], hair.nrm(N2[q]), rng.uniform(.006, .012, q.sum())[:, None] * (1 - .5 * t ** 2), rng.integers(0, 10, q.sum()), rng, 16))
 
     def hatline(s, X): return X[:, 1] - 157.2
@@ -154,14 +164,14 @@ class Figure:
     # ---------------------------------------------------------------- swimwear
     def suit(s):
         k = s.c.get('suit'); s.suitF = None; X = s.cv.Vt * 100
-        if not k: s.sv = np.full(len(X), -9.); return s
+        if not k: s.sv = np.full(len(X), -9.); s.bald(); return s
         cut = lambda q: suitmask(q, k) ; body = np.zeros(len(X), bool); body[np.unique(s.T.F[s.T.fname == 'body'])] = True; sv = np.where(body, cut(X), -9.); s.sv = sv; fat = np.clip(s.c['weight'] - .4, 0, .6) * 1.4; s.Y = s.Y + s.N * ((.16 * fat * ga(sv, -.9, .7) - .10 * ga(sv, 0, .5)) * .01 * body)[:, None]
         # paint
         t = cut(s.cv.X) * s.cv.body + (~s.cv.body) * -9; a = ss(t, -.32, -.05); X_ = s.cv.X; P = X_ * .01; col = np.array(k.get('col', (.02, .03, .10))); c = np.repeat(col[None], len(P), 0)
         if k.get('trim') is not None: q = ss(t, k.get('trimw', .8) + .14, k.get('trimw', .8) - .14)[:, None]; c = c * (1 - q) + q * np.array(k['trim'])
         if k.get('stripe') is not None: q = np.sin(X_[:, 1 if k.get('dir', 'h') == 'h' else 0] * 2 * np.pi / k.get('period', 3.)); c = np.where((q > k.get('duty', 0.))[:, None] & (t > .8)[:, None], np.array(k['stripe']), c)
         if k.get('print') is not None: q = noise(P, .034, 2, s.c.get('seed', 1) + 70); c = np.where((q > .16)[:, None], np.array(k['print']), c); q = noise(P, .021, 2, s.c.get('seed', 1) + 90); c = np.where((q > .33)[:, None], np.array(k.get('print2', k['print'])), c)
-        c = c * (1 + .10 * noise(P, .012, 2, 71) + .06 * noise(P, .0022, 1, 72))[:, None]; img = s.cv.tm.image(c); A = s.cv.tm.image(a)[..., None]; s.img = s.img * (1 - A) + img * A; h = .00030 * noise(P * np.array([1, .35, 1]), .016, 2, 73) * k.get('fold', 1.) + .00006 * noise(P, .0024, 1, 74) - .0004 * ga(t, .55, .10); s.himg = s.himg * (1 - A[..., 0]) + s.cv.tm.image(h) * A[..., 0]; s.sk['rough'] = s.sk['rough'] * (1 - a) + a * (k.get('rough', .46) + .05 * noise(P, .02, 2, 75)); s.notskin = a
+        c = c * (1 + .10 * noise(P, .012, 2, 71) + .06 * noise(P, .0022, 1, 72))[:, None]; img = s.cv.tm.image(c); A = s.cv.tm.image(a)[..., None]; s.img = s.img * (1 - A) + img * A; h = .00030 * noise(P * np.array([1, .35, 1]), .016, 2, 73) * k.get('fold', 1.) + .00006 * noise(P, .0024, 1, 74) - .0004 * ga(t, .55, .10); s.himg = s.himg * (1 - A[..., 0]) + s.cv.tm.image(h) * A[..., 0]; s.sk['rough'] = s.sk['rough'] * (1 - a) + a * (k.get('rough', .56 if s.kind == 'bath' else .70) + .05 * noise(P, .02, 2, 75)); s.notskin = a
         # geometry: cut along the hem, pushed out, with a thin edge
         T = s.T; wf = T.WF[T.fname == 'body']; sw = sv[T.vi]; F, (Pc, Nc, uv, X2), edge = meshio.clip(wf, sw, [s.Y[T.vi], s.N[T.vi], T.wuv, X[T.vi]]); F, Pc, Nc, uv, X2, idx = meshio.compact(F, Pc, Nc, uv, X2, np.arange(len(Pc))); mp = np.full(int(idx.max()) + 1, -1); mp[idx] = np.arange(len(idx)); edge = mp[edge]
         th = np.full(len(Pc), k.get('gap', .15)); x, y, z = X2.T
@@ -175,13 +185,17 @@ class Figure:
                 for _ in range(26): Pn = Pn + w * .8 * (Pn[j].mean(1) - Pn)
                 Pn = Pn + hair.nrm(Nc) * (w * .0025)
         nv = len(Pn); u = np.unique(edge); m2 = np.full(nv, -1); m2[u] = np.arange(len(u)); Pi = Pc[u] - hair.nrm(Nc[u]) * .0012; a_, b_ = edge.T; F2 = np.concatenate([F, np.stack([a_, m2[a_] + nv, m2[b_] + nv], 1), np.stack([a_, m2[b_] + nv, b_], 1)]); Pa = np.concatenate([Pn, Pi]); Na = view.vnormals(Pa, F2); g = F2[:, :]; nn = np.cross(Pa[g[:, 1]] - Pa[g[:, 0]], Pa[g[:, 2]] - Pa[g[:, 0]])
-        s.suit_ = dict(P=Pa, N=Na, UV=np.concatenate([uv, uv[u]]), F=F2, mat='person_cloth', C=np.ones((len(Pa), 3)), hw=0., low=True, big=True); s.N = view.vnormals(s.Y, T.F); return s
+        s.suitcover = sv; s.suit_ = dict(P=Pa, N=Na, UV=np.concatenate([uv, uv[u]]), F=F2, mat='person_cloth', C=np.ones((len(Pa), 3)), hw=0., low=True, big=True); s.N = view.vnormals(s.Y, T.F); s.bald(); return s
+
+    def bald(s):
+        """the scalp under a hat is never seen"""
+        if getattr(s, 'underhat', False): X = s.cv.Vt * 100; s.sv = np.maximum(s.sv, np.where(s.isHead & (s.hatline(X) > .9) & (np.abs(X[:, 0]) < 7.9), 9., -9.))
 
     # ---------------------------------------------------------------- eyes, lashes, mouth
     def face(s):
         g0 = np.array(s.c.get('gaze', (0, 0)), float); rng = s.rng; img, rgh = eyes.paint_eye(EYE[2], s.c.get('eye', 'brown'), rng, s.c.get('pupil', .48), .25 + .25 * np.clip((s.c['age'] - 40) / 30, 0, 1)); x, y, n = EYE; s.img[y:y + n, x:x + n] = img; s.eyer = rgh
         for sd in 'lr':
-            p = s.V[eyes.HE[sd]]; C0 = (p.min(0) + p.max(0)) / 2; g = s.Hr.apply(E_(-g0[1], g0[0] + (-1.6 if sd == 'l' else 1.6)).apply([0, 0, 1.])); P, N, F, uv, C, R = eyes.ball(s.V, sd, [0, 0, 1], EYE, s.T.W, 12); Rg = E_(-g0[1], g0[0] + (-1.6 if sd == 'l' else 1.6)); P = s.tohead(Rg.apply(P - C) + C); N = s.Hr.apply(Rg.apply(N)); s.parts.append(dict(P=P, N=N, UV=uv, F=F, mat='person_eye', C=np.ones((len(P), 3)), hw=1., low='eye', eye=True))
+            p = s.V[eyes.HE[sd]]; C0 = (p.min(0) + p.max(0)) / 2; g = s.Hr.apply(E_(-g0[1], g0[0] + (-1.6 if sd == 'l' else 1.6)).apply([0, 0, 1.])); P, N, F, uv, C, R = eyes.ball(s.V, sd, [0, 0, 1], EYE, s.T.W, 12); Rg = E_(-g0[1], g0[0] + (-1.6 if sd == 'l' else 1.6)); P = s.tohead(Rg.apply(P - C) + C); N = s.Hr.apply(Rg.apply(N)); s.parts.append(dict(P=P, N=N, UV=uv, F=F, mat='person_eye', C=np.ones((len(P), 3)), hw=1., low=s.c.get('expr', {}).get('eye-{s}-closure', 0) < .6, eye=True, centre=s.tohead(C)))
         # upper lashes as one strip per eye
         loops = [l for l in eyes.rim_loops(None, s.T.Q)]
         for sd in 'lr':
@@ -194,11 +208,20 @@ class Figure:
             q = mh.load_base(); q = q['f'][q['g'] == 'helper-upper-teeth']; F = np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]); F, P = meshio.compact(F, s.Vp); s.parts.append(dict(P=P, N=view.vnormals(P, F), UV=np.repeat([[x + w / 2., y + h / 2.]], len(P), 0), F=F, mat='person_eye', C=np.ones((len(P), 3)), hw=1., low=False))
         x, y, w, h = HAIRTILE; yy, xx = np.mgrid[0:h, 0:w]; q = noise(np.stack([xx.ravel() * .10, yy.ravel() * .006, 0 * xx.ravel()], 1), 1, 2, 5).reshape(h, w); q2 = noise(np.stack([xx.ravel() * .38, yy.ravel() * .012, 0 * xx.ravel()], 1), 1, 1, 6).reshape(h, w); lk = np.clip(np.abs(q) / .28, 0, 1) ** .55; s.img[y:y + h, x:x + w] = s.hc * ((.40 + .60 * lk) * np.clip(1 + .75 * q2, .4, 1.9))[..., None]; s.himg[y:y + h, x:x + w] = .0011 * lk + .0004 * q2; return s
 
+    def glasses(s):
+        """thin dark frame, fitted to the eyes and ears of the rest pose"""
+        C = [(lambda p: (p.min(0) + p.max(0)) / 2)(s.V[eyes.HE[q]]) for q in 'lr']; X = s.cv.Vt * 100; Y0 = s.T.S @ s.V; a = np.linspace(0, 2 * np.pi, 25); z = max(c[2] for c in C) + .030; x, y, w, h = MOUTH; uv = lambda n: np.repeat([[x + w * .5, y + h * .5]], n, 0)
+        def put(L, r, sides=6, sq=1.): P, N, _, F = hair.tube(s.tohead(L), r, sides, s.Hr.apply([0, 1, 0]), sq); s.solid(P, N, uv(len(P)), F, 'person_eye', low=False); s.parts[-1]['cap'] = 400
+        for c in C: q = np.sign(np.cos(a)) * np.abs(np.cos(a)) ** .72, np.sign(np.sin(a)) * np.abs(np.sin(a)) ** .78; put(np.stack([c[0] + .0255 * q[0], c[1] - .003 + .0185 * q[1], z - .010 * (q[0] * np.sign(c[0]) * .5 + .5) ** 2], 1), .0012)
+        t = np.linspace(-1, 1, 7); m = (C[0] + C[1]) / 2; hw = abs(C[0][0] - C[1][0]) / 2 - .0255; put(np.stack([m[0] + hw * t, m[1] + .003 + .004 * (1 - t ** 2), np.full(7, z + .001)], 1), .0013)
+        for sd, c in zip((1, -1), C): e = Y0[s.isHead & (np.abs(X[:, 1] - 157.0) < .5) & (np.abs(X[:, 2] - 5.0) < .8) & (X[:, 0] * sd > 6)]; e = e[np.argmin(np.abs(e[:, 0]))]; p0 = np.array([c[0] + sd * .0262, c[1] + .005, z - .0095]); p1 = np.array([e[0] + sd * .004, e[1] + .002, e[2] + .012]); t = np.linspace(0, 1, 8)[:, None]; L = p0 * (1 - t) + p1 * t; L[:, 0] += sd * .006 * np.sin(t[:, 0] * np.pi); L = np.concatenate([L, p1 + np.array([[-sd * .001, -.006, -.014], [-sd * .003, -.020, -.021]])]); put(L, .0014)
+        return s
+
     # ---------------------------------------------------------------- hats
     def hat(s):
         k = s.c.get('hat'); 
         if not k: return s
-        ty = k['type']; O = hair.O; na, nh = 48, 13; col = np.array(k['col']); a = np.arange(na + 1) / na * 2 * np.pi + np.pi; f, b = k.get('front', 161.6), k.get('rear', 152.8); s.hatline = lambda X: X[:, 1] - (f + (b - f) * (15 - X[:, 2]) / 19.)
+        ty = k['type']; O = hair.O; na, nh = 48, 13; s.underhat = True; col = np.array(k['col']); a = np.arange(na + 1) / na * 2 * np.pi + np.pi; f, b = k.get('front', 161.6), k.get('rear', 152.8); s.hatline = lambda X: X[:, 1] - (f + (b - f) * (15 - X[:, 2]) / 19.)
         # rays from the rim to the crown
         P = np.zeros((nh, na + 1, 3)); d0 = np.stack([np.sin(a), 0 * a, np.cos(a)], 1); lo = np.zeros(na + 1)
         for it in range(26):

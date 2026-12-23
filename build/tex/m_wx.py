@@ -1,4 +1,4 @@
-"""wx_walls.webp / wx_ground.webp: weathering masks in UV1 (lightmap) space, 2048 px. python3 m_wx.py [cast]
+"""wx_walls.jpg / wx_ground.jpg: weathering masks in UV1 (lightmap) space, 2048 px. python3 m_wx.py [cast]     (cast: needed after every change of the model)
 R = cavity (soot and dirt collect: 0 open .. 1 deep corner), G = drip (1 just below a ledge that lets rain water down, fading over about 1 m),
 B = kind of piece: 0-.55 single stone (tint, .275 = neutral), .70 long moulding (upright joints), .85 ashlar wall, 1.0 painted window frame."""
 import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
@@ -8,7 +8,7 @@ from glb import load
 from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-H=ROOT+'/build/tex/'; OUT=ROOT+'/site/tex/'; W=2048
+H=ROOT+'/build/tex/'; OUT=os.environ.get('WX_OUT',ROOT+'/site/tex').rstrip('/')+'/'; W=2048; os.makedirs(OUT,exist_ok=True)        # WX_OUT=folder: masks for a model that is not in the page yet
 L=C.CDLL(H+'libwx.so'); fp=C.POINTER(C.c_float); ip=C.POINTER(C.c_int); P_=lambda a:a.ctypes.data_as(fp)
 M=load(ROOT+'/build/bake/arch_raw.glb'); rng=np.random.default_rng(5)
 P=np.concatenate([m['POSITION'][m['I']].reshape(-1,9) for m in M]).astype(np.float32); N=np.concatenate([m['NORMAL'][m['I']].reshape(-1,9) for m in M]).astype(np.float32); U=np.concatenate([m['TEXCOORD_1'][m['I']].reshape(-1,6) for m in M]).astype(np.float32)

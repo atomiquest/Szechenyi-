@@ -11,9 +11,9 @@ IE = .56                                               # edge of the iris in the
 def paint_eye(n, col, rng, pupil=.46, red=.3):
     """albedo and roughness tile of n x n texels: pupil, iris, limbus, sclera"""
     y, x = np.mgrid[0:n, 0:n] + .5; x = x / n * 2 - 1; y = y / n * 2 - 1; r = np.hypot(x, y) / .97; a = np.arctan2(y, x); q = r / IE; c0, c1 = map(np.array, IRIS[col]); s = int(rng.integers(1e6)); P = lambda f, g: np.stack([np.cos(a) * f, np.sin(a) * f, q * g], -1).reshape(-1, 3)
-    fib = noise(P(5., 1.2), 1, 2, s).reshape(n, n) * .8 + noise(P(11., 2.5), 1, 1, s + 5).reshape(n, n) * .4; t = np.clip(.45 + .55 * fib + .35 * ga(q, .58, .10) - .25 * ss(q, .7, .95), 0, 1)[..., None]; iris = c0 * (1 - t) + c1 * t; iris = iris * (1 - .72 * ss(q, .84, .98))[..., None] * (1 - .35 * ss(-y, .0, .5))[..., None]
+    fib = noise(P(5., 1.2), 1, 2, s).reshape(n, n) * .8 + noise(P(11., 2.5), 1, 1, s + 5).reshape(n, n) * .4; t = np.clip(.45 + .55 * fib + .35 * ga(q, .58, .10) - .25 * ss(q, .7, .95), 0, 1)[..., None]; iris = (c0 * (1 - t) + c1 * t) * .72; iris = iris * (1 - .72 * ss(q, .84, .98))[..., None] * (1 - .35 * ss(-y, .0, .5))[..., None]
     pu = ss(q, pupil + .035, pupil - .035)[..., None]; iris = iris * (1 - pu) + .004 * pu
-    vein = np.clip(noise(np.stack([x * 6, y * 6, 0 * x], -1).reshape(-1, 3), 1, 3, s + 9).reshape(n, n) * 1.6 - .35, 0, 1) * ss(r, .62, .95); sc = np.array([.60, .55, .495]) * (1 - .10 * ss(r, .6, 1))[..., None]; sc = sc * np.exp(-(red * (vein * .8 + .35 * ss(np.abs(x) * r, .45, .85)))[..., None] * np.array([.12, .95, .85]))
+    vein = np.clip(noise(np.stack([x * 6, y * 6, 0 * x], -1).reshape(-1, 3), 1, 3, s + 9).reshape(n, n) * 1.6 - .35, 0, 1) * ss(r, .62, .95); sc = np.array([.44, .395, .355]) * (1 - .10 * ss(r, .6, 1))[..., None]; sc = sc * np.exp(-(red * (vein * .8 + .35 * ss(np.abs(x) * r, .45, .85)))[..., None] * np.array([.12, .95, .85]))
     k = ss(q, 1.05, .95)[..., None]; c = sc * (1 - k) + iris * k; rough = .16 - .10 * ss(q, 1.25, 1.0); return c.astype(np.float32), rough.astype(np.float32)
 
 

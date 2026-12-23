@@ -73,7 +73,7 @@ def paint(cv, cfg, rng):
     red += (.16 * cv.hand + .12 * cv.foot) * (.6 + n(.02, 1, 4)) - .06 * face * ga(y, 162, 2.5)
     c = c * np.exp(-np.clip(red, -.25, .9)[:, None] * np.array([.05, .52, .56]) * (.45 + .55 * fair)); c *= (1 + .035 * n(.0016, 1, 5) + .05 * n(.03, 2, 6))[:, None]
     mel = np.clip(n(.0034, 2, 7) * 1.6 - .62, 0, 1) * cfg.get('freckle', .15) * (ss(y, 118, 128) * .9 + .1) * (1.4 * face * ga(y, 154, 4) + .7 * (~cv.head)); c *= np.exp(-mel[:, None] * np.array([.6, 1.05, 1.35]))
-    if old > 0: sp = np.clip(n(.0065, 3, 8) * 2.1 - 1.05, 0, 1) * old * (.8 * cv.hand + .55 * (y > 120) * cv.body + .5 * face * (ga(ax, 6, 2.4) + ga(y, 162, 3))); c *= np.exp(-sp[:, None] * np.array([.55, .9, 1.1]))
+    if old > 0: sp = np.clip(n(.0065, 3, 8) * 2.1 - 1.05, 0, 1) * old * (.45 * cv.hand + .24 * (y > 120) * cv.body + .22 * face * (ga(ax, 6, 2.4) + ga(y, 162, 3))); c *= np.exp(-sp[:, None] * np.array([.55, .9, 1.1]))
     for k in range(cfg.get('moles', 14)):
         i = rng.integers(len(X)); 
         if cv.scalp[i] > -1 or cv.lips[i] > .1 or cv.eyelids[i] > .1 or (cv.head[i] and rng.random() < .62): continue
