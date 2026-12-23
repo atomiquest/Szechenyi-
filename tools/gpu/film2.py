@@ -7,13 +7,17 @@ from playwright.async_api import async_playwright
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import bath
 D=os.path.abspath(sys.argv[1]); MODE=sys.argv[2]; W=int(sys.argv[3]) if len(sys.argv)>3 else 720; H=int(sys.argv[4]) if len(sys.argv)>4 else 1280; TEX=sys.argv[5] if len(sys.argv)>5 else '1024'; FPS=24
 # name: seconds, eye at start, end; point looked at at start, end; field of view; clock at start, end (minutes, None: real time); what happens
-# The cameras are the places where the visitor stood with his own camera (solved from his pictures); each take ends on one of them.
+# The first three cameras are the places where the visitor stood with his own camera (solved from his pictures); the others are view points of the page.
+# Since 23 Dec nobody else is in the courtyard: the takes show the lamps, the floodlights and the shadows in the steam.
 TAKES={
- 'day':   (12.0,[29.75,1.98,20.50],[29.39,1.98,20.04],[35.9,3.7,1.9],[36.55,3.6,1.44],56.0,909,950,'',168),
+ 'day':   (12.0,[29.75,1.98,20.50],[29.39,1.98,20.04],[35.9,3.7,1.9],[36.55,3.6,1.44],56.0,909,950,'',None),
  'lamps': (12.0,[27.55,1.58,2.35],[27.15,1.58,2.12],[9.6,3.9,-6.4],[9.35,3.61,-6.76],47.6,950,966.5,'',None),
  'leda':  (20.0,[29.35,1.66,6.15],[29.67,1.66,5.74],[37.3,3.0,-2.9],[37.63,2.84,-3.16],48.0,966.5,979,'',None),
- 'beam':  (10.0,[25.3,1.7,-0.8],[25.6,1.7,-1.1],[36.8,2.9,-8.2],[36.8,3.1,-8.2],50.0,None,None,'',221.5),
- 'you':   ( 7.0,[29.05,1.68,-5.3],[29.22,1.68,-5.42],[37.2,4.5,-11],[37.2,4.8,-11],70.0,None,None,'wave',None)}
+ 'wedge': (12.0,[52.6,1.68,1.95],[51.6,1.68,1.80],[34.1,3.6,0],[34.1,4.4,0],58.0,970.5,979,'',None),
+ 'fence': ( 9.0,[26.55,1.68,-4.35],[27.15,1.68,-3.95],[37.7,1.9,-9.5],[37.7,2.3,-9.5],60.0,None,None,'',None),
+ 'lamp':  ( 8.0,[39.0,0.23,4.5],[38.6,0.23,4.3],[28.75,4.0,11.5],[28.75,4.6,11.5],60.0,1034,1034,'',None),
+ 'you':   ( 7.0,[29.05,1.68,-5.3],[29.22,1.68,-5.42],[37.2,4.5,-11],[37.2,4.8,-11],70.0,None,None,'wave',None),
+ 'night': ( 9.0,[52.2,1.68,1.89],[51.7,1.68,1.80],[34.1,3.9,0],[34.1,4.3,0],58.0,1034,1034,'',None)}
 K=float(os.environ.get('SPEED','1'))          # SPEED=4: a quarter of the pictures, for trying the cuts
 class Hd(http.server.SimpleHTTPRequestHandler):
     extensions_map={**http.server.SimpleHTTPRequestHandler.extensions_map,'.js':'text/javascript','.json':'application/json','.webp':'image/webp'}
