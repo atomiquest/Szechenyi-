@@ -22,7 +22,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         base, rest = (os.path.join(ROOT, 'node_modules'), path[5:]) if path.startswith('/npm/') else (SITE, path[len(self.prefix):])
         if not path.startswith(('/npm/', self.prefix)):
             return os.path.join(SITE, 'no such file')
-        full = os.path.abspath(os.path.join(base, *(p for p in rest.split('/') if p not in ('', '.', '..'))))
+        parts = [p for p in rest.split('/') if p not in ('', '.', '..') and not os.path.dirname(p) and not os.path.splitdrive(p)[0]]
+        full = os.path.join(base, *parts)
         return full + '/' if path.endswith('/') else full
 
     def end_headers(self):

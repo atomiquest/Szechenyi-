@@ -12,6 +12,9 @@ site/assets/*.json       -text -diff -merge linguist-generated
 site/tex/*.json          -text -diff -merge linguist-generated
 
 site/js/manifest.js      linguist-generated
-site/js/layout.js        linguist-generated
+site/js/layout_v*.js     linguist-generated
+site/js/instances_fr.js  linguist-generated
+build/layout_v*.json     linguist-generated
+build/rtlive/bake_lights_v*.js  -diff linguist-generated
 site/js/lib/**           linguist-vendored
 package-lock.json        -diff linguist-generated

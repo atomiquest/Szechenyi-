@@ -1,7 +1,7 @@
 # installed or downloaded
 node_modules
 /ext/
-# private photographs that some texture scripts can use
+# private photographs, to compare the model with (build/arch/view.py --ref)
 /photos/
 /ref/
 
@@ -20,8 +20,17 @@ build/**/cache/
 build/**/chk/
 build/arch/colliders.json
 build/arch/stats.json
+build/arch/v3/
+build/arch/v3_fr/*.glb
+build/arch/v3_fr/*.json
 build/bake/*.glb
+build/layout_v*.js
+build/people/full/
+build/props/placements_v4.json
 build/props/props_info.json
+build/props/v3/parts/
+build/props/v3/*.glb
+build/props/v3/signs.webp
 build/tex/prev/
 build/tex/win/
 build/tex/*_h.png
