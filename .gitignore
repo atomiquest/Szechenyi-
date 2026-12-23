@@ -53,3 +53,9 @@ site/js/_*
 Thumbs.db
 .vscode/
 .idea/
+
+# GPU worker on a Windows PC (start_gpu_worker.cmd)
+.venv/
+inbox/
+jobs/
+out/

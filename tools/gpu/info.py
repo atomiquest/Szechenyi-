@@ -1,0 +1,19 @@
+"""Which graphics card draws the page, and does the page start on it? python info.py DIR [query]   -> one line of JSON"""
+import asyncio, sys, os, json, time
+D = sys.argv[1]; Q = sys.argv[2] if len(sys.argv) > 2 else '?test&q=high&rt=full&tex=1024'
+sys.argv = ['film2.py', D, 'none']; import film2; from film2 import bath
+from playwright.async_api import async_playwright
+async def main():
+    port = film2.serve(); t0 = time.time(); log = []; out = {'mode': bath.GPU, 'window': bath.WINDOW}
+    async with async_playwright() as p:
+        b = await bath.launch(p); out['browser'] = b.version
+        pg = await b.new_page(viewport={'width': 1280, 'height': 800}); pg.set_default_timeout(600000)
+        pg.on('console', lambda m: m.type in ('warning', 'error') and 'GPU stall' not in m.text and log.append([m.type, m.text[:400]])); pg.on('pageerror', lambda e: log.append(['pageerror', str(e)[:600]]))
+        await pg.route('https://cdn.jsdelivr.net/**', bath.cdn)
+        await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}'); await pg.wait_for_function('window.READY===true'); out['ready_s'] = round(time.time() - t0, 1)
+        out.update(await pg.evaluate("""() => { const gl = APP.renderer.getContext(), e = gl.getExtension('WEBGL_debug_renderer_info');
+          return { card: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER), maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE), programs: APP.renderer.info.programs.length, quality: APP.state.quality, rays: APP.state.rays, glError: gl.getError() }; }"""))
+        t = time.time(); out['ms_per_picture'] = await pg.evaluate("(async () => { const A = APP; for (let i = 0; i < 20; i++) A.frame(1 / 60); const gl = A.renderer.getContext(); gl.finish(); const t = performance.now(); for (let i = 0; i < 60; i++) A.frame(1 / 60); gl.finish(); return +((performance.now() - t) / 60).toFixed(2); })()")
+        out['log'] = log[:20]; await b.close()
+    print(json.dumps(out))
+asyncio.run(main())
