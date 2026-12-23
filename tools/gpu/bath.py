@@ -16,11 +16,29 @@ MODULES = os.environ.get('BATH_MODULES') or os.path.join(ROOT, 'node_modules')  
 SOFT = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]
 FAST = ["--use-angle=d3d11", "--enable-gpu", "--ignore-gpu-blocklist", "--force_high_performance_gpu", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"]
 
+class _Kept:
+    """a browser that keeps its profile between runs (so the graphics card's compiled shaders are found again), with the few things of a
+    playwright Browser that the scripts here use"""
+    def __init__(s, c): s.c = c; s.version = ''; s.open = True; c.on('close', lambda *_: setattr(s, 'open', False))
+    async def new_page(s, viewport=None, **k):
+        pg = await s.c.new_page()
+        if viewport: await pg.set_viewport_size(viewport)
+        return pg
+    def is_connected(s): return s.open
+    async def close(s): await s.c.close()
+
 async def launch(p):
-    """the browser for a test: p is the playwright object"""
-    if GPU == 'soft': return await p.chromium.launch(args=SOFT)
+    """the browser for a test: p is the playwright object. BATH_PROFILE: a folder for the browser's profile, kept between runs (default on
+    the graphics card: .chrome in the top folder; BATH_PROFILE=none: a fresh profile every time, every shader compiled again)"""
+    prof = os.environ.get('BATH_PROFILE') or (os.path.join(ROOT, '.chrome') if GPU != 'soft' else 'none')
+    if GPU == 'soft':
+        if prof != 'none': return _Kept(await p.chromium.launch_persistent_context(prof, args=SOFT))
+        return await p.chromium.launch(args=SOFT)
     args = FAST + (['--window-position=-32000,-32000'] if WINDOW == 'hidden' else []); err = None
     for ch in ([os.environ['BATH_CHANNEL']] if os.environ.get('BATH_CHANNEL') else ['chrome', 'msedge']):
+        if prof != 'none':
+            try: return _Kept(await p.chromium.launch_persistent_context(prof, channel=ch, headless=WINDOW == 'headless', args=args))
+            except Exception as e: err = e                      # the profile is in use or broken: go on without it
         try: return await p.chromium.launch(channel=ch, headless=WINDOW == 'headless', args=args)
         except Exception as e: err = e
     raise err
