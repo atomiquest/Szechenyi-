@@ -45,7 +45,7 @@ SETS.tile_cream = { ...SETS.tile_dark, f: 'pool_tile', c: [1.26, 0.90, 0.60] }; 
 SETS.iron_green.e = [0, 0, 0, 0];
 // Things without a texture: [colour, roughness, metalness, sheen]. The models carry tint and shading in their vertex colours.
 const PLAIN = { bark: [[0.046, 0.037, 0.029], 0.9], wood_white: [[0.66, 0.66, 0.68], 0.42], paint: [[1, 1, 1], 0.42], iron_white: [[0.72, 0.72, 0.70], 0.38], glass_off: [[0.70, 0.68, 0.62], 0.22],
-  steel: [[0.62, 0.63, 0.64], 0.32, 0.9], rubber: [[1.67, 2.0, 2.5], 0.6], cloth_terry: [[1, 1, 1], 0.92, 0, 0.5], sign: [[1, 1, 1], 0.5] };
+  steel: [[0.62, 0.63, 0.64], 0.32, 0.9], rubber: [[1.67, 2.0, 2.5], 0.6], cloth_terry: [[1, 1, 1], 0.92, 0, 0.5], sign: [[1, 1, 1], 0.5], terracotta: [[1, 1, 1], 0.85] };
 const TWO_SIDED = new Set(['cloth_terry']), FLOOR = new Set(['cobble', 'granite', 'tile_blue']);      // FLOOR: lies flat; pedestals and pool walls that belong to the ground mesh are shaded like walls
 const METAL = { brass: 1, copper_dark: 0.25, roof_zinc: 0.6 };
 // Places where the render has fallen off the walls of the old bath: x, y, z, half size in metres. Those of the left wing are where they are in his photograph.
@@ -69,7 +69,7 @@ const GRAIN_APPLY = /* glsl */`
     if (fine > 0.0 && uGrain.y > 0.0){ bool top = n.y > max(n.x, n.z), side = n.x > n.z; vec2 q = top ? vBathPos.xz : side ? vBathPos.zy : vBathPos.xy, qx = top ? X.xz : side ? X.zy : X.xy, qy = top ? Y.xz : side ? Y.zy : Y.xy;
       vec3 d = textureGrad(uLayers, vec3(q * uGrain.y, uGrain.x), qx * uGrain.y, qy * uGrain.y).rgb, T = top || !side ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0), B = top ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
       diffuseColor.rgb *= 1.0 + (d.z - 0.5) * 2.0 * uGrain.w * fine; normal = normalize(normal + mat3(viewMatrix) * (T * (d.x * 2.0 - 1.0) + B * (d.y * 2.0 - 1.0)) * uGrain.z * fine); } }`;
-const GRAIN = { cloth_terry: [4, 9.0, 0.55, 0.45], rubber: [4, 6.0, 0.35, 0.25], paint: [5, 4.0, 0.10, 0.10], iron_white: [5, 4.0, 0.12, 0.15], bark: [2, 5.0, 0.35, 0.40], wood_white: [5, 3.0, 0.12, 0.12] };
+const GRAIN = { terracotta: [2, 6.0, 0.30, 0.22], cloth_terry: [4, 9.0, 0.55, 0.45], rubber: [4, 6.0, 0.35, 0.25], paint: [5, 4.0, 0.10, 0.10], iron_white: [5, 4.0, 0.12, 0.15], bark: [2, 5.0, 0.35, 0.40], wood_white: [5, 3.0, 0.12, 0.12] };
 
 // Bark: plates between long furrows that branch and join.
 const BARK_APPLY = /* glsl */`
@@ -81,6 +81,30 @@ const BARK_APPLY = /* glsl */`
       vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition), r1 = cross(sy, normal), r2 = cross(normal, sx); float det = dot(sx, r1);
       normal = normalize(abs(det) * normal - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2)); }`;
 
+// Troughs of the oleanders: fired clay that has stood outdoors for years. The model gives one flat orange; here it gets clouds, water marks that run down,
+// lime that comes out below the rim, a dark wet foot and soil. vTub: height above the foot (m), a number for each tub. vColor is kept as the shade at the foot and inside the rim.
+const TERRA_APPLY = /* glsl */`
+  { vec3 X = dFdx(vBathPos), Y = dFdy(vBathPos), an = abs(vBathN); bool top = an.y > 0.7, side = an.x > an.z;
+    vec2 q = (top ? vBathPos.xz : side ? vBathPos.zy : vBathPos.xy) + vTub.y * 1.7, qx = top ? X.xz : side ? X.zy : X.xy, qy = top ? Y.xz : side ? Y.zy : Y.xy;
+    vec3 a = textureGrad(uLayers, vec3(q * 0.9, 0.0), qx * 0.9, qy * 0.9).rgb, b = textureGrad(uLayers, vec3(q * vec2(4.3, 0.55), 1.0), qx * vec2(4.3, 0.55), qy * vec2(4.3, 0.55)).rgb;
+    float h = vTub.x, shade = clamp(dot(vColor.rgb, vec3(0.3, 0.6, 0.1)) / 0.16, 0.25, 1.1), rim = smoothstep(0.275, 0.285, h);
+    vec3 clay = mix(vec3(0.155, 0.078, 0.047), vec3(0.245, 0.115, 0.062), a.r) * (1.0 + 0.12 * rim);
+    clay *= 1.0 - 0.30 * smoothstep(0.45, 0.80, b.g) * (1.0 - rim);                                               // water marks
+    clay *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.02, abs(h - 0.270))) * (1.0 - rim);                             // dirt in the shade of the rim
+    float bloom = smoothstep(0.35, 0.75, a.g * 0.6 + b.r * 0.4 + 0.55 * smoothstep(0.14, 0.27, h) - 0.25) * (1.0 - 0.6 * rim);      // lime
+    clay = mix(clay, vec3(0.30, 0.27, 0.235) * (0.8 + 0.4 * a.b), 0.42 * bloom);
+    float wet = (1.0 - smoothstep(0.03 + 0.06 * a.g, 0.07 + 0.10 * a.g, h)) * (top ? 0.0 : 1.0);                  // the foot stands in the wet
+    clay = mix(clay, clay * vec3(0.50, 0.47, 0.46), wet); clay = mix(clay, vec3(0.045, 0.060, 0.030), 0.35 * wet * smoothstep(0.4, 0.8, b.b));
+    float soil = top && h < 0.325 ? 1.0 : 0.0; clay = mix(clay, vec3(0.050, 0.038, 0.027) * (0.6 + 0.8 * a.r), soil);
+    diffuseColor.rgb = clay * shade; roughnessFactor = mix(mix(mix(0.80, 0.92, bloom), 0.50, wet), 0.95, soil); }`;
+// Leaves: the model's colours hold the shade inside the crown and go down to black there. Light still arrives inside a shrub, from the sky and through other leaves:
+// the darkest are lifted. Green leaves differ from one to the next, some are yellowed. All of it is a matter of the place in the world, so nothing changes from picture to picture.
+const LEAF_APPLY = /* glsl */`
+  { float l = dot(vColor.rgb, vec3(0.3, 0.6, 0.1)), green = 1.0 - smoothstep(1.15, 1.40, vColor.r / max(vColor.g, 1e-3));
+    vec3 hue = mix(vec3(1.05, 1.08, 0.30), vColor.rgb / max(l, 1e-3), smoothstep(0.004, 0.03, l));
+    float n1 = bathNoise(vBathPos.xz * 9.0 + vBathPos.y * 5.3), n2 = bathNoise(vBathPos.zy * 6.1 + vBathPos.x * 3.7 + 7.7);
+    hue = mix(hue * vec3(0.80, 1.03, 1.30), hue, smoothstep(0.35, 0.75, n1)); hue = mix(hue, hue * vec3(1.25, 1.02, 0.60), 0.8 * smoothstep(0.70, 0.85, n2));
+    diffuseColor.rgb = mix(diffuseColor.rgb, hue * (l + 0.030 * exp(-l * 30.0)) * (0.85 + 0.30 * n1), green); }`;
 const SURF_PARS = /* glsl */`
   varying vec3 vSurfUv;     // metres on the surface (along the wall, down), a shift for every placed prop
   uniform vec4 uSurfA;      // tiles per metre, normal strength, roughness scale, relief depth in metres
@@ -544,14 +568,20 @@ export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }
       m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'float fr = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 4.0); outgoingLight *= 1.7; diffuseColor.a = opacity + 0.55 * fr;\n#include <opaque_fragment>').replace('#include <premultiplied_alpha_fragment>', ''); }; m.customProgramCacheKey = () => 'kiosk'; }
     else if (name === 'skin' || name === 'hair' || name === 'cloth' || name === 'foliage') {
       m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: name === 'skin' ? 0.42 : name === 'hair' ? 0.5 : 0.8, side: name === 'foliage' ? THREE.DoubleSide : THREE.FrontSide, sheen: name === 'cloth' ? 0.4 : 0 });
-      patchMaterial(m, lighting, { key, afterNormal: name === 'skin' ? 'diffuseColor.rgb *= vec3(0.94, 1.0, 1.02);' : '', afterLights: name === 'skin' ? 'outgoingLight += diffuseColor.rgb * vec3(1.0, 0.35, 0.2) * 0.05 * lampLight(vBathPos);' : '' });
+      patchMaterial(m, lighting, { key, extraPars: name === 'foliage' ? MACRO : '', afterNormal: name === 'skin' ? 'diffuseColor.rgb *= vec3(0.94, 1.0, 1.02);' : name === 'foliage' ? LEAF_APPLY : '',
+        afterLights: name === 'skin' ? 'outgoingLight += diffuseColor.rgb * vec3(1.0, 0.35, 0.2) * 0.05 * lampLight(vBathPos);' : name === 'foliage' ? 'outgoingLight += diffuseColor.rgb * vec3(0.80, 1.0, 0.40) * 0.03 * lampLight(vBathPos);' : '' });      // leaves: a little light comes through from the other side
     } else if (name === 'fairy') m = fairyGlass();
     else if (PLAIN[name]) {
       const [c, rough, metal = 0, sheen = 0] = PLAIN[name]; m = new (sheen ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ roughness: rough, metalness: metal, vertexColors: kind === 'prop' && !!src?.color, side: TWO_SIDED.has(name) ? THREE.DoubleSide : THREE.FrontSide });
       m.color.setRGB(...c); if (sheen) { m.sheen = sheen; m.sheenRoughness = 0.8; m.sheenColor.setScalar(0.35); }
       if (name === 'sign') m.map = signs;
       if (lm) { m.lightMap = lm; m.lightMapIntensity = lightmaps.scale; }
-      patchMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, uniforms: { ...shared, uGrain: v4(...(GRAIN[name] || [0, 0, 0, 0])) }, extraPars: MACRO + GRAIN_PARS, afterNormal: (name === 'sign' ? '' : MACRO_APPLY) + (name === 'bark' ? BARK_APPLY : '') + GRAIN_APPLY });
+      const tub = name === 'terracotta';
+      patchMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, uniforms: { ...shared, uGrain: v4(...(GRAIN[name] || [0, 0, 0, 0])) }, extraPars: MACRO + GRAIN_PARS + (tub ? 'varying vec2 vTub;\n' : ''), afterNormal: (name === 'sign' || tub ? '' : MACRO_APPLY) + (name === 'bark' ? BARK_APPLY : '') + (tub ? TERRA_APPLY : '') + GRAIN_APPLY,
+        ...(tub ? { vertexPars: 'varying vec2 vTub;\n', vertexMain: `vTub = vec2(position.y, 0.0);
+        #ifdef USE_INSTANCING
+          vTub = vec2(position.y * length(instanceMatrix[1].xyz), fract(dot(instanceMatrix[3].xz, vec2(0.371, 0.737))) * 9.0);
+        #endif` } : {}) });
     } else m = patchMaterial((src?.clone?.() ?? new THREE.MeshStandardMaterial({ color: 0x807868, roughness: 0.7 })), lighting, { key });
     m.name = key; made.set(key, m); return m;
   }

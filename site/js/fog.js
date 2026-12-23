@@ -25,6 +25,9 @@ const PLAN = { x: 80, z: 72, nx: 320, nz: 144 };   // map of the distance to the
 const P_LOW_REACH = 0.0042;          // see uLowReach
 const SIGMA = 0.55;                 // extinction per metre that the brightest value in the volume stands for
 const LIFE = 3.5;                   // seconds that one generation of wisps lives
+const STEPS_MAX = 96;                // most steps a quality may ask for (photo mode); the march loop's bound follows from it
+const LOOP_MAX = Math.ceil(1.34 * 0.9 * STEPS_MAX) + 6;      // steps over the near half pool (a ray through its whole space needs 1.14 times the count for 46 m, and one cut at the nearest surface), a fifth as many over the far one, one for the sheet of mist
+const PLACES = 7;                   // places on a ray where the light of the air is looked up
 const RAYS = 400000;                // most rays the march sends: steam is soft, on a large screen its picture need not grow with the screen (but a cell never covers more than 4 x 4 pixels of the depth picture: the march looks at no more)
 const START = 130;                  // seconds into the pattern at which the page begins: billows stand beside Leda as they do in the photographs
 const LAMP_COLOR = [1.0, 0.70, 0.40], LAMP_POWER = 5.2;   // same numbers as in lighting.js buildLampVolume
@@ -199,6 +202,8 @@ uniform vec4 uBehind;                  // direction in which the visitor's own s
 uniform vec4 uFan;                     // direction in which the railing's lamp shines, w how well the visitor stands in line with it
 uniform vec4 uHers;                    // direction to the lamp behind Leda, w how well the visitor stands in line with the two
 uniform ivec2 uVisLights;              // the two floodlights in which the visitor's own shadow shows
+uniform ivec2 uLoops;                  // number of floodlights, number of places where the light of the air is looked up. Uniforms, so that the loops over them stay loops:
+                                       // with constant bounds Direct3D's compiler writes their bodies out once per round, and this shader was too long for it
 uniform vec4 uGlobe[${GLOBE_N}];           // lamp globes: xyz, weight
 const vec3 LAMP = vec3(${LAMP_COLOR.map(c => (c * LAMP_POWER).toFixed(3))});
 const vec3 LUMA = vec3(0.3, 0.6, 0.1), CITY = vec3(0.0040, 0.0045, 0.0060);      // CITY: the sky over a town is never quite dark
@@ -279,8 +284,9 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
       vec4 along = uSpotMat[i] * vec4(v, 0.0); vec2 lens = uLens[i].xy * max(uLens[i].z - 1.0 / ds, 0.0); float w = uWiden[i] * (low ? 1.0 : smoothstep(0.95, 0.985, c));      // a floodlight on a roof: only when you look towards it, where the shadow of a lamp post comes at you
       // low: a lamp near the ground, whose shadows (bars of a railing) are narrower than a step is long. There the step looks in three places, each
       // from another point of the glass. (Fewer places where the ray runs along the shadows was tried: it saves a fifth and shows as grain in them.)
-      if (low) sh = (lit(q + along * cut.x, lens * glass[0], w) + lit(q + along * cut.y, lens * glass[1], w) + lit(q + along * cut.z, lens * glass[2], w)) / 3.0;
-      else sh = lit(q, lens * glass[0], w);
+      vec4 q0 = q; if (low) q0 = q + along * cut.x;
+      sh = lit(q0, lens * glass[0], w);
+      if (low) sh = (sh + lit(q + along * cut.y, lens * glass[1], w) + lit(q + along * cut.z, lens * glass[2], w)) / 3.0;
       sh *= i == uVisLights.x ? body.x : i == uVisLights.y ? body.y : 1.0;
       if (uLiveN > 0) sh *= liveOf(i, live);                                     // guests that walk through the beam, see visitor.js and walkers.js
     }
@@ -391,19 +397,29 @@ void main(){
     vec3 co = uEye - uScreen.xyz; float B = dot(co, v), C = dot(co, co), q1 = B * B - C + SHEET_AT.x * SHEET_AT.x, q2 = B * B - C + SHEET_AT.y * SHEET_AT.y;
     if (q1 > 0.0 && q2 > 0.0) sheet = vec2(sqrt(q1), sqrt(q2)) - B;                // the viewer stands inside both (see pickVisitorLights): the ray leaves each of them once
   }
-  vec2 r0 = coneRange(0, v, tS), r1 = coneRange(1, v, tS), r2 = coneRange(2, v, tS), r3 = coneRange(3, v, tS), r4 = coneRange(4, v, tS), r5 = coneRange(5, v, tS);
-  vec3 a0 = vec3(0.0), a1 = a0, a2 = a0, a3 = a0, a4 = a0, aB = a0, aM = a0;    // looked up at fixed distances and blended in between
-  vec3 w0 = vec3(0.0), w1 = w0, w2 = w0, w3 = w0, w4 = w0, wB = w0, wM = w0;      // the thin vapour's light at the same places
-  if (inA){ a0 = ambient(uEye + v * A.x, w0); a1 = ambient(uEye + v * (A.x + 2.5), w1); a2 = ambient(uEye + v * (A.x + 8.0), w2); a3 = ambient(uEye + v * (A.x + 20.0), w3); a4 = ambient(uEye + v * (A.x + 45.0), w4); }
-  if (nB > 0) aB = ambient(uEye + v * (B.x + 0.5 * lenB), wB);
-  if (odM > 1e-4) aM = ambient(uEye + v * tM + vec3(0.0, 0.3, 0.0), wM);
+  vec2 reach[${SPOT_N}] = vec2[${SPOT_N}](${Array(SPOT_N).fill('NONE').join(', ')});              // where the ray runs inside each floodlight's cone
+  for (int j = 0; j < ${SPOT_N}; j++){ if (j >= uLoops.x) break; reach[j] = coneRange(j, v, tS); }
+  // The light of the air, looked up at fixed distances and blended in between: five places over the near half pool (0 to 4), one over the far one (5),
+  // one in the sheet of mist (6). thinL: the thin vapour's light at the same places, thinD: how much of it hangs there (only at night).
+  vec3 air[${PLACES}] = vec3[${PLACES}](${Array(PLACES).fill('vec3(0.0)').join(', ')}), thinL[${PLACES}] = vec3[${PLACES}](${Array(PLACES).fill('vec3(0.0)').join(', ')});
+  float thinD[${PLACES}] = float[${PLACES}](${Array(PLACES).fill('0.0').join(', ')});
+  for (int j = 0; j < ${PLACES}; j++){
+    if (j >= uLoops.y) break;
+    if (j < 5 ? inA : j == 5 ? nB > 0 : odM > 1e-4){
+      float at = j == 0 ? A.x : j == 1 ? A.x + 2.5 : j == 2 ? A.x + 8.0 : j == 3 ? A.x + 20.0 : j == 4 ? A.x + 45.0 : j == 5 ? B.x + 0.5 * lenB : tM;
+      vec3 q = uEye + v * at, th = vec3(0.0);
+      if (uNight > 0.0 && j < 6) thinD[j] = thinAir(q);
+      if (j == 6) q = q + vec3(0.0, 0.3, 0.0);
+      air[j] = ambient(q, th); thinL[j] = th;
+    }
+  }
 
   // The slices end at distances that do not depend on what the ray hits: on both sides of an outline the steam is sampled at the same places.
   // One extra cut lies at the nearest surface of the cell. The sums at that moment are the near layer.
   float T = 1.0, Tl = 1.0, repSum = 0.0, repW = 1e-6, Tn = 1.0, Tln = 1.0, repN = min(tN, 25.0), tPrev = A.x, inked = 0.0;
   vec3 S = vec3(0.0), Sn = vec3(0.0);
   bool open = edge, film = false; int k = 0, m = 0;                          // open: the nearest surface is still ahead
-  for (int i = 0; i < 220; i++){
+  for (int i = 0; i < ${LOOP_MAX}; i++){
     inA = inA && tPrev < A.y - 1e-3;
     if (!inA && m == 0 && nB > 0) tPrev = B.x;                               // on to the steam over the other half pool
     bool more = inA || m < nB; film = !more;
@@ -415,10 +431,10 @@ void main(){
       dt = end - tPrev; t = tPrev + dt * rnd.r;
       lap = max(min(end, sheet.y) - max(tPrev, sheet.x), 0.0); if (lap > 0.0) t = max(tPrev, sheet.x) + lap * rnd.r;      // a step that crosses the sheet looks for its shadows inside it
       tPrev = end; s = t - A.x;
-      amb = s < 2.5 ? mix(a0, a1, s / 2.5) : s < 8.0 ? mix(a1, a2, (s - 2.5) / 5.5) : s < 20.0 ? mix(a2, a3, (s - 8.0) / 12.0) : mix(a3, a4, min((s - 20.0) / 25.0, 1.0));
+      amb = s < 2.5 ? mix(air[0], air[1], s / 2.5) : s < 8.0 ? mix(air[1], air[2], (s - 2.5) / 5.5) : s < 20.0 ? mix(air[2], air[3], (s - 8.0) / 12.0) : mix(air[3], air[4], min((s - 20.0) / 25.0, 1.0));
     } else if (more){
-      m++; float end = B.x + lenB * float(m) / float(nB); dt = end - tPrev; t = tPrev + dt * rnd.r; tPrev = end; amb = aB;
-    } else { if (odM <= 1e-4) break; t = tM; amb = aM; }                     // last comes the sheet of mist, in one sample
+      m++; float end = B.x + lenB * float(m) / float(nB); dt = end - tPrev; t = tPrev + dt * rnd.r; tPrev = end; amb = air[5];
+    } else { if (odM <= 1e-4) break; t = tM; amb = air[6]; }                     // last comes the sheet of mist, in one sample
     vec3 p = uEye + v * t;
     vec4 V = textureLod(uVol, volumeUv(p), 0.0);
     float od = odM, broad = 1.0, broadH = 1.0, glow = 1.0, real = 1.0, dense = 0.0;                   // real: share of the steam itself; the rest are the few droplets between the wisps
@@ -457,12 +473,15 @@ void main(){
     vec4 live = uLiveN > 0 ? liveAll(p) : vec4(1.0);                         // the guests: looked up once per point, picked per floodlight
     float lowFog = 1.0 - smoothstep(0.6, 2.2, p.y - uWaterY), deep = mix(V.g, 0.4 * V.g + 0.6 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.2 * lowFog * smoothstep(0.08, 0.30, dense));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
     vec3 seen = vec3(0.0);                                                   // floodlight that arrives, floodlight that is blocked, and the blocked share of lamps behind or beside the viewer
-    if (t > r0.x && t < r0.y) beam(0, false, p, v, cut, deep, broad, glow, body, live, glass, L, seen);
-    if (t > r1.x && t < r1.y) beam(1, false, p, v, cut, 0.5 + 0.5 * V.a, broad, glow, body, live, glass, L, seen);
-    if (t > r2.x && t < r2.y) beam(2, false, p, v, cut, 0.5 + 0.5 * V.a, broad, glow, body, live, glass, L, seen);
-    if (t > r3.x && t < r3.y) beam(3, true, p, v, cut, V.b, broad, glow, body, live, glass, L, seen);
-    if (t > r4.x && t < r4.y) beam(4, true, p, v, cut, V.b, broadH, glow, body, live, glass, L, seen);      // 4: the lamp behind Leda (see pickVisitorLights)
-    if (t > r5.x && t < r5.y) beam(5, false, p, v, cut, deep, broad, glow, body, live, glass, L, seen);
+    // The floodlights in their order: 0 and 5 on the wings (what reaches the steam: deep), 1 and 2 on the roofs of the arcade (half shaded by the steam above),
+    // 3 and 4 near the ground (V.b; 4 is the lamp behind Leda, see pickVisitorLights). One loop, so that beam() stands in the shader once and not six times.
+    for (int j = 0; j < ${SPOT_N}; j++){
+      if (j >= uLoops.x) break;
+      if (t > reach[j].x && t < reach[j].y){
+        bool lowLamp = j == 3 || j == 4;
+        beam(j, lowLamp, p, v, cut, lowLamp ? V.b : j == 0 || j == 5 ? deep : 0.5 + 0.5 * V.a, j == 4 ? broadH : broad, glow, body, live, glass, L, seen);
+      }
+    }
 
     // Moderate exaggeration, for the shadows that the visitor stands at (seen.z): such a shadow also dims the fill of the other lamps and the sky, so it
     // reads as a dark body. Not when you look towards the lamp, and not from far away: there a shadow is nothing but missing light, or it would stand
@@ -495,11 +514,11 @@ void main(){
     vec3 H = vec3(0.0); float part = 1.0;
     if (lenA > 0.02){
       vec4 seg = clamp(vec4(min(lenA, 45.0)) - vec4(0.0, 2.5, 8.0, 20.0), vec4(0.0), vec4(2.5, 5.5, 12.0, 25.0));
-      vec3 f0 = w0 * thinAir(uEye + v * A.x), f1 = w1 * thinAir(uEye + v * (A.x + 2.5)), f2 = w2 * thinAir(uEye + v * (A.x + 8.0)), f3 = w3 * thinAir(uEye + v * (A.x + 20.0)), f4 = w4 * thinAir(uEye + v * (A.x + 45.0));
+      vec3 f0 = thinL[0] * thinD[0], f1 = thinL[1] * thinD[1], f2 = thinL[2] * thinD[2], f3 = thinL[3] * thinD[3], f4 = thinL[4] * thinD[4];
       H = 0.5 * (seg.x * (f0 + f1) + seg.y * (f1 + f2) + seg.z * (f2 + f3) + seg.w * (f3 + f4));
       part = clamp((tN - A.x) / lenA, 0.0, 1.0);
     }
-    if (nB > 0) H += lenB * wB * thinAir(uEye + v * (B.x + 0.5 * lenB));
+    if (nB > 0) H += lenB * thinL[5] * thinD[5];
     H *= uNight;
     S += H * (0.4 + 0.6 * T); Sn += H * part * (0.4 + 0.6 * Tn);                 // what lies behind dense steam is hidden by it
   }
@@ -579,7 +598,7 @@ export class Fog {
     this.march = pass(MARCH, {
       ...L, ...shared, tDepth: { value: null }, uBlue: { value: blue }, uVol: { value: null }, uDetail: { value: detailNoise(lo) }, uWaterY: water, uWind: wind, uPlan: { value: plan.map }, uBox: box, uRing: { value: v2().set(plan.cx, plan.R ** 2) }, uGlow: { value: Array.from({ length: SPOT_N }, v3) }, uAureole: { value: v3().set(552, 0, 0) }, uFar: { value: this.far }, uScreen: { value: v4() },
       uSubpixel: { value: v2() }, uSeed: { value: v4() }, uSteps: { value: 32 }, uLook: { value: v4(1, 1, 0.4, 0) }, uPhase: { value: v4() }, uGain: { value: v4() }, uInk: { value: 0 }, uDeep: { value: v4(0.75, 0.03, 0.7, 0) }, uNight: { value: 0 }, uReachFine: { value: 26 }, uSkyAmb: { value: v3() },
-      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uLowReach: { value: layout.spots.map(s => s.id === 'wing_r' ? P_LOW_REACH : 0) }, uVisLights: { value: v2() }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
+      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uLowReach: { value: layout.spots.map(s => s.id === 'wing_r' ? P_LOW_REACH : 0) }, uVisLights: { value: v2() }, uLoops: { value: v2().set(SPOT_N, PLACES) }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
     });
     this.filter = new FogResolve(renderer); this.resolve = this.filter.material; this.raw = this.filter.raw;
     this.scene = new THREE.Scene(); this.cam = new THREE.Camera();
@@ -615,7 +634,7 @@ export class Fog {
   setSize(w, h) {
     this.w = w; this.h = h;
     const k = this.photo ? this.photoQuality.scale : Math.max(Math.min(this.scale, Math.sqrt(RAYS / Math.max(w * h, 1))), Math.min(this.scale, 0.26)), x = Math.max(2, Math.ceil(w * k)), y = Math.max(2, Math.ceil(h * k));
-    this.march.uniforms.uSteps.value = Math.round(0.9 * (this.photo ? this.photoQuality.steps : this.steps));     // the shader counts them for 46 m
+    this.march.uniforms.uSteps.value = Math.round(0.9 * Math.min(this.photo ? this.photoQuality.steps : this.steps, STEPS_MAX));     // the shader counts them for 46 m
     if (x === this.raw.width && y === this.raw.height && (this.photo || x === this.filter.hist[0].width && y === this.filter.hist[0].height)) return;
     this.photo ? this.raw.setSize(x, y) : this.filter.setSize(x, y);
     this.march.uniforms.uSize.value.set(x, y); this.fresh = true;

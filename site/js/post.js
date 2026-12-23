@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { FRAME } from './frame.js';
 import { Temporal, screenPass, SCREEN_VERT } from './taa.js';
+import { SPILL_N, SPILL_GLSL, SPILL_UNIFORMS } from './lighting.js';
 
 const PREC = 'precision highp float; precision highp int; precision highp sampler2D;\n';
 const LUMA = 'vec3(0.2126, 0.7152, 0.0722)';
@@ -33,11 +34,16 @@ void main(){                                                // blended: mix(fine
 // 1/32 of the picture: mean and mean square of the log2 brightness, and the light meter (brightness times weight, weight). The mip chain averages it.
 const MOMENTS = PREC + /* glsl */`
 in vec2 vUv; layout(location = 0) out vec4 o; uniform sampler2D tSrc; uniform vec3 uStep;
+uniform highp sampler2D tDepth; uniform mat4 uUnproject; uniform float uSpillSeen;      // the meter leaves out the spill of the floodlights on their walls (lighting.js)
+${SPILL_GLSL}
 float L(float x, float y){ return clamp(log2(dot(textureLod(tSrc, vUv + uStep.xy * vec2(x, y), 0.0).rgb, ${LUMA}) + 2e-4), -12.0, 8.0); }
 void main(){
   vec4 a = vec4(L(-1.5, -0.5), L(0.5, -1.5), L(1.5, 0.5), L(-0.5, 1.5)), b = vec4(L(-0.5, -0.5), L(0.5, -0.5), L(0.5, 0.5), L(-0.5, 0.5));
   float m = (dot(a, vec4(1.0)) + dot(b, vec4(1.0))) / 8.0; vec2 d = vUv - vec2(0.5, 0.46); float w = exp(-dot(d, d) * 3.2);
-  o = vec4(m, (dot(a, a) + dot(b, b)) / 8.0, w * clamp(m, -9.0, 3.0), w);
+  vec4 p = uUnproject * vec4(vUv * 2.0 - 1.0, textureLod(tDepth, vUv, 0.0).r * 2.0 - 1.0, 1.0); p /= max(p.w, 1e-6); float e = 0.0;
+  for (int k = 0; k < ${SPILL_N}; k++) e += spillAt(p.xyz, k) * dot(uSpillCol[k], ${LUMA}) * step(0.0, uSpillAt[k].w);      // the walls only: the fill from the mist lies over water, which takes none of it
+  float less = log2(max(1.0 - uSpillSeen * e * exp2(-m), 0.25));      // what a wall sends back of it, as a share of what is seen there; uSpillSeen is set by eye so that sky and water keep their brightness when the walls light up
+  o = vec4(m, (dot(a, a) + dot(b, b)) / 8.0, w * clamp(m + less, -9.0, 3.0), w);
 }`;
 // Edge-aware base brightness (guided filter, He 2015): base = x * brightness + y. Pass 0 turns the moments into x and y, pass 1 smooths them.
 const BASE = PREC + /* glsl */`
@@ -149,7 +155,7 @@ export class Post {
     this.temporal = new Temporal({ exposureVert: EXPOSURE, exposureUniforms: this.exposureUniforms });
     this.mDown = screenPass(DOWN, { tSrc: u(null), uStep: v3() });
     this.mUp = screenPass(UP, { tSrc: u(null), uStep: v3() }, { blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, transparent: true });
-    this.mMoments = screenPass(MOMENTS, { tSrc: u(null), uStep: v3() });
+    this.mMoments = screenPass(MOMENTS, { tSrc: u(null), uStep: v3(), tDepth: u(depth), uUnproject: u(new THREE.Matrix4()), uSpillSeen: u(0.07), ...SPILL_UNIFORMS });
     this.mBase = screenPass(BASE, { tSrc: u(null), uDisc: v4() });
     this.mAdapt = screenPass(ADAPT, { tSrc: u(null), tPrev: u(null), uStep: v3() });
     this.mFinal = screenPass(FINAL, { ...this.exposureUniforms, tHdr: u(null), tBloom: u(null), tBase: u(null), tNoise: u(this.noise), uWhite: v3(), uRes: v4(), uGlow: v4(), uLocal: v4(), uTone: v4(), uDrops: v4() }, { vertexShader: FINAL_VERT });
@@ -202,7 +208,7 @@ export class Post {
   render(renderer, { fogTexture = null, fogAux = null, fogApplyGLSL = null, camera, time = 0, dt = 1 / 60, exposure = 1, resolve = null } = {}) {
     this.renderer = renderer; const keep = this._enter(renderer), T = this.temporal;
     if (!T.jittered && !resolve && !FRAME.photo) T.begin(camera, FRAME.index + 1, dt, false);      // the caller did not use begin(): works, without the subpixel shift
-    this._exposure(exposure);
+    this._exposure(exposure); this.mMoments.uniforms.uUnproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
     const m = this._composite(fogApplyGLSL, !!fogTexture, fogAux); m.uniforms.uShifted.value = FRAME.photo ? 0 : 1;
     let picture;
     if (resolve) {

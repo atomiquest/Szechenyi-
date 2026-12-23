@@ -114,6 +114,35 @@ vec3 ambientSH(vec3 p, vec3 n){
 // of the patched materials and puts into the scene for the forward pass, so without ray tracing nothing here is compiled or run.
 export const PATCHED = new WeakMap();          // material -> true
 export const RT_UNIFORMS = { uRtD: { value: null }, uRtS: { value: null }, uRtG: { value: null }, uRtGrid: { value: new THREE.Vector4() }, uRtShift: { value: new THREE.Vector4() } };
+// The spill of the floodlights on their own facades, and the fill from the lit mist. A floodlight that points across the courtyard also washes the
+// wall it hangs on (his photograph from Leda): a wash hangs from the lamp, even for the first 5 m down and gone at its reach, widest toward the beam.
+// The pairs of lenses that only glow have a soft lamp before their wall; each statue has one low over the water, where the lit mist lies. Diffuse
+// only, no shadow, as strong as the gain of its floodlight, so it comes with the strike. Surfaces only: not the steam. The light meter (post.js)
+// takes the same light out of what it measures, so the rest of the picture does not darken when a wall lights up.
+export const SPILL_N = 8;
+const RING = { wing_l: 0.25, wing_r: 0.25, roof_l: 0.2, roof_r: 0.2, fence: 0.05, leda: 0.05 };      // lenses without a beam glow with the mean of all (evening.js, SHARE.ring)
+export const SPILL_UNIFORMS = {
+  uSpill: { value: Array.from({ length: SPILL_N }, () => new THREE.Vector4(0, -100, 0, 1)) },      // where it hangs (a wash: the lamp), reach in metres
+  uSpillAt: { value: Array.from({ length: SPILL_N }, () => new THREE.Vector4(0, -100, 0, 0)) },    // where its light comes from; > 0: a wash, so many metres to each side; 0: a soft lamp, nothing above it; < 0: a soft lamp, nothing below it
+  uSpillCol: { value: Array.from({ length: SPILL_N }, () => new THREE.Vector3()) },                // colour x strength x gain
+};
+export const SPILL_GLSL = /* glsl */`
+uniform vec4 uSpill[${SPILL_N}], uSpillAt[${SPILL_N}];
+uniform vec3 uSpillCol[${SPILL_N}];
+float spillAt(vec3 p, int k){              // how much of source k arrives at p, before the facing of the surface
+  vec4 q = uSpill[k], t = uSpillAt[k]; vec3 a = q.xyz - p, d = t.xyz - p; float f = 0.0, s2 = dot(d, d), r = 0.0;
+  if (uSpillCol[k].r > 0.0){
+    if (t.w > 0.0){
+      r = dot(a.xz, a.xz) / max(t.w * t.w, 1e-4);
+      if (r < 1.0 && a.y > -0.3 && a.y < q.w) f = smoothstep(-0.3, 1.0, a.y) * (1.0 - smoothstep(0.5 * q.w, q.w, a.y)) * (1.0 - r) * (1.0 - r);
+    } else {
+      r = s2 / max(q.w * q.w, 1e-4); float up = d.y * inversesqrt(max(s2, 1e-4)), c = t.w < 0.0 ? 30.0 : 8.0;
+      if (r < 1.0) f = (1.0 - r) * (1.0 - r) * c / (s2 + c) * (t.w < 0.0 ? 1.0 - smoothstep(0.0, 0.5, up) : smoothstep(-0.15, 0.45, up));
+    }
+  }
+  return f;
+}
+`;
 const RT_GLSL = /* glsl */`
 #ifdef BATH_RT
 uniform highp sampler2D uRtD, uRtS, uRtG;    // diffuse radiance + lit share of the two near floodlights; mirrored radiance + lit share of the others; normal xy, distance, share of the lightmap
@@ -174,7 +203,14 @@ export class Lighting {
       cam.layers.set(SHADOW_LAYER);
       return { ...s, cam, on: 1, gain: 1 };
     });
+    const out = (s, m, y) => { const dx = s.tgt[0] - s.pos[0], dz = s.tgt[2] - s.pos[2], l = Math.hypot(dx, dz) || 1; return [s.pos[0] + m * dx / l, s.pos[1] + y, s.pos[2] + m * dz / l]; };
+    const id = n => layout.spots.findIndex(s => s.id === n);
+    this.spill = layout.spots.map((s, i) => s.pos[1] > 8 ? { at: out(s, 1.5, -0.4), reach: 9.2, from: out(s, 7, 0.5), kind: 7.5, of: { [i]: 1 }, strength: s.power > 6000 ? 0.65 : 1, color: s.color } : null).filter(Boolean);      // see SPILL_GLSL; the roof floodlights of the arcade: less
+    if (layout.walk) for (const x of [37.91, -37.61]) this.spill.push({ at: [x, 11.2, -22], reach: 12, kind: 0, of: Object.fromEntries(layout.spots.map((s, i) => [i, RING[s.id] || 0])), strength: 3.2, color: layout.spots[0].color });
+    if (layout.walk) for (const [n, x] of [['wing_r', 36.5], ['wing_l', -36.5]]) if (id(n) >= 0) this.spill.push({ at: [x, 0.6, 4.2], reach: 10, kind: -1, of: { [id(n)]: 1 }, strength: 0.95, color: layout.spots[id(n)].color });      // the lit mist over the water beside Leda's drum, and beside the other statue
+    this.spill.length = Math.min(this.spill.length, SPILL_N); this.spillStrength = 6.5;
     this.uniforms = {
+      ...SPILL_UNIFORMS,
       uSpotPos: { value: v3() }, uSpotDir: { value: v3() }, uSpotCol: { value: v3() },
       uSpotCone: { value: v4() }, uSpotTile: { value: v4() },
       // layout: cut: [degrees above the horizon up to which the beam is full, degrees where it has ended]
@@ -231,6 +267,7 @@ export class Lighting {
       m.set(0.5 / 3, 0, 0, (cx + 0.5) / 3, 0, 0.5 / 2, 0, (cy + 0.5) / 2, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
       u.uSpotMat.value[i].multiplyMatrices(m, s.cam.projectionMatrix).multiply(s.cam.matrixWorldInverse);
     });
+    this.spill.forEach((q, k) => { let g = 0; for (const i in q.of) g += q.of[i] * this.spots[i].on * this.spots[i].gain; u.uSpill.value[k].set(...q.at, q.reach); u.uSpillAt.value[k].set(...(q.from || q.at), q.kind); const m = Math.max(...q.color); u.uSpillCol.value[k].set(...q.color.map(c => 0.7 * c / m + 0.3)).multiplyScalar(this.spillStrength * q.strength * g); });      // a little whiter than the beam
   }
 
   // Everything that casts is static, so this runs once after loading (and again if something moves).
@@ -347,7 +384,7 @@ export function patchMaterial(mat, lighting, opts = {}) {
           vBathPos = (modelMatrix * bw).xyz; vBathN = normalize(mat3(modelMatrix) * bn); }
         ${opts.vertexMain || ''}`);
     sh.fragmentShader = '#if defined(BATH_RT) && BATH_RT > 1\n#undef USE_ENVMAP\n#endif\n' + sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight, uEnvRef;\nfloat bathRelief = 1.0, bathLocal = 1.0;\n' + LIGHT_GLSL + RT_GLSL + TREAD_GLSL + (opts.extraPars || ''))
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBathPos;\nvarying vec3 vBathN;\nuniform float uLampWeight, uEnvRef;\nfloat bathRelief = 1.0, bathLocal = 1.0;\n' + LIGHT_GLSL + RT_GLSL + TREAD_GLSL + SPILL_GLSL + (opts.extraPars || ''))
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + (opts.afterNormal || ''))
       .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
         {
@@ -374,6 +411,16 @@ export function patchMaterial(mat, lighting, opts = {}) {
             directLight.color = uSpotCol[i] * at * s;
             directLight.direction = (viewMatrix * vec4(L, 0.0)).xyz;
             RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+          }
+          // the spill of the floodlights on their own facades and the fill from the lit mist (SPILL_GLSL)
+          for (int k = 0; k < ${SPILL_N}; k++){
+            float sf = spillAt(vBathPos, k); vec3 sd = uSpillAt[k].xyz - vBathPos, sL = sd * inversesqrt(max(dot(sd, sd), 1e-4));
+            if (sf > 0.0 && dot(gN, sL) > 0.0){
+              vec3 gloss = reflectedLight.directSpecular;
+              directLight.color = uSpillCol[k] * sf; directLight.direction = (viewMatrix * vec4(sL, 0.0)).xyz;
+              RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+              reflectedLight.directSpecular = gloss;
+            }
           }
           // everything else: lamps, sky, windows, glowing water, light sent back by walls and ground
           vec3 wN = normalize((vec4(geometryNormal, 0.0) * viewMatrix).xyz), vc = volAt(vBathPos + gN * 0.3);

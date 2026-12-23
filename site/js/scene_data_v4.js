@@ -14,8 +14,8 @@ export const VIEWS = [
     text: 'The floodlight is behind you, so your shadow falls on the steam ahead. Raise your arms (F) and it does the same.' },
   { name: 'Venus on the wall', pos: [9, 1.68, 12.6], look: [-2.5, 5, -15], tall: { look: [0.2, 4.9, -12.5], zoom: 0.5 },
     text: 'A floodlight on the arcade building opposite lights the cascade. Venus blocks part of the beam, so her shadow falls on the yellow wall behind her.' },
-  { name: 'In the water', pos: [43.6, 0.23, 3.2], look: [34.1, 3.0, 0], water: 'thermal',
-    text: 'The water is 37 °C and the air is cold, so steam rises right in front of your face. It softens the light of the lamps.' },
+  { name: 'In the water', pos: [43.6, 0.23, 1.0], look: [34.1, 3.0, 0], water: 'thermal',      // on the line from Leda's lamp through Leda: 2 m to the side she is a ghost before a black bar
+    text: 'The water is 37 °C and the air is cold, so steam rises right in front of your face. Leda stands dark against her floodlight, and her shadow rises through the steam above her.' },
   { name: 'The gate at the end', pos: [51.8, 1.68, 6.2], look: [69.5, 4.6, -1.0], tall: { look: [69.5, 5.7, -1.1] },
     text: 'Four stone columns and an iron gate stand at the narrow end of the courtyard. Two floodlights on the roof above them light the deck.' },
   { name: 'From the terrace', pos: [-7.2, 2.18, 17.6], look: [2.0, 3.2, -20.0],

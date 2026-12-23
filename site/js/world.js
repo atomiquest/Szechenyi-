@@ -163,7 +163,7 @@ export async function buildWorld(ld, lighting, layout, opts) {
       node.traverse(o => { if (!o.isMesh) return;
         const g = unpack(o.geometry).applyMatrix4(o.matrixWorld);   // prototypes sit at the origin
         const nm = o.material.name, scan = opts.scans.find(s => nm === 'marble_' + s);
-        parts.push({ g, name: nm, m: scan ? scanMat[scan] : nm === 'marble' && /^(statue|venus|triton)/.test(node.name) ? rock() : material(nm === 'roof_zinc' && node.name === 'pavilion' ? 'roof_green' : nm, 'prop', { color: g.attributes.color, clone: () => o.material.clone() }) }); });
+        parts.push({ g, name: nm, m: scan ? scanMat[scan] : nm === 'marble' && /^(statue|venus|triton)/.test(node.name) ? rock() : material(nm === 'roof_zinc' && node.name === 'pavilion' ? 'roof_green' : nm === 'paint' && node.name === 'oleander' ? 'terracotta' : nm, 'prop', { color: g.attributes.color, clone: () => o.material.clone() }) }); });
       protos[node.name] = parts;
       const st = layout.statues.findIndex(s => s.node === node.name), foot = material.feet?.value[st];      // a single figure: its stains reach half its height (surfaces.js, marbleScan)
       if (foot && !/group/.test(node.name)) { let top = 0; for (const p of parts) { p.g.computeBoundingBox(); top = Math.max(top, p.g.boundingBox.max.y); } if (top > 0.5) foot.w = 0.51 * top; }
