@@ -2,6 +2,8 @@
 // lamps at 16:00, 16:19, when the shadows hung in the steam (the look of this page), and night at 17:30.
 //
 //   evening.set(975)   evening.play()   evening.stop()   evening.on(fn)      clock: minutes after midnight, 979 = 16:19
+//   on(fn): fn(evening) is called whenever the clock was set, about 15 times a second while it runs, and when the light for other hours has arrived.
+//   play() (key N): the lights come on, from dusk at 15:50 to 16:19 in 46 seconds. set(): any time, for the slider.
 //   For films: await evening.load(), evening.begin(909, 75), then one frame(dt) after the other. It knows no other time than the page's own.
 //   Several places in a row: go there, evening.begin(from, seconds, until), frames until evening.playing is false, next place. The clouds
 //   depend on the clock alone, so one take goes on where the last one ended. until may be as late as 1050 (17:30).
@@ -14,6 +16,7 @@ import * as THREE from 'three';
 import { SKY, SKY_UNIFORMS, WINDOW_GLOW, GLOW, LAMP_MAX } from './surfaces.js';
 import { SPOT_N } from './lighting.js';
 import { localLights } from './local_lights.js';
+import { VIEWS } from './scene_data.js';
 
 export const DAY = 909, REFERENCE = 979, NIGHT = 1050;
 export const hhmm = c => `${Math.floor(c / 60 + 1e-6)}:${String(Math.floor(c % 60 + 1e-6)).padStart(2, '0')}`;
@@ -43,8 +46,8 @@ const KEYS = [
 // What is switched on when: [first, last] or one moment. The small lamps on the terrace of the leisure pool and those under the gates
 // burn by day already: they do in his pictures of 15:09.
 const ON = {
-  house: [956, 959], lamps: [960, 963.8], fairy: [963.4, 965.4], pools: [964.8, 966.8], gates: 966.4,
-  floods: { wing_l: 967.2, roof_l: 968.4, fence: 969.6, roof_r: 970.8, leda: 972, wing_r: 973.4 }, warm: 3.1,        // warm: minutes from the first red glow to full light
+  house: [956, 959], lamps: [960, 960.12], fairy: 964.2, pools: 965.3, gates: 966.2,        // the lamps of the row hang on one switch: a ripple of a quarter second
+  floods: { wing_l: 967.2, roof_l: 968.4, fence: 969.6, roof_r: 970.8, wing_r: 972, leda: 973.4 }, warm: 3.1,        // warm: minutes from the strike of the arc to full light
 };
 // Light of the sky on level ground that is in the baked light of 16:19 (build/bake/light.py), and what the pools send back by day compared with the glow of their lamps.
 const BAKED = [0.0280, 0.1196, 0.4659], POOL_DAY = [0.65, 0.95, 0.95];
@@ -55,9 +58,11 @@ const COLOUR_DAY = [[/:plaster_yellow$/, [1.50, 1.33, 1.03]], [/^(walls|ground):
 const WATER_DAY = [0.70, 1.20, 0.99], STEAM_DAY = 0.45;
 // How much each floodlight adds to the light that hangs about in the courtyard: walls all around, the wall behind Venus, what comes back from the ground.
 const SHARE = { ring: { wing_l: 0.25, wing_r: 0.25, roof_l: 0.2, roof_r: 0.2, fence: 0.05, leda: 0.05 }, apse: { roof_l: 0.8, roof_r: 0.2 }, floods: { roof_l: 0.35, roof_r: 0.25, wing_l: 0.15, wing_r: 0.15, fence: 0.05, leda: 0.05 } };
-// The time-lapse: [seconds, clock]. Slow where something happens.
+// The time-lapse: [seconds, clock]. Slow where something happens. The lights come on (play, key N) from SHOW: 42 seconds for the dusk and the house (6 s),
+// the lamps (one beat, then 3 s), fairy lights, pools and gates (4 s), the six floodlights (24 s), each with its own moment, and a rest (5 s). The last
+// floodlight is the one behind Leda: shortly before it strikes (FINALE) the page takes the visitor round to the far side, where her shadow rises in the steam (ui.js).
 const HURRY = 7;                                   // clouds move this many times faster meanwhile, and slow down over the last 9 seconds
-const PATH = [[0, 909], [1.2, 909.8], [15, 943], [23, 953], [29, 959.4], [40.5, 964], [45.5, 967], [71, 976.6], [75, 979]];
+const SHOW = 950, FINALE = ON.floods.leda - 0.45, PATH = [[0, 909], [1.2, 909.8], [15, 943], [20.6, 950], [22.8, 954], [25, 957.5], [26.8, 959.8], [27.6, 960.2], [30, 964], [33.6, 967], [57.6, 976.6], [62.6, 979]];
 
 // ------------------------------------------------------------------ small tools
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); }, mix = (a, b, t) => a + (b - a) * t;
@@ -93,12 +98,13 @@ export function rowAt(t) {
   const r = { t }; for (const n of NUMBERS) r[n] = blend(a[n], b[n], u, mix); for (const n of COLOURS) r[n] = blend(a[n], b[n], u, fade); r.cam = fade(a.cam, b.cam, u); r.side = fade(a.side, b.side, u); return r;
 }
 
-// A small lamp: it flickers once or twice and burns. u: minutes since it was switched on.
-const flicker = (u, seed) => { if (u <= 0) return 0; const t = u / 0.26; if (t >= 1) return 1; const s = Math.sin(seed * 91.7) * 0.5 + 0.5; return t < 0.10 + 0.08 * s ? 0.55 : t < 0.30 + 0.08 * s ? 0.03 : t < 0.42 ? 0.75 : t < 0.52 + 0.06 * s ? 0.22 : mix(0.7, 1, smooth(0.5, 1, t)); };
-// A floodlight: two short flashes, then a dim red glow that climbs to full golden light. Returns the strength and writes the colour (relative to full light).
-function strike(u, tint, calm) {
-  if (u <= 0) { tint.set(1, 0.4, 0.15); return 0; } if (u >= 1) { tint.set(1, 1, 1); return 1; }
-  const w = smooth(0.03, 1, u), flash = calm || u > 0.075 ? 1 : u < 0.018 ? 2.2 : u < 0.036 ? 0.15 : u < 0.052 ? 1.8 : 0.4; tint.set(1, mix(0.46, 1, w ** 0.75), mix(0.16, 1, w)); return Math.min(0.045 * flash + 0.955 * w ** 1.9, 1);
+// A small lamp is a bulb: it is there at once and at its full light within a quarter of a minute. u: minutes since it was switched on.
+const flicker = u => u <= 0 ? 0 : smooth(0, 0.03, u) * mix(0.85, 1, smooth(0, 0.2, u)), chance = seed => Math.abs(Math.sin(seed * 12.9898) * 43758.5453) % 1;
+// A floodlight is a discharge lamp. It strikes without a blink, glows weak and pale green and needs minutes to reach its full golden light.
+// u: 0..1 of that time. Returns the strength and writes the colour (relative to the colour of the full light).
+function strike(u, tint) {
+  if (u >= 1) { tint.set(1, 1, 1); return 1; } const c = smooth(0.08, 0.75, u), w = smooth(0.06, 1, u); tint.set(mix(0.55, 1, c), mix(1.25, 1, c), mix(1.7, 1, c));
+  return u <= 0 ? 0 : Math.min((0.05 + 0.95 * w * w) * smooth(0, 0.03, u), 1);
 }
 // Along the row of lamps: out along the arcade side, past the terrace, back along the old bath, and the same way round the other half.
 const along = (x, z) => z > 0 ? x > 0 ? x + 0.5 * z : 420 + x - 0.5 * z : x > 0 ? 160 - x + 0.4 * z : 200 - x - 0.4 * z;
@@ -111,8 +117,8 @@ export class Evening {
   constructor(parts) {
     Object.assign(this, parts); this.clock = REFERENCE; this.playing = false; this.t = 0; this.time = 0; this.drift = 0; this.wait = 0; this.calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches; this.list = new Set();
     this.light = Object.fromEntries(['lamps', 'sky', 'windows', 'pools', 'apse', 'ring', 'attic', 'floods'].map(g => [g, [1, 1, 1]])); this.light.cover = 0;
-    this.spots = Array(SPOT_N).fill(1); this.tint = this.spots.map(() => new THREE.Vector3(1, 1, 1)); this.glow = { globes: 1, windows: 1, lenses: 1, fairy: 1, poolLamps: 1 };
-    this.lamps = null; this.layers = null; this.row = REF; this.away = false; this.ev0 = this.post?.look.ev; this.glow0 = WINDOW_GLOW.value.clone(); this.lighting.spots.forEach((s, i) => { s.tint = this.tint[i]; }); this.lighting.evening = this;
+    this.spots = Array(SPOT_N).fill(1); this.soft = Array(SPOT_N).fill(1); this.tint = this.spots.map(() => new THREE.Vector3(1, 1, 1)); this.glow = { globes: 1, windows: 1, lenses: 1, fairy: 1, poolLamps: 1 };
+    this.lamps = null; this.layers = null; this.row = REF; this.away = false; this.ev0 = this.post?.look.ev; this.glow0 = WINDOW_GLOW.value.clone(); this.lighting.spots.forEach((s, i) => { s.tint = this.tint[i]; }); this.lighting.evening = this; this.finale = FINALE; this.farSide = VIEWS.findIndex(v => /^Shadow in the steam/.test(v.name)); this.farAt = VIEWS[this.farSide]?.pos;      // finale, farSide, farAt: when the visitor is taken round, to which viewpoint, and where that is
   }
   on(fn) { this.list.add(fn); return () => this.list.delete(fn); }
 
@@ -137,14 +143,16 @@ export class Evening {
   go(clock) {
     clock = clamp(clock, DAY, NIGHT); if (Math.abs(clock - REFERENCE) < 0.02) clock = this.playing && this.until > REFERENCE ? REFERENCE + 0.02 : REFERENCE; if (clock === this.clock) return; const jump = Math.abs(clock - this.clock); this.clock = clock;
     if (clock === REFERENCE) { this.restore(); return; }
+    // Until the baked light for other hours has arrived (load) the picture stays as it is: no stand-in, no pop.
     if (!this.away) { this.away = true; this.painted = null; this.lamps ||= this.findLamps(); this.load(); this.surroundings ||= new Surroundings(this); this.surroundings.begin(); }
-    const before = this.heard; this.heard = clock; this.work(clock); this.apply(); if (this.playing && this.hear) this.listen(before, clock); if (jump > 1.5) this.post?.touch();
+    const before = this.heard; this.heard = clock; this.work(clock); if (this.layers || this.plain) this.apply(); if (this.playing && this.hear) this.listen(before, clock); if (jump > 1.5) this.post?.touch();
   }
-  // From day into the blue hour in 75 seconds. Goes on from the present time, or starts at 15:09 when that is (nearly) over.
+  // The lights come on: from dusk at 15:50 to 16:19 in 46 seconds. Goes on from the present time when that lies in between, else it starts at 15:50.
   async play() {
-    if (this.playing) return; const from = this.clock > 974 ? DAY : this.clock, cut = from === DAY && !!this.cut, start = () => { this.begin(from, 0, REFERENCE, cut); this.every = 0.06; };
-    this.waiting = true; this.tell(); this.load(); await Promise.race([this.loading, new Promise(f => setTimeout(f, 20000))]); if (!this.waiting) return; this.waiting = false;
-    if (cut) await this.cut(start); else start();
+    if (this.playing) return; const from = this.clock >= SHOW && this.clock < 974 ? this.clock : SHOW, jump = from !== this.clock, cut = jump && !!this.cut, start = () => { this.begin(from, 0, REFERENCE, jump); this.every = 0.033; };
+    this.waiting = true; this.tell(); this.load(); await Promise.race([this.loading, new Promise(f => setTimeout(f, 20000))]); if (!this.waiting) return;
+    const go = () => { if (!this.waiting) return; this.waiting = false; start(); };      // N again, or the slider, while the picture is hidden: nothing starts
+    if (cut) await this.cut(go); else go();
   }
   // The same at once, from one clock to another. seconds: how long it takes (0: as long as in play()). fresh: a cut, so the clouds may jump to where they belong
   // and the whole steam volume is drawn anew (fog.restore()): the first picture after the cut is right.
@@ -160,14 +168,14 @@ export class Evening {
       const s = this.t; this.t = Math.min(s + dt * this.rate, this.end); this.drift += cloudsLeft(s) - cloudsLeft(this.t) - dt; const over = this.t > this.end - 1e-6; this.go(over ? this.until : pace(this.t));
       if (over) { this.playing = false; if (this.late) this.mixLight(); } this.wait -= dt; if (this.wait <= 0 || over) this.tell();
     }
-    if (this.away) this.surroundings.step();
+    if (this.away && (this.layers || this.plain)) this.surroundings.step(false, dt);
   }
   tell() { this.wait = 1 / 15; for (const f of this.list) f(this); }
 
   // What came on since the last picture.
   listen(a, b) {
-    const now = t => t > a && t <= b; for (const l of this.lamps) if (now(l.from)) this.hear([l.x, l.y, l.z]);
-    for (const s of this.layout.spots) if (now(ON.floods[s.id])) this.hear(s.pos, true, ON.warm * (71 - 45.5) / 9.6 / this.rate);
+    const now = t => t > a && t <= b; for (const l of this.lamps) if (now(l.from) && (l.from < 960 || chance(l.x + l.z) < 0.3)) this.hear([l.x, l.y, l.z]);      // of the row only a few are heard
+    for (const s of this.layout.spots) if (now(ON.floods[s.id])) this.hear(s.pos, true, (second(ON.floods[s.id] + ON.warm) - second(ON.floods[s.id])) / this.rate);
   }
 
   // ---------------------------------------------------------------- what the time means
@@ -175,16 +183,18 @@ export class Evening {
     const R = this.row = rowAt(t), K = R.cam, L = this.light, G = this.glow, day = this.day = 1 - smooth(952, 976, t), sky = R.light, ids = this.layout.spots.map(s => s.id), put = (g, a, b, c) => { const v = L[g]; v[0] = a; v[1] = b; v[2] = c; };
     // the sky: on the walls more than in the picture of the sky itself. A camera holds a bright sky back: in his pictures of 15:09 the walls have 0.4 of its brightness
     const lift = [0.60, 0.44, 0.52].map(v => 1 + v * (1 - smooth(935, 975, t))); L.cover = 1 - smooth(945, 968, t); put('sky', ...sky.map((v, i) => t < REFERENCE ? 1 + Math.max(v - REF.light[i], 0) * lift[i] / BAKED[i] : v / REF.light[i]));
-    // lamps, one after another
-    let sum = 0, on = 0; for (const l of this.lamps) { l.on = l.from ? this.calm ? smooth(0, 0.5, t - l.from) : flicker(t - l.from, l.x + l.z) : 1; sum += l.power; on += l.power * l.on; } on = K * on / sum; put('lamps', on, on, on); G.globes = K; G.lampsMean = on;
+    // lamps. A lit globe is at the top of the scale in every exposure from 16:00 on (globes); what it lights on walls and water is held back less than the
+    // camera factor says, so that its patch and its streak are there with the strike
+    let sum = 0, on = 0; for (const l of this.lamps) { l.on = l.from ? flicker(t - l.from) : 1; sum += l.power; on += l.power * l.on; } on = K ** 0.7 * on / sum; put('lamps', on, on, on); G.globes = mix(K, mix(1.15, 1, smooth(968, 978, t)), smooth(SHOW, 960, t)); G.lampsMean = on;
     G.windows = R.room; put('windows', ...Array(3).fill(t >= REFERENCE ? 1 : K * R.room));
     // floodlights
-    let mean = 0; ids.forEach((id, i) => { const p = strike((t - ON.floods[id]) / ON.warm, this.tint[i], this.calm); this.spots[i] = K * p; mean += p / SPOT_N; }); this.floods = mean;
-    for (const g of ['ring', 'apse', 'floods']) { const v = [0, 0, 0]; ids.forEach((id, i) => { const w = (SHARE[g][id] || 0) * this.spots[i], c = this.tint[i]; v[0] += w * c.x; v[1] += w * c.y; v[2] += w * c.z; }); if (t >= REFERENCE) v.fill(1); put(g, ...v); }
+    // spots: the lamp and its beam. soft: what the walls all around get from it (the same).
+    let mean = 0; ids.forEach((id, i) => { const q = strike((t - ON.floods[id]) / ON.warm, this.tint[i]); this.spots[i] = this.soft[i] = K * q; mean += q / SPOT_N; }); this.floods = mean;
+    for (const g of ['ring', 'apse', 'floods']) { const v = [0, 0, 0]; ids.forEach((id, i) => { const w = (SHARE[g][id] || 0) * this.soft[i], c = this.tint[i]; v[0] += w * c.x; v[1] += w * c.y; v[2] += w * c.z; }); if (t >= REFERENCE) v.fill(1); put(g, ...v); }
     const gates = K * smooth(0, 0.12, t - ON.gates); put('attic', gates, gates, gates); G.lenses = K * mean; G.gates = gates;
-    G.trees = smooth(...ON.fairy, t); G.fairy = K * G.trees;
+    G.trees = smooth(ON.fairy, ON.fairy + 0.1, t); G.fairy = K * G.trees;
     // pools: daylight that comes back out of the water, then the lamps in their walls
-    const pool = smooth(...ON.pools, t); G.poolLamps = K * pool; put('pools', ...POOL_DAY.map((v, i) => K * pool + (1 - pool) * v * sky[i] / KEYS[0].light[i])); if (t >= REFERENCE) put('pools', 1, 1, 1);
+    const pool = smooth(ON.pools, ON.pools + 0.25, t); G.poolLamps = K * pool; put('pools', ...POOL_DAY.map((v, i) => K * pool + (1 - pool) * v * sky[i] / KEYS[0].light[i])); if (t >= REFERENCE) put('pools', 1, 1, 1);
   }
 
   // Hands everything to the shaders.
@@ -208,9 +218,11 @@ export class Evening {
     this.mixLight();
   }
   // The baked light of walls, ground and air: mixed on the graphics card when light_layers.js has arrived, a crude stand-in until then.
+  // While the clock runs the layers are asked every 0.033 s (`every`): they then repaint ground and air at one call and the walls at the next,
+  // each 15 times a second, at even intervals. The temporal filter hides what is left of the steps (flicker.py, jobs step_old and step_each).
   mixLight() {
     const L = this.light, now = this.time;
-    if (this.layers) { if (this.playing && this.every && Math.abs(now - this.mixed) < this.every) { this.late = true; return; } this.mixed = now; this.late = false; this.layers.set(L); return; }      // 15 times a second is enough
+    if (this.layers) { if (this.playing && this.every && Math.abs(now - this.mixed) < this.every) { this.late = true; return; } this.mixed = now; this.late = false; this.layers.set(L); return; }
     const bright = c => 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]; this.crude = Math.max(0.02, 0.10 * bright(L.lamps) + 0.055 * bright(L.sky) + 0.06 * bright(L.pools) + 0.66 * bright(L.ring) + 0.125 * bright(L.floods));
     this.lighting.uniforms.uLampGain.value = this.crude; this.eachMap(m => { m.userData.lightMap0 ??= m.lightMapIntensity; m.lightMapIntensity = m.userData.lightMap0 * this.crude; });
   }
@@ -221,7 +233,7 @@ export class Evening {
   }
   eachMap(f) { const done = new Set(); this.world?.root.traverse(o => { const m = o.material; if (m?.lightMap && !done.has(m)) { done.add(m); f(m); } }); }
   load() {
-    return this.loading ||= import('./light_layers.js').then(m => m.LightLayers.load({ loader: this.loader, renderer: this.renderer, lighting: this.lighting, world: this.world, size: this.mapSize })).then(l => { this.uncrude(); this.layers = l; if (this.away) l.set(this.light); this.surroundings?.begin(); this.post?.touch(); return l; }).catch(e => { console.warn('evening:', e); return null; });
+    return this.loading ||= import('./light_layers.js').then(m => m.LightLayers.load({ loader: this.loader, renderer: this.renderer, lighting: this.lighting, world: this.world, size: this.mapSize })).then(l => { this.uncrude(); this.layers = l; if (this.away) { this.apply(); this.tell(); } this.surroundings?.begin(); this.post?.touch(); return l; }).catch(e => { console.warn('evening:', e); this.plain = true; if (this.away) this.apply(); return null; });      // plain: it could not be loaded, the crude stand-in takes its place
   }
   uncrude() { if (this.crude === undefined) return; this.crude = undefined; this.lighting.uniforms.uLampGain.value = 1; this.eachMap(m => { m.lightMapIntensity = m.userData.lightMap0 ?? m.lightMapIntensity; }); }
 
@@ -235,7 +247,7 @@ export class Evening {
     GLOW.uGlobe.value.set(1, 0); GLOW.uLensOn.value.forEach(v => v.set(1, 1, 1)); GLOW.uFairy.value.set(1, 1); GLOW.uSkyShine.value.set(0, 0, 0); GLOW.uRoomDay.value.set(0, 0, 0); GLOW.uPane.value.set(0, 0, 0, 0); WINDOW_GLOW.value.copy(this.glow0);
     const beams = this.beams?.() ?? 1; this.lighting.spots.forEach(s => { s.gain = beams; }); this.lighting.updateSpots();
     this.paint(0); if (this.fog) { this.fog.lampOn = null; this.fog.params.density = 1; this.fog.params.calm = 0; } if (this.water) { const u = this.water.uniforms; u.uDay.value.set(1, 1, 1); u.uSkyIn.value.set(0, 0, 0); u.uPoolOn.value.set(1, 1, 1); this.water.setLamps(null); }
-    if (this.post) this.post.look.ev = this.ev0; if (this.layers) this.layers.set(this.light); else this.uncrude(); this.surroundings?.end();
+    if (this.post) this.post.look.ev = this.ev0; if (this.layers) this.layers.set(this.light); else this.uncrude(); this.surroundings?.end(this.playing && !!this.layers);
   }
 }
 
@@ -252,11 +264,18 @@ class Surroundings {
     }
     this.left = 12;
   }
-  end() { this.left = 0; this.side = -1; const { scene } = this.e, first = this.e.environment?.(); if (first && scene.environment !== first) { scene.environment = first; scene.environmentIntensity = this.strength ?? 0.55; } }
+  // keep: the clock ran up to 16:19 by itself, so the live map shows 16:19 and stays: no change of maps under the visitor's eyes. The first map comes back with the next jump to 16:19.
+  end(keep = false) {
+    this.left = 0; this.side = -1; const { scene, lighting } = this.e, first = this.e.environment?.();
+    if (keep && this.map && scene.environment === this.map.texture) { scene.environmentIntensity = this.strength * lighting.uniforms.uEnvRef.value / (this.ref || 1); return; }
+    if (first && scene.environment !== first) { scene.environment = first; scene.environmentIntensity = this.strength ?? 0.55; }
+  }
   // all: the whole map at once (tests).
-  step(all = false) {
+  // dt: seconds since the picture before. While the clock runs one side every 0.05 s is enough: the whole map then follows within a third of a second.
+  step(all = false, dt = 0) {
     const { renderer, scene, lighting } = this.e, u = lighting.uniforms; if (this.e.playing) this.left = Math.max(this.left, 7); if (this.seen !== this.e.clock) { this.seen = this.e.clock; this.left = 12; }
-    if (!all && this.left <= 0) return; this.strength ??= scene.environmentIntensity;
+    if (!all && this.left <= 0) return; this.strength ??= scene.environmentIntensity; this.wait = all || !this.e.playing ? 0 : (this.wait || 0) - dt;
+    if (this.wait > 0) { if (scene.environment === this.map?.texture) scene.environmentIntensity = this.strength * u.uEnvRef.value / (this.ref || 1); return; } if (this.e.playing) this.wait = 0.05;
     const cams = this.cube.children, keep = renderer.getRenderTarget(), hide = [this.e.water?.object, ...(this.e.unseen?.() || [])].filter(o => o?.visible), draw = i => { renderer.setRenderTarget(this.target, i); renderer.clear(); renderer.render(scene, cams[i]); }, power = scene.environmentIntensity, flat = this.e.water?.uniforms.uReflInfo?.value || {}, on = flat.w;      // flat: the mirror image of the pools belongs to another camera
     hide.forEach(o => { o.visible = false; }); scene.environmentIntensity = 0; flat.w = 0; if (all) for (let i = 0; i < 6; i++) draw(i); else { this.side = (this.side + 1) % 6; draw(this.side); this.left--; } hide.forEach(o => { o.visible = true; }); scene.environmentIntensity = power; flat.w = on; renderer.setRenderTarget(keep);
     if (all || this.side === 5) { this.map = this.filter.fromCubemap(this.target.texture, this.map); this.ref = u.uEnvRef.value; if (scene.environment !== this.map.texture) scene.environment = this.map.texture; }

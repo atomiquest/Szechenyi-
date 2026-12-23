@@ -43,7 +43,7 @@ const world = await W.buildWorld(loader, LIGHTS, layout, { ground: () => ({}), l
 await world.things?.(); await world.more?.(); const { root } = world;                                                    // what the page loads after the start
 { // The people of people.js. buildWorld() may already have brought them; if not, they are placed here from the same list.
   let there = false; root.traverse(o => { there ||= o.userData.prop === 'person'; }); const list = PEOPLE_LIST;
-  if (!there && fs.existsSync(R + 'site/assets/people.glb.json')) try { const P = await import(R + 'site/js/people.js'), g = await P.buildPeople(loader, LIGHTS, list, layout.water_y); root.add(g.group); } catch (e) { console.warn('no people:', e.message); } }
+  if (!there && Object.keys(list).length && fs.existsSync(R + 'site/assets/people.glb.json')) try { const P = await import(R + 'site/js/people.js'), g = await P.buildPeople(loader, LIGHTS, list, layout.water_y); root.add(g.group); } catch (e) { console.warn('no people:', e.message); } }
 root.updateMatrixWorld(true); log('world built');
 
 // ------------------------------------------------------------------ what becomes of each part

@@ -125,7 +125,7 @@ const SURF_MAIN = /* glsl */`
   vec3 P = vBathPos, Ng = normalize(vBathN) * (gl_FrontFacing ? 1.0 : -1.0);
   vec3 Px = dFdx(P), Py = dFdy(P), Nx = dFdx(Ng), Ny = dFdy(Ng);
   vec2 uv = vSurfUv.xy, Ux = dFdx(uv), Uy = dFdy(uv);
-  float dist = length(vViewPosition), mb = exp2(uMipBias), fw = max(length(Px), length(Py));
+  float dist = length(vViewPosition), mb = exp2(mix(0.5, uMipBias, smoothstep(-0.07, -0.01, P.y))), ub = max(1.0 / mb, 1.0), fw = max(length(Px), length(Py));      // mb: colour is read from a finer level than the drawn pixel asks for (lighting.js, sharpTextures); ub takes that back for relief, gloss and height, whose highlights would sparkle. Just above the water nothing is read finer: the temporal filter keeps little history there
   #ifdef BATH_WX
     vec3 wx = texture2D(uWx, vLightMapUv).rgb;
   #else
@@ -155,8 +155,8 @@ const SURF_MAIN = /* glsl */`
       vec2 sh = vec2(0.0); float zh = 0.0;
       if (near > 0.0 && uSurfQ.x > 0.5){
         vec3 V = normalize(cameraPosition - P); sh = -vec2(dot(V.xz, t), dot(V.xz, b)) / max(V.y, 0.12) * near;
-        float lod = 0.5 * log2(max(length(Px.xz) * length(Py.xz), 1e-12)) + 10.0;                    // 1024 texels per metre
-        float dz = uSurfA.w / uSurfQ.x, z = 0.0, over = 0.0;                                         // over: height of the ray above the stone
+        float dz = uSurfA.w / uSurfQ.x, z = 0.0, over = 0.0, tpm = float(textureSize(normalMap, 0).x) * uSurfA.x, la = length(Px.xz) * ub, lb = length(Py.xz) * ub;      // over: height of the ray above the stone; tpm: texels per metre of the picture that is there now (the small one first)
+        float lod = max(max(0.5 * log2(max(la * lb, 1e-12)), log2(max(max(la, lb), 1e-6)) - 1.5) + log2(tpm), log2(max(length(sh) * dz * tpm, 1.0)) - 0.5);      // no finer than the pixel, nor than the steps of the ray
         zh = uSurfA.w;
         for (int i = 0; i < 24; i++){
           float h = (1.0 - max(textureLod(normalMap, sCourse(d + sh.y * z, th + sh.x * z / d, k).xy, lod).b, level)) * uSurfA.w - z;
@@ -172,11 +172,11 @@ const SURF_MAIN = /* glsl */`
   #endif
 
   vec2 tuv = uv * uSurfA.x, gx = Ux * uSurfA.x, gy = Uy * uSurfA.x;
-  vec3 alb = textureGrad(map, tuv, gx, gy).rgb, nh = textureGrad(normalMap, tuv, gx, gy).rgb, orm = textureGrad(roughnessMap, tuv, gx, gy).rgb;
+  vec3 alb = textureGrad(map, tuv, gx, gy).rgb, nh = textureGrad(normalMap, tuv, gx * ub, gy * ub).rgb, orm = textureGrad(roughnessMap, tuv, gx * ub, gy * ub).rgb;
   vec2 nm = (nh.xy * 2.0 - 1.0) * uSurfA.y; float rough = orm.g * uSurfA.z, ao = orm.r; if (uSurfG.x < 1.0) alb = mix(uSurfM.rgb, alb, uSurfG.x);
   float fine = 1.0 - smoothstep(uSurfQ.z * 0.3, uSurfQ.z, dist);
   if (fine > 0.0){
-    vec3 de = sLayer(uv, Ux, Uy, uSurfB.y, uSurfB.x);
+    vec3 de = sLayer(uv, Ux * ub, Uy * ub, uSurfB.y, uSurfB.x);
     nm += (de.xy * 2.0 - 1.0) * uSurfB.z * fine; alb *= 1.0 + (de.z - 0.5) * 2.0 * uSurfB.w * fine; rough += (0.5 - de.z) * 0.25 * fine;
   }
 
@@ -200,7 +200,7 @@ const SURF_MAIN = /* glsl */`
     bathFilm = film; bathDamp = damp; sHeight = max(nh.b, level);
   #else
     // ---------------- walls, trim and props
-    vec2 q, qx, qy;
+    vec2 q = vec2(0.0), qx = vec2(0.0), qy = vec2(0.0);
     if (abs(Ng.y) > 0.8){ q = P.xz; qx = Px.xz; qy = Py.xz; }
     else { q = vec2(uv.x + vSurfUv.z, -P.y); qx = vec2(Ux.x, Px.y); qy = vec2(Uy.x, Py.y); }
     vec3 w0 = sLayer(q, qx, qy, 0.13, 0.0), w1 = vec3(0.5, 0.5, 0.3);
@@ -221,7 +221,7 @@ const SURF_MAIN = /* glsl */`
       float beds = uSurfG.y * steep * (drum ? 0.12 : wx.b < 0.6 ? 0.35 : 1.0 - 0.45 * high), seam = (0.60 * sSeen(fw, 39.0) * smoothstep(0.60, 0.90, sLine(y * 39.0)) + 0.45 * sSeen(fw, 101.0) * smoothstep(0.66, 0.92, sLine(y * 101.0 + 3.7))) * smoothstep(0.15, 0.60, w1.g * 0.65 + orm.b * 0.35) + 0.9 * sSeen(fw, 26.0) * smoothstep(0.86, 0.97, sLine(y * 13.0 + 2.2)) * smoothstep(0.35, 0.60, w1.r);
       alb *= mix(vec3(1.0), (1.0 + 0.20 * (sLine(y * 6.3 + 9.1) - 0.5)) * mix(vec3(1.03, 1.0, 0.95), vec3(0.97, 1.0, 1.05), sLine(y * 3.1)) * (1.0 - 0.34 * min(seam, 1.0)), beds);
       // rain has washed lime and soot from the ledges: pale and dark runs side by side
-      float x = q.x + 0.06 * (w1.r - 0.5), a = 0.45 * sLine(x * 1.7 + 3.1) + 0.33 * sLine(x * 6.1) + 0.22 * sLine(x * 19.0 + 1.3), reach = (0.22 + 0.78 * smoothstep(0.05, 0.65, wx.g)) * uSurfG.z * steep * (drum ? 0.45 : 1.0);
+      float x = q.x + 0.06 * (w1.r - 0.5), a = 0.45 * sLine(x * 1.7 + 3.1) + 0.33 * sLine(x * 6.1) + 0.22 * mix(0.5, sLine(x * 19.0 + 1.3), sSeen(fw, 19.0)), reach = (0.22 + 0.78 * smoothstep(0.05, 0.65, wx.g)) * uSurfG.z * steep * (drum ? 0.45 : 1.0);
       float pale = smoothstep(0.55, 0.74, a) * reach * (1.0 - 0.7 * high), grey = smoothstep(0.53, 0.72, 1.0 - a) * reach * (0.45 + 0.75 * w1.b);
       alb = mix(alb, mix(vec3(dot(alb, vec3(0.3, 0.6, 0.1))), alb, 0.55) * 1.22, 0.75 * pale); alb *= mix(vec3(1.0), vec3(0.58, 0.57, 0.61), min(grey * (1.0 + 0.5 * high), 1.0));
       // iron: brown clouds, most of them in the lower courses
@@ -258,15 +258,15 @@ const SURF_MAIN = /* glsl */`
     alb *= mix(vec3(1.0), vec3(0.26, 0.225, 0.19), joint); ao *= 1.0 - 0.5 * joint;
     if (uSurfE.z > 0.2 && P.y < 0.62 && steep > 0.5 && sPool(P.xz) < 0.55){                          // walls that stand in the pool: green growth above the tiles, lime where the water moves
       float y = P.y + 0.15, n = w1.g * 0.6 + w0.g * 0.4; alb *= mix(vec3(1.0), vec3(0.50, 0.50, 0.40), (1.0 - smoothstep(0.30, 0.50 + 0.25 * n, y)) * smoothstep(0.24, 0.31, y) * (0.35 + 0.65 * n));
-      alb = mix(alb, vec3(0.42, 0.44, 0.42), (1.0 - smoothstep(0.004, (0.030 + 0.045 * n) * uSurfE.z, y)) * smoothstep(-0.01, 0.01, y) * (0.15 + 0.40 * n)); rough *= mix(0.55, 1.0, smoothstep(0.1, 0.6, y)); }
+      float lw = (0.030 + 0.045 * n) * uSurfE.z; alb = mix(alb, vec3(0.42, 0.44, 0.42), (1.0 - smoothstep(0.004, lw, y)) * smoothstep(-0.01, 0.01, y) * (0.15 + 0.40 * n) * (1.0 - smoothstep(0.5, 1.5, fw / lw))); rough *= mix(0.55, 1.0, smoothstep(0.1, 0.6, y)); }
     // arrises: rubbed pale where the surface bends outwards
     float bend = dot(Nx, Px) / max(dot(Px, Px), 1e-9) + dot(Ny, Py) / max(dot(Py, Py), 1e-9), worn = smoothstep(12.0, 60.0, bend * mb) * (1.0 - smoothstep(5.0, 16.0, dist)) * uSurfC.w * smoothstep(0.2, 0.7, w1.g);
     alb = mix(alb, alb * 1.28 + 0.02, worn);
-    if (uSurfF.x > 0.0 && dist < 2.6){ vec3 be = sLayer(uv, Ux, Uy, 6.0, 6.0); float k = be.z * uSurfF.x * (1.0 - smoothstep(1.2, 2.6, dist)) * smoothstep(0.35, 0.6, w1.g + 0.25);
+    if (uSurfF.x > 0.0 && dist < 2.6){ vec3 be = sLayer(uv, Ux * ub, Uy * ub, 6.0, 6.0); float k = be.z * uSurfF.x * (1.0 - smoothstep(1.2, 2.6, dist)) * smoothstep(0.35, 0.6, w1.g + 0.25);
       nm = mix(nm, (be.xy * 2.0 - 1.0) * 1.2, k); rough = mix(rough, 0.05, k); alb *= 1.0 - 0.25 * k; }
     if (uSurfM.w > 0.0){                                                                             // painted iron in the open: wet and shiny where it looks up, rust creeps up from the foot
       rough *= 1.0 - 0.5 * up;
-      if (P.y < 0.62){ vec3 fl = sLayer(uv, Ux, Uy, 2.1, 1.0); float y = P.y + 0.30 * (fract(vSurfUv.z * 3.17) - 0.22) + 0.22 * (w1.g - 0.5), a = smoothstep(0.0, 0.10, fl.r - smoothstep(-0.05, 0.22, y) * 0.95), b = smoothstep(0.0, 0.10, fl.r - 0.35 - smoothstep(0.02, 0.36, y) * 0.95) * (1.0 - a);
+      if (P.y < 0.62){ vec3 fl = sLayer(uv, Ux * ub, Uy * ub, 2.1, 1.0); float y = P.y + 0.30 * (fract(vSurfUv.z * 3.17) - 0.22) + 0.22 * (w1.g - 0.5), a = smoothstep(0.0, 0.10, fl.r - smoothstep(-0.05, 0.22, y) * 0.95), b = smoothstep(0.0, 0.10, fl.r - 0.35 - smoothstep(0.02, 0.36, y) * 0.95) * (1.0 - a);
         alb = mix(alb, vec3(0.24, 0.23, 0.20) * (0.7 + 0.6 * w1.g), 0.6 * b * uSurfM.w); alb = mix(alb, mix(vec3(0.060, 0.030, 0.017), vec3(0.160, 0.092, 0.045), fl.b), a * uSurfM.w); rough = mix(rough, 0.85, max(a, 0.6 * b)); } }
     #ifdef BATH_WX
       if (uSurfE.w > 0.5 && wx.b > 0.93){ alb = uFramePaint * (0.8 + 0.4 * w1.g); rough = 0.40; nm *= 0.25; ao = max(ao, 0.75); }
@@ -331,7 +331,7 @@ const GLASS_PARS = MACRO + /* glsl */`
     d.z = max(d.z, 0.03); vec3 a = vec3(((d.x < 0.0 ? -box.x : box.x) - o.x) / (abs(d.x) < 1e-4 ? 1e-4 : d.x), ((d.y < 0.0 ? box.z : box.w) - o.y) / (abs(d.y) < 1e-4 ? 1e-4 : d.y), box.y / d.z);
     float t = max(min(a.x, min(a.y, a.z)), 0.0); vec3 X = vec3(o, 0.0) + d * t; X.z = max(X.z, 0.04);
     float lod = clamp(log2(max(fw * (1.0 + t / dist) / X.z * r.z * 602.35, 1.0)) + blurry, 0.0, 6.0); vec2 e = exp2(lod) / vec2(2048.0, 1792.0);
-    return textureLod(uAtlas, r.xy + clamp(vec2(0.5 + X.x / (X.z * 3.4), 0.5 - (X.y / X.z - v.x) / v.y) * r.zw, e, r.zw - e), lod).rgb;
+    return textureLod(uAtlas, r.xy + clamp(vec2(0.5 + X.x / (X.z * 3.4), 0.5 - (X.y / X.z - v.x) / v.y) * r.zw, e, r.zw - e), max(lod - log2(2048.0 / float(textureSize(uAtlas, 0).x)), 0.0)).rgb;      // lod counts in pixels of the full picture
   }
 `;
 const GLASS_MAIN = /* glsl */`
@@ -448,12 +448,14 @@ function shining(color, key, uniforms, pars, vert, look) {
 }
 // Frosted globe with the bulb inside: white-hot in the middle, golden towards the edge, as in photographs. Switched off it is
 // white opal glass, lit by whatever is around it.
+const BULB_MEAN = 0.2383;      // mean of the white-hot middle (bulb * bulb) over the disc of the globe
 const lampGlass = lighting => { const { uLampVol, uVolMin, uVolSize, uVolWarp, uLampGain } = lighting.uniforms, V = 'varying vec3 vGlobeN, vGlobeV, vGlobeP; varying float vGlobeOn; uniform vec2 uGlobe;\n';
   return shining(0xffffff, 'lampGlass', { uLampAt: GLOW.uLampAt, uGlobe: GLOW.uGlobe, uSkyShine: GLOW.uSkyShine, uLampVol, uVolMin, uVolSize, uVolWarp, uLampGain }, [V + `uniform vec3 uLampAt[${LAMP_MAX}];`, V + 'uniform highp sampler3D uLampVol; uniform vec3 uVolMin, uVolSize, uSkyShine; uniform vec2 uVolWarp; uniform float uLampGain;'], `
       vGlobeN = mat3(gm) * normal; vGlobeV = cameraPosition - gw; vGlobeP = gw; vGlobeOn = 1.0;
       if (uGlobe.y > 0.0){ float near = 4.0; for (int i = 0; i < ${LAMP_MAX}; i++){ vec2 e = gw.xz - uLampAt[i].xy; float d = dot(e, e); if (d < near){ near = d; vGlobeOn = uLampAt[i].z; } } }`, `
         vec3 n = normalize(vGlobeN); float c = clamp(dot(n, normalize(vGlobeV)), 0.0, 1.0), bulb = smoothstep(0.66, 0.995, c);
-        diffuseColor.rgb = vec3(1.0, 0.60, 0.125) * mix(1.7, 4.2, c * c) + vec3(1.0, 0.84, 0.58) * 24.0 * bulb * bulb;
+        float far = smoothstep(0.3, 0.7, max(length(dFdx(n)), length(dFdy(n))) * c);                // a pixel as a share of the globe's radius: the middle is as wide as the radius
+        diffuseColor.rgb = vec3(1.0, 0.60, 0.125) * mix(mix(1.7, 4.2, c * c), 2.95, far) + vec3(1.0, 0.84, 0.58) * 24.0 * mix(bulb * bulb, ${BULB_MEAN}, far);
         if (uGlobe.y > 0.0){
           vec3 q = vGlobeP + n * 0.3 - uVolMin, li = textureLod(uLampVol, vec3(q.x / uVolSize.x, q.z / uVolSize.z, log2(1.0 + max(q.y, 0.0) * uVolWarp.x) * uVolWarp.y), 0.0).rgb * uLampGain;
           diffuseColor.rgb = diffuseColor.rgb * (vGlobeOn * uGlobe.x) + uGlobe.y * (vec3(0.72, 0.71, 0.68) * li * (0.0796 * (0.95 + 0.55 * n.y)) + uSkyShine * ((0.03 + 0.5 * pow(1.0 - c, 5.0)) * smoothstep(-0.5, 0.6, n.y)));
@@ -462,7 +464,7 @@ const lampGlass = lighting => { const { uLampVol, uVolMin, uVolSize, uVolWarp, u
 const lensGlass = lighting => shining(new THREE.Color(1.0, 0.80, 0.42).multiplyScalar(60), 'lensGlass', { uLensOn: GLOW.uLensOn, uSkyShine: GLOW.uSkyShine, uSpotPos: lighting.uniforms.uSpotPos },
   [`varying vec3 vLens; uniform vec3 uLensOn[${SPOT_N + 2}], uSpotPos[${SPOT_N}];`, 'varying vec3 vLens; uniform vec3 uSkyShine;'],
   `vLens = abs(gw.x) > 65.0 ? uLensOn[${SPOT_N}] : uLensOn[${SPOT_N + 1}]; float near = 6.0; for (int i = 0; i < ${SPOT_N}; i++){ vec3 e = gw - uSpotPos[i]; float d = dot(e, e); if (d < near){ near = d; vLens = uLensOn[i]; } }`,
-  'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(diffuseColor.r) * vec3(1.0, 0.95, 0.84), 0.8) * vLens * 4.0 + uSkyShine * 0.5;');      // (the traced picture takes the colour without this factor)
+  'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(diffuseColor.r) * vec3(1.0, 0.95, 0.84), 0.8) * vLens * (cameraPosition.y < -0.15 ? 4.0 : 0.08) + uSkyShine * 0.5;');      // the glass glows; what burns out in a camera is drawn round by the glare below. In the mirror image of water and wet paving (camera below the water) the glass keeps its full light: water.js cutLamps() takes it from there. (The traced picture takes the colour without this factor)
 // The glare round a floodlight: how a camera and an eye see it. Brightness falls with the square of the distance from the lens, as measured in his photographs.
 // group: things with lenses in them, already in place. Returns one mesh, or null.
 let glare = null;
@@ -473,17 +475,21 @@ export function lensGlare(group, lighting) {
     for (let t = 0; t < (ix ? ix.length : p.count); t += 3) { const [a, b, c] = [0, 1, 2].map(k => ix ? ix[t + k] : t + k); up[top(b)] = top(a); up[top(c)] = top(a); }
     for (let t = 0; t < (ix ? ix.length : p.count); t++) { const i = ix ? ix[t] : t, r = top(i); if (!sets.has(r)) sets.set(r, new Set()); sets.get(r).add(i); }
     for (let k = 0; k < (o.isInstancedMesh ? o.count : 1); k++) { M.copy(o.matrixWorld); if (o.isInstancedMesh) { const q = new THREE.Matrix4(); o.getMatrixAt(k, q); M.multiply(q); } n3.getNormalMatrix(M);
-      for (const s of sets.values()) { const c = new THREE.Vector3(), n = new THREE.Vector3(); for (const i of s) { c.addScaledVector(v.fromBufferAttribute(p, i).applyMatrix4(M), 1 / s.size); n.add(v.fromBufferAttribute(nm, i)); } n.applyMatrix3(n3).normalize();
-        const b = P.length / 3; for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { P.push(c.x, c.y, c.z); N.push(n.x, n.y, n.z); C.push(x, y); } I.push(b, b + 1, b + 2, b, b + 2, b + 3); } } });
-  if (!I.length) return null; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('aCorner', new THREE.Float32BufferAttribute(C, 2)); g.setIndex(I);
+      for (const s of sets.values()) { const c = new THREE.Vector3(), n = new THREE.Vector3(); let R = 0; for (const i of s) { c.addScaledVector(v.fromBufferAttribute(p, i).applyMatrix4(M), 1 / s.size); n.add(v.fromBufferAttribute(nm, i)); } n.applyMatrix3(n3).normalize(); for (const i of s) R = Math.max(R, v.fromBufferAttribute(p, i).applyMatrix4(M).distanceTo(c));      // R: from the middle of the lens to its corner
+        const b = P.length / 3; for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { P.push(c.x, c.y, c.z); N.push(n.x, n.y, n.z); C.push(x, y, R); } I.push(b, b + 1, b + 2, b, b + 2, b + 3); } } });
+  if (!I.length) return null; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('aCorner', new THREE.Float32BufferAttribute(C, 3)); g.setIndex(I);
   g.computeBoundingSphere(); g.boundingSphere.radius += 3;
   glare ||= new THREE.ShaderMaterial({ name: 'glare', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, side: THREE.DoubleSide, uniforms: { uLensOn: GLOW.uLensOn, uSpotPos: lighting.uniforms.uSpotPos },
-    vertexShader: `attribute vec2 aCorner; varying vec2 q; varying vec3 vLens; uniform vec3 uLensOn[${SPOT_N + 2}], uSpotPos[${SPOT_N}];
-      void main(){ q = aCorner; vec3 to = cameraPosition - position; float d = length(to), near = 6.0, wing = 1.0;
+    vertexShader: `attribute vec3 aCorner; varying vec3 q; varying vec3 vLens; uniform vec3 uLensOn[${SPOT_N + 2}], uSpotPos[${SPOT_N}];
+      void main(){ vec3 to = cameraPosition - position; float d = length(to), near = 6.0, wing = 1.0;
         vLens = abs(position.x) > 65.0 ? uLensOn[${SPOT_N}] : uLensOn[${SPOT_N + 1}]; for (int i = 0; i < ${SPOT_N}; i++){ vec3 e = position - uSpotPos[i]; float r = dot(e, e); if (r < near){ near = r; vLens = uLensOn[i]; } }
         vLens *= smoothstep(-0.02, 0.40, dot(normal, to) / d) * (position.z < -26.2 && abs(position.x) > 55.0 ? 0.4 : 1.0);      // from behind there is nothing to see; the steam round the two on the wings glows by itself
-        vec4 p = viewMatrix * vec4(position, 1.0); p.xyz *= 1.0 - min(0.6, 0.25 * d) / d; p.xy += aCorner * 2.2; gl_Position = projectionMatrix * p; }`,
-    fragmentShader: `varying vec2 q; varying vec3 vLens; void main(){ float r = length(q) * 2.2, k = max(1.0 - r / 2.2, 0.0); gl_FragColor = vec4(vLens * (vec3(1.0, 0.60, 0.17) * (0.042 / (r * r + 0.012)) * k * k * (3.0 - 2.0 * k) + vec3(1.0, 0.94, 0.80) * 9.0 * exp(-r * r * 48.0)), 0.0); }` });
+        q = vec3(aCorner.xy, max(0.55 * aCorner.z, 0.0029 * d));      // z: radius of the burned point in metres: as wide as the lens, at least a third of a degree across (his photographs)
+        vec4 p = viewMatrix * vec4(position, 1.0); p.xyz *= 1.0 - min(0.6, 0.25 * d) / d; p.xy += aCorner.xy * 2.2; gl_Position = projectionMatrix * p; }`,
+    fragmentShader: `varying vec3 q; varying vec3 vLens; void main(){ float r = length(q.xy) * 2.2, k = max(1.0 - r / 2.2, 0.0), px = 2.2 * max(length(dFdx(q.xy)), length(dFdy(q.xy))), rho = max(q.z, 1.5 * px), dim = q.z * q.z / (rho * rho);      // never smaller than three pixels, with the same light in all
+      vec3 burn = vec3(1.0, 0.92, 0.756) * 240.0 * dim * (1.0 - smoothstep(0.7 * rho, 1.3 * rho, r)) + vec3(1.0, 0.80, 0.45) * 12.0 * dim * exp(-r * r / (2.0 * rho * rho));      // white-hot and round, a golden rim
+      if (cameraPosition.y < -0.15) burn = vec3(1.0, 0.94, 0.80) * 9.0 * exp(-r * r * 48.0);      // mirror image of water and wet paving: there the glass itself carries the light, as before
+      gl_FragColor = vec4(vLens * (vec3(1.0, 0.60, 0.17) * (0.042 / (r * r + 0.012)) * k * k * (3.0 - 2.0 * k) + burn), 0.0); }` });
   const m = new THREE.Mesh(g, glare); m.name = 'glare'; m.renderOrder = 11; m.matrixAutoUpdate = false; return m;
 }
 // Fairy lights: the firs light up one after another.
@@ -582,7 +588,7 @@ vec3 skyLight(vec3 v, float px){
   float up = clamp(v.y, 0.0, 1.0), h = up + 0.10, fade = smoothstep(0.0, 0.16, up); vec2 q = v.xz / h, w = vec2(uSkyTime * 0.0016, -uSkyTime * 0.0007), to = normalize(v.xz + 1e-4);
   float g = px / (h * sqrt(h)), a = 0.128, b = 0.055, size = log2(float(textureSize(uClouds, 0).x)), soft = max(uSkyForm.x + size - 11.0, 0.0);
   vec3 c1 = textureLod(uClouds, q * a + vec2(0.7057, 0.0768) + w, max(log2(g * a) + size, soft)).rgb, c2 = textureLod(uClouds, q.yx * b + vec2(0.7167, 0.6755) + w.yx * 0.6, max(log2(g * b) + size, soft)).rgb;      // starts with the clouds that stood above Leda in his photograph
-  float side = 0.5 + 0.5 * dot(to, vec2(0.94, -0.342)), f; fade *= mix(uSkyForm.y, 1.0, smoothstep(0.55, 1.0, side)); f = dot(vec4(c1.r, c2.gb, c1.b) - 0.5, uSkyPuff) * fade;
+  float side = 0.5 + 0.5 * dot(to, vec2(0.94, -0.342)), f = 0.0; fade *= mix(uSkyForm.y, 1.0, smoothstep(0.55, 1.0, side)); f = dot(vec4(c1.r, c2.gb, c1.b) - 0.5, uSkyPuff) * fade;
   vec3 c = mix(uSkyLow.rgb, uSkyTop.rgb, smoothstep(0.0, 0.9, up)) * (0.75 + vec3(1.5, 1.25, 1.0) * (uSkyLow.w * side * side * pow(1.0 - up, 1.5)) + uSkyTop.w * exp(-up * 5.0));      // the afterglow is less violet than the rest
   c *= exp(f * uSkyVary);
   if (uSkySun.z > 0.0){
@@ -615,11 +621,12 @@ export function marbleScan(m, lighting, material) {
       vec3 l0 = textureGrad(uLayers, vec3(q * vec2(0.9, -0.42), 0.0), qx * vec2(0.9, 0.42), qy * vec2(0.9, 0.42)).rgb, l1 = textureGrad(uLayers, vec3(q * vec2(0.34, -1.15) + 0.37, 1.0), qx * vec2(0.34, 1.15), qy * vec2(0.34, 1.15)).rgb;
       vec2 ft = vec2(1.5, 1.15); float nearest = 1e9; for (int i = 0; i < ${FEET}; i++){ vec2 e = vBathPos.xz - uFeet[i].xy; float d = dot(e, e); if (d < nearest){ nearest = d; ft = uFeet[i].zw; } }      // the statue this stone belongs to
       float ao = texture2D(aoMap, vAoMapUv).r, y = vBathPos.y - ft.x, feet = 1.0 - smoothstep(0.10, ft.y, y + 0.5 * (l0.g - 0.5)), honey = smoothstep(0.42, 0.95, l0.r * 0.62 + 0.42 * feet + 0.10 * l0.b);
-      vec3 c = min(mc * vec3(1.36, 1.33, 1.25), vec3(0.90)) * (abs(vBathPos.x) < 20.0 ? vec3(1.02, 1.11, 1.22) : vec3(1.0)) * diffuse * (0.90 + 0.20 * l0.g);      // the groups of the cascade are lit by a redder lamp than in his photographs
-      c *= mix(vec3(1.0), vec3(0.86, 0.70, 0.49), honey * 0.85);                                      // iron in the stone, washed down over the years
-      c *= mix(vec3(0.42, 0.34, 0.25), vec3(1.0), smoothstep(0.10, 0.80, ao + 0.12 * (l0.g - 0.5)));  // dust in the folds
+      float calm = abs(vBathPos.x) < 20.0 ? 0.0 : 1.0;                                                // the two bathers on their drums are cleaner than the groups of the cascade: in his photographs Leda is evenly cream
+      vec3 c = min(mc * vec3(1.36, 1.33, 1.25), vec3(0.90)) * (calm < 0.5 ? vec3(1.02, 1.11, 1.22) : vec3(1.0)) * diffuse * (0.90 + 0.20 * l0.g);      // the groups of the cascade are lit by a redder lamp than in his photographs
+      c *= mix(vec3(1.0), vec3(0.86, 0.70, 0.49), honey * mix(0.85, 0.40, calm));                     // iron in the stone, washed down over the years
+      c *= mix(mix(vec3(0.42, 0.34, 0.25), vec3(0.70, 0.62, 0.50), calm), vec3(1.0), smoothstep(0.10, 0.80, ao + 0.12 * (l0.g - 0.5)));  // dust in the folds
       c *= mix(vec3(1.0), vec3(0.62, 0.60, 0.55), smoothstep(0.55, 0.95, n.y) * smoothstep(0.35, 0.8, l0.g) * 0.55);
-      c *= mix(vec3(1.0), vec3(0.34, 0.27, 0.20), l1.g * 0.62 * (1.0 - w.y) * smoothstep(0.30, 0.65, l0.r + 0.2));
+      c *= mix(vec3(1.0), vec3(0.34, 0.27, 0.20), l1.g * mix(0.62, 0.25, calm) * (1.0 - w.y) * smoothstep(0.30, 0.65, l0.r + 0.2));
       float fine = 1.0 - smoothstep(uSurfQ.z * 0.3, uSurfQ.z, dist);
       if (fine > 0.0){ vec3 d = textureGrad(uLayers, vec3(q * 5.0, 4.0), qx * 5.0, qy * 5.0).rgb; c *= 1.0 + (d.z - 0.5) * 0.9 * fine; roughnessFactor += (0.5 - d.z) * 0.22 * fine;
         vec3 T = side ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0); normal = normalize(normal + mat3(viewMatrix) * (T * (d.x * 2.0 - 1.0) + vec3(0.0, d.y * 2.0 - 1.0, 0.0)) * 0.22 * fine * (1.0 - w.y)); }

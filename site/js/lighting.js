@@ -38,43 +38,49 @@ float spotAtten(int i, vec3 p, out vec3 L, out float dist){
   float d2 = dot(d, d);
   dist = sqrt(d2);
   L = d / dist;
-  float c = dot(-L, uSpotDir[i]);
-  if (c < uSpotCone[i].x || dist > uSpotCone[i].z) return 0.0;
-  float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, c);
-  float w = d2 / (uSpotCone[i].z * uSpotCone[i].z); w = 1.0 - w * w;
-  cone *= 1.0 - clamp((-L.y - uSpotCut[i].x) * uSpotCut[i].y, 0.0, 1.0);
-  return cone * w * w / (d2 + 2.5);
+  float c = dot(-L, uSpotDir[i]), a = 0.0;                 // one return per function: Direct3D's compiler warns about more (X4000)
+  if (c >= uSpotCone[i].x && dist <= uSpotCone[i].z){
+    float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, c);
+    float w = d2 / (uSpotCone[i].z * uSpotCone[i].z); w = 1.0 - w * w;
+    cone *= 1.0 - clamp((-L.y - uSpotCut[i].x) * uSpotCut[i].y, 0.0, 1.0);
+    a = cone * w * w / (d2 + 2.5);
+  }
+  return a;
 }
 
 // The visitor's own shadow: float visitorShadow(int i, vec3 p), 1 = lit. See visitor.js.
 ${VISITOR_GLSL}
 // Shadow of static objects + visitor for floodlight i. 1 = lit.
+// Lookups in the shadow atlas: textureGrad without a slope. They are reached from loops over the floodlights, and Direct3D's translation of both texture() and
+// textureLod() on a shadow map asks for derivatives there (warning X3595 on the visitor's card).
 float spotShadow(int i, vec3 p, float bias){
-  vec4 q = uSpotMat[i] * vec4(p, 1.0);
-  if (q.w <= 0.0) return 0.0;
-  vec3 s = q.xyz / q.w;
-  vec4 t = uSpotTile[i];
-  if (s.x < t.x || s.y < t.y || s.x > t.z || s.y > t.w) return 0.0;
-  float lit = texture(uShadowAtlas, vec3(s.xy, s.z - bias));
-  return lit > 0.0 ? lit * visitorShadow(i, p) : 0.0;
+  vec4 q = uSpotMat[i] * vec4(p, 1.0), t = uSpotTile[i];
+  vec3 s = q.xyz / max(q.w, 1e-6);
+  float lit = 0.0;
+  if (q.w > 0.0 && s.x >= t.x && s.y >= t.y && s.x <= t.z && s.y <= t.w){
+    lit = textureGrad(uShadowAtlas, vec3(s.xy, s.z - bias), vec2(0.0), vec2(0.0));
+    if (lit > 0.0) lit *= visitorShadow(i, p);
+  }
+  return lit;
 }
 
 // Slightly wider penumbra for surfaces (5 taps). radius 0: one tap, for pixels larger than the penumbra.
 float spotShadowSoft(int i, vec3 p, float bias, float radius){
-  vec4 q = uSpotMat[i] * vec4(p, 1.0);
-  if (q.w <= 0.0) return 0.0;
-  vec3 s = q.xyz / q.w;
-  vec4 t = uSpotTile[i];
-  if (s.x < t.x || s.y < t.y || s.x > t.z || s.y > t.w) return 0.0;
-  float z = s.z - bias, lit = texture(uShadowAtlas, vec3(s.xy, z)) * 2.0;
-  if (radius > 0.0){
-    vec2 e = radius / vec2(textureSize(uShadowAtlas, 0));
-    lit += texture(uShadowAtlas, vec3(s.xy + e * vec2( 0.9, 0.4), z));
-    lit += texture(uShadowAtlas, vec3(s.xy + e * vec2(-0.4, 0.9), z));
-    lit += texture(uShadowAtlas, vec3(s.xy + e * vec2(-0.9,-0.4), z));
-    lit += texture(uShadowAtlas, vec3(s.xy + e * vec2( 0.4,-0.9), z));
-  } else lit *= 3.0;
-  return lit > 0.0 ? lit / 6.0 * visitorShadow(i, p) : 0.0;
+  vec4 q = uSpotMat[i] * vec4(p, 1.0), t = uSpotTile[i];
+  vec3 s = q.xyz / max(q.w, 1e-6);
+  float lit = 0.0;
+  if (q.w > 0.0 && s.x >= t.x && s.y >= t.y && s.x <= t.z && s.y <= t.w){
+    float z = s.z - bias; lit = textureGrad(uShadowAtlas, vec3(s.xy, z), vec2(0.0), vec2(0.0)) * 2.0;
+    if (radius > 0.0){
+      vec2 e = radius / vec2(textureSize(uShadowAtlas, 0));
+      lit += textureGrad(uShadowAtlas, vec3(s.xy + e * vec2( 0.9, 0.4), z), vec2(0.0), vec2(0.0));
+      lit += textureGrad(uShadowAtlas, vec3(s.xy + e * vec2(-0.4, 0.9), z), vec2(0.0), vec2(0.0));
+      lit += textureGrad(uShadowAtlas, vec3(s.xy + e * vec2(-0.9,-0.4), z), vec2(0.0), vec2(0.0));
+      lit += textureGrad(uShadowAtlas, vec3(s.xy + e * vec2( 0.4,-0.9), z), vec2(0.0), vec2(0.0));
+    } else lit *= 3.0;
+    if (lit > 0.0) lit = lit / 6.0 * visitorShadow(i, p);
+  }
+  return lit;
 }
 
 // Light volume (baked with shadows and bounces, see build/bake/light.py). Explicit levels: this runs inside loops and branches.
@@ -139,8 +145,8 @@ const TREAD_GLSL = /* glsl */`
 #ifdef USE_LIGHTMAP
 uniform vec4 uTread[${TREAD_N}]; uniform int uTreadN;      // x, z, reach in metres, strength
 float treadShade(vec3 p, vec3 n){
-  float a = 1.0; if (uTreadN < 1 || n.y < 0.6) return a;
-  for (int k = 0; k < ${TREAD_N}; k++){ if (k >= uTreadN) break; vec4 t = uTread[k]; vec2 d = (p.xz - t.xy) / t.z; a *= 1.0 - t.w * exp(-dot(d, d)); }
+  float a = 1.0;
+  if (!(uTreadN < 1 || n.y < 0.6)) for (int k = 0; k < ${TREAD_N}; k++){ if (k >= uTreadN) break; vec4 t = uTread[k]; vec2 d = (p.xz - t.xy) / t.z; a *= 1.0 - t.w * exp(-dot(d, d)); }
   return a;
 }
 #endif
@@ -358,7 +364,7 @@ export function patchMaterial(mat, lighting, opts = {}) {
             if (ndl <= -0.1) continue;
             #if defined(BATH_RT) && BATH_RT > 1
               // traced shadows, one share for the two near floodlights and one for the others; far away and in faint light the atlas serves (LAMPS in rays.glsl.js)
-              float s, rv = i == ${near[0]} || i == ${near[1]} ? rtLit.x : rtLit.y, rw = rv < 0.0 ? 0.0 : smoothstep(0.03, 0.05, max(uSpotCol[i].r, uSpotCol[i].g) * at * max(ndl, 0.0)) * (1.0 - smoothstep(0.8, 1.0, rtDist / uRtShift.w));
+              float s = 0.0, rv = i == ${near[0]} || i == ${near[1]} ? rtLit.x : rtLit.y, rw = rv < 0.0 ? 0.0 : smoothstep(0.03, 0.05, max(uSpotCol[i].r, uSpotCol[i].g) * at * max(ndl, 0.0)) * (1.0 - smoothstep(0.8, 1.0, rtDist / uRtShift.w));
               s = rw < 1.0 ? spotShadowSoft(i, vBathPos + gN * (0.012 + 0.0016 * ds), 0.00002, vViewPosition.z > 42.0 ? 0.0 : 1.4) : 0.0;
               if (rw > 0.0) s = mix(s, rv * visitorShadow(i, vBathPos) * smoothstep(-0.02, 0.05, ndl), rw);
             #else

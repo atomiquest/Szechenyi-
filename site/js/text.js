@@ -12,14 +12,18 @@ export const T = {
     controls: 'Controls', mouse: 'mouse', hintWalk: 'walk, faster with Shift', hintLook: 'look around', right: 'right button', hintZoom: 'look closer', hintPlaces: 'places in the courtyard', hintPanel: 'light and steam', hintFree: 'free the mouse, click to take it back', hintHelp: 'help,', hintSound: 'sound',
     relook: 'Click to look around', relookNote: 'Then just move the mouse. Esc gives it back.',
     touchWalk: 'Drag here to walk. The further you pull, the faster you go.', touchLook: 'Drag here to look around.', touchPinch: 'Spread two fingers to look closer.', zoomBack: 'Back to the normal view',
-    waterIn: 'Get into the water', waterOut: 'Get out of the water', waterInShort: 'Into the water', waterOutShort: 'Out of the water', arms: 'Raise your arms', armsTip: 'Hold F or this button and your shadow waves its arms',
+    waterIn: 'Get into the water', waterOut: 'Get out of the water', waterInShort: 'Into the water', waterOutShort: 'Out of the water',
+    // said when E is pressed in the water too far from any way out: where the nearest steps are as the visitor looks (ahead, right, behind, left)
+    waterFar: ['Wade to the steps ahead of you to get out.', 'Wade to the steps on your right to get out.', 'Wade to the steps behind you to get out.', 'Wade to the steps on your left to get out.'], waterFarAny: 'Wade to the steps at the edge of the pool to get out.',
+    arms: 'Raise your arms', armsTip: 'Hold F or this button and your shadow waves its arms',
     places: 'Places', placesAll: 'Places in the courtyard', placeKey: n => `Key ${n}`,
 
     panel: 'Light and steam', close: 'Close', clock: 'Time of day',
-    nightfall: 'Nightfall', nightfallTip: 'Watch it get dark: from daylight at 15:09 to the shadows in the steam at 16:19', nightfallStop: 'Stop', nightfallWait: 'One moment', hintNightfall: 'nightfall, again to stop',
+    nightfall: 'The lights come on', nightfallTip: 'Watch the lights come on: from dusk at 15:50 to the shadows in the steam at 16:19', nightfallStop: 'Stop', nightfallWait: 'One moment', hintNightfall: 'the lights come on, again to stop',
     // said while the clock runs: [from this minute after midnight, words]
-    dusk: [[909, '15:09. Daylight, and only a thin veil of steam.'], [952, '15:52. The sun goes down behind the gate at the end of the courtyard.'], [960, '16:00. The lamps come on, one after another.'],
-      [967, '16:07. The floodlights start. They glow red first and need a few minutes for their full light.'], [975, '16:15. Now the light is strong enough: shadows hang in the steam.']],
+    dusk: [[950, '15:50. Dusk. The sun is setting behind the gate.'], [960, '16:00. The lamps come on.'], [964, '16:04. Fairy lights in the firs, then the lamps in the pools.'],
+      [967, '16:07. The floodlights strike: weak and pale at first, they need a few minutes.'], [973, '16:13. The last one strikes behind Leda. From the far side her shadow rises in the steam.'],
+      [976, '16:16. Now the light is strong enough: shadows hang in the steam.']],
     density: 'Steam density', wind: 'Wind', beams: 'Floodlight brightness', exposure: 'Exposure',
     lamps: 'Floodlights', spot: { wing_r: 'Right wing', roof_r: 'Leda from the roof', roof_l: 'Venus from the roof', fence: 'By the fence', leda: 'Behind Leda', wing_l: 'Left wing' },
     sources: 'Show where the floodlights are',

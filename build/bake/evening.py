@@ -5,6 +5,8 @@
   evening.py pack [maps] [volume]  writes the files for the page (evening_pack.py)
   evening.py late [cache|volume|ground|walls] [draft|final]    only the light of lamps that are newer than the traced lightmaps (LATE), with SKY=/tmp/light/late/
   evening.py merge TEX/ VOLUME.npz OUT/      adds it to the lightmaps in TEX and to the groups of the volume
+  GLOBES='[[x, y, z], ...]' evening.py late ...   the light of single globes instead (with LATE=SKY=another folder), for bulbs that are dead in the model but burn
+                                             in the traced lightmaps. MINUS=that folder: merge and pack take this light away again.
 By day the sky is nearly all the light there is, and its share in the finished lightmaps would have to be multiplied by 10 to 150. So it gets
 a bake of its own. The electric light needs none: the page has it in the live maps, and the group caches of light.py tell the shares.
 SKY = where this keeps its results, LIGHT_CACHE = the groups of the last `light.py all` run. Start it with PLAN=4 like light.py."""
@@ -15,7 +17,7 @@ import light as B, scene as SC
 from light import log, ptr, C, NC
 QUALITY = {'tiny': dict(R=128, bounces=(4, 4), map=(256, 4), volume=(2, 8)), 'draft': dict(R=512, bounces=(16, 16, 24), map=(1024, 24), volume=(8, 32)), 'final': dict(R=1024, bounces=(12, 16, 24, 32), map=(2048, 96), volume=(20, 48))}
 
-LATE_QUALITY = {'tiny': dict(cache=(128, (4,), 1), volume=(1, 4), map=(1024, 4, 256), samples=1), 'draft': dict(cache=(512, (16, 24), 4), volume=(8, 24), map=(2048, 24, 1024), samples=8), 'final': dict(cache=(1024, (32, 48, 48), 8), volume=(24, 40), map=(4096, 64, 2048), samples=16)}
+LATE_QUALITY = {'tiny': dict(cache=(128, (4,), 1), volume=(1, 4), map=(1024, 4, 256), samples=1), 'quick': dict(cache=(512, (16, 24), 4), volume=(12, 24), map=(4096, 32, 1024), samples=12), 'draft': dict(cache=(512, (16, 24), 4), volume=(8, 24), map=(2048, 24, 1024), samples=8), 'final': dict(cache=(1024, (32, 48, 48), 8), volume=(24, 40), map=(4096, 64, 2048), samples=16)}
 
 # ---- the skies. Rows: sine of the elevation 0..1, columns: atan2(z, x) from -pi to pi. Every one brings an irradiance of 1 to open level ground, in
 # each channel, so that light = factor of the sky x SKY_LEVEL x layer.
@@ -100,9 +102,11 @@ class Sky(B.Baker):
 # ---- lamps that came into the plan after the lightmaps had been traced on the visitor's card: only their light, direct and with all bounces
 class Late(B.Baker):
     def light_list(s):
-        s.courtyard(); L = [l for l in s.S['lights'] if 'dir' not in l and any(math.hypot(l['pos'][0] - x, l['pos'][2] - z) < 1.2 for x, z in LATE)]; log(len(L), 'late lamps', [np.round(l['pos'], 2).tolist() for l in L]); assert len(L) == 2 * len(LATE), 'the model does not show them yet'
+        s.courtyard(); lamps = [l for l in s.S['lights'] if 'dir' not in l]
+        if GLOBES: L = [dict(min(lamps, key=lambda l: math.dist(l['pos'], g)), pos=g) for g in GLOBES]; log(len(L), 'single globes', GLOBES); assert all(max(l['color']) > 3 for l in L)      # as bright as the nearest lamp
+        else: L = [l for l in lamps if any(math.hypot(l['pos'][0] - x, l['pos'][2] - z) < 1.2 for x, z in LATE)]; log(len(L), 'late lamps', [np.round(l['pos'], 2).tolist() for l in L]); assert len(L) == 2 * len(LATE), 'the model does not show them yet'
         return np.array([[0, *l['pos'], 0, 1, 0, 0, 0, *l['color'], l['r'], max(l['r'] * 1.15, .05), 0, 0, 0, 0] for l in L], 'f4')
-LATE = [(x, z) for x in (-24.9, 24.9) for z in (-5.35, 5.35)]; LATE_AT = os.environ.get('LATE', '/tmp/light/late/')
+LATE = [(x, z) for x in (-24.9, 24.9) for z in (-5.35, 5.35)]; LATE_AT = os.environ.get('LATE', '/tmp/light/late/'); MINUS_AT = os.environ.get('MINUS', ''); GLOBES = __import__('json').loads(os.environ.get('GLOBES', '[]'))
 def late(what, q):
     b = Late(); z = np.zeros((1, 1, NC), 'f4'); b.lib.lb_skies(1, 1, ptr(z), ptr(z)); B.VOL['cell'] = .5; t = time.time(); what = what or ['cache', 'volume', 'ground', 'walls']
     if 'cache' in what: b.cache(*q['cache'])
@@ -114,13 +118,18 @@ def late(what, q):
         elif n + '_gather' in what: b.lightmap(m, q['map'][0], q['map'][1] * 2, 1024, direct=False)      # only the bounces, at half size, if memory was too short for all at once
     log('done in', round((time.time() - t) / 60, 1), 'minutes', what)
 def late_merge(maps_from, volume_from, out):
-    """Adds that light to the live lightmaps (decoded, added, coded again) and to the light volume."""
+    """Adds that light to the live lightmaps (decoded, added, coded again) and to the light volume, and takes the light of MINUS away."""
     import cv2, json
-    w = B.weights(); os.makedirs(out, exist_ok=True); B.CACHE = LATE_AT; lin = lambda a: np.where(a <= .04045, a / 12.92, ((a + .055) / 1.055) ** 2.4)
+    w = B.weights(); os.makedirs(out, exist_ok=True); lin = lambda a: np.where(a <= .04045, a / 12.92, ((a + .055) / 1.055) ** 2.4); parts = [(LATE_AT, 1.)] + ([(MINUS_AT, -1.)] if MINUS_AT else [])
     for n in ('ground', 'walls'):
-        E = B.lightmap_image(n, w); a = lin(cv2.imread(f'{maps_from}lm4_{n}.webp')[..., ::-1].astype('f4') / 255) * B.SCALE; assert a.shape == E.shape; y = B.srgb((a + E) / B.SCALE) * 255; touched = E.max(2) > .004; log(n, 'texels with more than .004 of the new light', touched.mean().round(3), 'largest', E.max((0, 1)).round(2))
-        y = np.clip(y + np.where(touched, np.random.default_rng(1).uniform(-.5, .5, y.shape[:2]), 0)[..., None], 0, 255).round().astype('u1'); B.encode(y, f'{out}lm4_{n}.webp', 94); g = lin(cv2.imread(f'{out}lm4_{n}.webp')[..., ::-1].astype('f4') / 255) * B.SCALE; e = g - a - E; log(n, os.path.getsize(f'{out}lm4_{n}.webp') // 1024, 'kB, was', os.path.getsize(f'{maps_from}lm4_{n}.webp') // 1024, '; coding error, mean', np.abs(e).mean((0, 1)).round(5), 'of', a.mean((0, 1)).round(3))
-    z = np.load(volume_from); y = np.load(LATE_AT + 'volume.npz'); assert np.allclose(z['min'], y['min']) and z['O'].shape == y['O'].shape; O = z['O'].copy(); O[..., :3] = O[..., :3].astype('f4') + y['O'][..., :3].astype('f4') * (y['ok'] > .2)[..., None, None]; np.savez(out + 'volume.npz', O=O, ok=z['ok'], min=z['min'], size=z['size']); B.CACHE = out; B.write_volume(w, out + 'light_volume_v4.json')
+        E = 0
+        for at, sign in parts: B.CACHE = at; E = E + sign * B.lightmap_image(n, w)
+        a = lin(cv2.imread(f'{maps_from}lm4_{n}.webp')[..., ::-1].astype('f4') / 255) * B.SCALE; assert a.shape == E.shape; short = np.minimum(a + E, 0); y = B.srgb(np.maximum(a + E, 0) / B.SCALE) * 255; touched = np.abs(E).max(2) > .004
+        log(n, 'texels changed by more than .004', touched.mean().round(3), 'most added', E.max((0, 1)).round(2), 'most taken', (-E.min((0, 1))).round(2), 'taken more than was there: mean', (-short.mean((0, 1))).round(6), 'most', (-short.min((0, 1))).round(3))
+        y = np.clip(y + np.where(touched, np.random.default_rng(1).uniform(-.5, .5, y.shape[:2]), 0)[..., None], 0, 255).round().astype('u1'); B.encode(y, f'{out}lm4_{n}.webp', 94); g = lin(cv2.imread(f'{out}lm4_{n}.webp')[..., ::-1].astype('f4') / 255) * B.SCALE; e = g - np.maximum(a + E, 0); log(n, os.path.getsize(f'{out}lm4_{n}.webp') // 1024, 'kB, was', os.path.getsize(f'{maps_from}lm4_{n}.webp') // 1024, '; coding error, mean', np.abs(e).mean((0, 1)).round(5), 'of', a.mean((0, 1)).round(3))
+    z = np.load(volume_from); O = z['O'].astype('f4')
+    for at, sign in parts: y = np.load(at + 'volume.npz'); assert np.allclose(z['min'], y['min']) and z['O'].shape == y['O'].shape; O[..., :3] += sign * y['O'][..., :3].astype('f4') * (y['ok'] > .2)[..., None, None]
+    O[..., 0, :3] = np.maximum(O[..., 0, :3], 0); np.savez(out + 'volume.npz', O=O.astype('f2'), ok=z['ok'], min=z['min'], size=z['size']); B.CACHE = out; B.write_volume(w, out + 'light_volume_v4.json')
 
 def bake(what, q):
     b = Sky(int(os.environ.get('THREADS', 2 * (os.cpu_count() or 1)))); b.dress(); B.VOL['cell'] = .5; t = time.time(); what = what or ['radiosity', 'seen', 'volume', 'ground', 'walls']; b.alone = len(what) == 1
@@ -134,9 +143,9 @@ def bake(what, q):
     log('done in', round((time.time() - t) / 60, 1), 'minutes', what)
 
 if __name__ == '__main__':
-    A = sys.argv[1:]; q = next((a for a in A if a in QUALITY), 'draft')
+    A = sys.argv[1:]; q = next((a for a in A if a in QUALITY or a in LATE_QUALITY), 'draft')
     if A[0] == 'sky': bake([a for a in A[1:] if a not in QUALITY], QUALITY[q])
     if A[0] == 'seen': Sky().seen()
-    if A[0] == 'late': late([a for a in A[1:] if a not in QUALITY], LATE_QUALITY[q])
+    if A[0] == 'late': late([a for a in A[1:] if a not in LATE_QUALITY], LATE_QUALITY[q])
     if A[0] == 'merge': late_merge(*A[1:4])
     if A[0] == 'pack': import evening_pack; evening_pack.main(GROUPS_AT, AT, A[1:])

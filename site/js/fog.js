@@ -9,6 +9,8 @@
 //               through the thin sheet of mist on the water, whose thickness has a closed form. Inside a floodlight's beam
 //               each step looks into that floodlight's shadow map, so statue, posts and bars cut dark shafts into the steam.
 //   3. resolve  Takes the noise out and keeps outlines clean: fog_resolve.js. In photo mode (FRAME.photo) this step is left out.
+// Nothing here counts pictures where it should count time: the volume is renewed once in 0.14 s and the memory of the resolve lasts 0.2 s,
+// at 30 pictures a second as at 180. The march sends at most RAYS rays, however large the screen is.
 // The final composite calls fogUpsample() (FOG_APPLY_GLSL) at full resolution:  colour = colour * fog.a + fog.rgb
 import * as THREE from 'three';
 import { LIGHT_GLSL, SPOT_N } from './lighting.js';
@@ -21,7 +23,8 @@ const GLOBE_N = 10;                 // lamp globes that get a halo in closed for
 const TOP = 9.0;                    // metres above the water where the last rags vanish; the volume ends there
 const PLAN = { x: 80, z: 72, nx: 320, nz: 144 };   // map of the distance to the water's edge: |x| 0..80, z -36..36
 const SIGMA = 0.55;                 // extinction per metre that the brightest value in the volume stands for
-const LIFE = 5.5;                   // seconds that one generation of wisps lives
+const LIFE = 3.5;                   // seconds that one generation of wisps lives
+const RAYS = 400000;                // most rays the march sends: steam is soft, on a large screen its picture need not grow with the screen (but a cell never covers more than 4 x 4 pixels of the depth picture: the march looks at no more)
 const START = 130;                  // seconds into the pattern at which the page begins: billows stand beside Leda as they do in the photographs
 const LAMP_COLOR = [1.0, 0.70, 0.40], LAMP_POWER = 5.2;   // same numbers as in lighting.js buildLampVolume
 const STEAM = {                     // floodlights in the steam: strength, colour, colour of the round glow about them; seen from the far side: cosine at which its veil begins, share and narrowness of the glow's skirt, how much fuller than life a shadow reads that comes towards the viewer
@@ -66,7 +69,7 @@ vec3 flow(vec3 p){
   vec2 wind = uWind * (0.3 + 0.7 * smoothstep(0.0, 3.0, p.y));
   vec2 c = p.xz - uDrum.xy; float r2 = max(dot(c, c), 2.0);                 // the air divides before the drum of the statue
   if (p.y < uDrum.w + 0.6) wind -= (2.0 * dot(wind, c) * c / r2 - wind) * 2.0 / r2;
-  return u + vec3(wind.x, 0.18 + 0.50 * (1.0 - exp(-p.y / 1.2)), wind.y);
+  return u + vec3(wind.x, 0.35 + 0.90 * (1.0 - exp(-p.y / 1.2)), wind.y);
 }
 // One generation of wisps. It is born as plain noise and carried along by the flow until it dies, so blobs are drawn out
 // into hooks and ribbons just as steam is. Two generations overlap; each fades in and out while the other is at its best.
@@ -94,9 +97,10 @@ void main(){
     float k = uTime / ${f(LIFE)} + 0.8 * sin(p.x * 0.21 + 1.0) * sin(p.z * 0.17 + 0.4), a = fract(k);
     float w1 = 1.0 - abs(2.0 * a - 1.0), w2 = 1.0 - w1;
     vec4 n = (wisps(p, k) * w1 + wisps(p, k + 0.5) * w2) / sqrt(w1 * w1 + w2 * w2);
-    float bank = pick(vec3(foot / 46.0 + 0.3, uTime * 0.004), vec4(1.0, 0.0, 0.0, 0.0));             // some parts of the pool steam hard, others hardly
-    float cell = pick(vec3(foot / 10.5, uTime * 0.008), vec4(0.0, 0.0, 0.0, 1.0));                   // lines along which warm air gathers
-    float knot = pick(vec3(foot / 44.0, uTime * 0.006), vec4(0.0, 1.0, 0.0, 0.0));                   // and knots where it lifts off: one plume every five or six metres
+    float born = uTime - uH / 1.1;                                                                  // what stands at this height left the water that long ago: plumes lift off and rise, they do not stand
+    float bank = pick(vec3(foot / 46.0 + 0.3, born * 0.012), vec4(1.0, 0.0, 0.0, 0.0));             // some parts of the pool steam hard, others hardly
+    float cell = pick(vec3(foot / 10.5, born * 0.024), vec4(0.0, 0.0, 0.0, 1.0));                   // lines along which warm air gathers
+    float knot = pick(vec3(foot / 44.0, born * 0.030), vec4(0.0, 1.0, 0.0, 0.0));                   // and knots where it lifts off: one plume every five or six metres, a new one every few seconds
     // Where the hottest water comes in there is always steam to catch the shadows: a curtain where the fountain falls in front of the statue, and two places in the beams.
     vec2 i1 = (foot - uInlet.xy) * vec2(0.42, 0.22), i2 = foot - uInlet.zw, i3 = foot - uInlet2;
     vec3 spot = vec3(exp(-dot(i1, i1)), 0.95 * exp(-dot(i2, i2) / 40.0), 0.95 * exp(-dot(i3, i3) / 24.0)); float hot = max(spot.x, max(spot.y, spot.z));
@@ -104,13 +108,19 @@ void main(){
     // too thin to hide the sky, but enough to catch the beams.
     float v = hot + (1.0 - 0.3 * hot) * (0.80 * n.r + 0.40 * n.a + 0.20 * n.g + 0.75 * cell + 0.95 * bank), th = -0.62 + 1.3 * uForm.x + 0.95 * h;
     float low = smoothstep(th, th + 0.9, v) * 0.22 * exp(-h / 0.7);
-    float torn = mix(0.45, 1.0, smoothstep(0.5, 5.0, h)), lift = 0.8 * knot + 0.4 * bank, tall = 2.8 + 0.6 * clamp(lift, -1.0, 1.4) + 0.35 * clamp(n.r, -1.5, 1.5) + dot(spot, vec3(0.3, 0.7, 0.9));
-    v = 1.7 * hot + (1.0 - 0.5 * hot) * (1.05 * knot + 0.5 * bank + 0.2 * cell + torn * (1.0 * n.r + 0.6 * n.a)); th = 1.12 + 0.9 * uForm.x + 0.10 * h;
+    float torn = mix(0.45, 1.0, smoothstep(0.5, 5.0, h)), lift = 0.8 * knot + 0.4 * bank, grown = smoothstep(0.3, 4.0, in_), tall = min(2.5 + 0.6 * clamp(lift, -1.0, 1.4) + 0.35 * clamp(n.r, -1.5, 1.5) + dot(spot, vec3(0.3, 0.7, 0.9)), 3.4) * mix(0.6, 1.0, grown);      // no billow stands higher than 4 m, and by the rim, where the steam has only just left the water, they are half as high: from the deck the sky over the roofs stays clear
+    v = 1.7 * hot + (1.0 - 0.5 * hot) * (0.95 * knot + 0.8 * bank + 0.2 * cell + torn * (1.0 * n.r + 0.6 * n.a)); th = 1.05 + 0.9 * uForm.x + 0.10 * h;
     tall = h / tall; tall *= tall;
     float mid = smoothstep(th, th + 0.7, v) * 0.34 * exp(-tall * tall) * smoothstep(0.0, 0.8, h);
-    v = 1.1 * hot + (1.0 - 0.3 * hot) * lift + 0.8 * n.a + 0.8 * n.r;
-    float high = smoothstep(0.9, 2.5, v - uForm.x) * 0.034 * exp(-h / 4.5) * smoothstep(2.0, 5.0, h) + (0.065 * spot.x + 0.10 * spot.z) * exp(-h / 3.6) * smoothstep(1.0, 3.0, h) * (0.25 + 0.95 * smoothstep(-0.6, 1.2, n.r + 0.6 * n.a));
-    mist = ((low + mid) * mix(0.05, 1.50, smoothstep(-0.7, 1.3, 0.7 * n.r + 0.7 * n.a)) + high) * uForm.y * src;       // torn inside as well
+    // Above the billows the air is clear, as in his photographs: the sky over the roofs stays blue. But every few seconds a plume breaks out of a knot and
+    // climbs through it, 3 to 4 m tall, ragged, gone again when it has passed 8 m: it crosses the floodlight's glow and the sky and makes them breathe.
+    float plume = smoothstep(1.15, 1.85, knot + 0.35 * bank + 0.3 * n.r - uForm.x);
+    float high = plume * 0.18 * exp(-h / 5.0) * smoothstep(1.5, 3.5, h) * (1.0 - smoothstep(6.0, 8.5, h)) * grown * (0.35 + 0.85 * smoothstep(-0.6, 1.0, n.r + 0.6 * n.a))
+      + (0.035 * spot.x * (1.0 - smoothstep(3.6, 5.2, h)) + 0.10 * spot.z * (1.0 - smoothstep(5.5, 8.0, h))) * exp(-h / 3.6) * smoothstep(1.0, 3.0, h) * (0.25 + 0.95 * smoothstep(-0.6, 1.2, n.r + 0.6 * n.a));
+    // finding 7 of the critic: over the hot inlet before the statue the water lies hidden under a fog that glows in the floodlight
+    vec2 fb = foot - uInlet.xy + vec2(1.4, -0.3);                                                    // between the statue and the fountain, 5 m across
+    float fogbank = 0.55 * exp(-dot(fb, fb) / 6.8) * exp(-uH / 1.3) * (0.6 + 0.4 * smoothstep(-0.8, 1.0, n.r + 0.5 * n.a));
+    mist = ((low + mid) * mix(0.05, 1.50, smoothstep(-0.7, 1.3, 0.7 * n.r + 0.7 * n.a)) + high + fogbank) * uForm.y * src;       // torn inside as well
   }
   // the fountain in front of the statue throws up fine spray
   vec2 s = p.xz - vec2(uDrum.x + 4.0, uDrum.y);
@@ -168,10 +178,11 @@ uniform vec4 uPhase;                   // forward peak: height, width; back lobe
 uniform vec4 uGain;                    // beam, lamps, shadow depth, aureole
 uniform sampler2D uPlan;
 uniform vec2 uRing;                    // circle around the steam of a half pool: x of its centre, radius squared
-uniform vec3 uGlow[${SPOT_N}], uAureole;   // colour of the round glow about each floodlight; x: how narrow its ball is
+uniform vec3 uGlow[${SPOT_N}], uAureole;   // colour of the round glow about each floodlight; x: how narrow its ball is, y: 0 or 1 in turn from picture to picture, z: how dense the sheet of droplets before the railing's lamp is
 uniform vec4 uFar[${SPOT_N}];              // each floodlight seen from the far side: cosine at which its veil begins, share and narrowness of the skirt of its glow, w: see STEAM
-uniform vec4 uScreen;                  // the railing's lamp, w > 0: guests cross its beam and their shadows need a curtain to fall on
 uniform float uInk, uReachFine;        // uReachFine: how far from the eye edges are torn into shreds
+uniform float uNight;                  // thin vapour between the billows, per metre: 0 until the sky is dark
+uniform vec4 uDeep;                    // how much of its opacity steam shows to the glow of the steam behind it; share of a beam that the steam around passes on; most that a shadow may hold back; share of the forward glow that reaches into a shadow
 uniform vec3 uSkyAmb;
 uniform vec3 uBeam[${SPOT_N}];             // colour x strength of each floodlight in the steam
 uniform vec4 uToLamp[${SPOT_N}];           // direction from the eye to each floodlight, w = 1 when it is on
@@ -179,15 +190,19 @@ uniform float uReach[${SPOT_N}];           // the low lamps are drawn with a fla
 uniform float uHaze;                   // droplets between the wisps, per metre
 uniform vec3 uLens[${SPOT_N}];             // xy radius of the lamp's glass in shadow map units, z 1 / distance of what stands before it
 uniform float uWiden[${SPOT_N}];
+uniform float uEnd[${SPOT_N}];              // how far each floodlight's shadow map reaches, metres
+uniform vec4 uScreen;                  // the railing's lamp; w: how far beside its beam the viewer stands (0 = in line with it or far away)
+uniform float uNear[${SPOT_N}];             // 1 = the viewer stands beside this lamp near the ground, 0 = more than 9 m from it
 uniform vec4 uBehind;                  // direction in which the visitor's own shadow falls, w how much it matters here
 uniform vec4 uFan;                     // direction in which the railing's lamp shines, w how well the visitor stands in line with it
 uniform vec4 uHers;                    // direction to the lamp behind Leda, w how well the visitor stands in line with the two
 uniform ivec2 uVisLights;              // the two floodlights in which the visitor's own shadow shows
 uniform vec4 uGlobe[${GLOBE_N}];           // lamp globes: xyz, weight
 const vec3 LAMP = vec3(${LAMP_COLOR.map(c => (c * LAMP_POWER).toFixed(3))});
-const vec3 LUMA = vec3(0.3, 0.6, 0.1);
+const vec3 LUMA = vec3(0.3, 0.6, 0.1), CITY = vec3(0.0040, 0.0045, 0.0060);      // CITY: the sky over a town is never quite dark
 const vec2 NONE = vec2(1e6, -1e6);
 const float SHEET = 0.24;                  // metres: at this height the mist that lies on the water has thinned to a third
+const vec2 SHEET_AT = vec2(7.3, 8.5);      // metres from the railing's lamp: between these the droplets hang as a sheet for a viewer beside the beam
 
 // Start and end of the ray inside the steam over one half pool. side = +1: right, -1: left.
 vec2 bankRange(vec3 v, float side, float tMax){
@@ -197,32 +212,39 @@ vec2 bankRange(vec3 v, float side, float tMax){
   vec2 r = vec2(max(min(a, b), 0.0), min(max(a, b), tMax));
   vec2 x = vec2(uBox.x - o.x, uBox.x + uBox.y - o.x) / d.x, z = vec2(-uBox.z - o.z, uBox.z - o.z) / d.z;
   r = vec2(max(r.x, max(min(x.x, x.y), min(z.x, z.y))), min(r.y, min(max(x.x, x.y), max(z.x, z.y))));
-  vec2 c = o.xz - vec2(uRing.x, 0.0);
+  vec2 c = o.xz - vec2(uRing.x, 0.0), range = NONE;
   float A = dot(d.xz, d.xz), B = dot(c, d.xz), q = B * B - A * (dot(c, c) - uRing.y);
-  if (q <= 0.0) return NONE;
-  q = sqrt(q);
-  return vec2(max(r.x, (-B - q) / A), min(r.y, (-B + q) / A));
+  if (q > 0.0){ q = sqrt(q); range = vec2(max(r.x, (-B - q) / A), min(r.y, (-B + q) / A)); }
+  return range;
 }
 
 // Start and end of the ray inside floodlight i's cone.
 vec2 coneRange(int i, vec3 v, float tMax){
-  if (uBeam[i].g <= 0.0) return NONE;
-  vec3 D = uSpotDir[i], co = uEye - uSpotPos[i];
-  float c2 = uSpotCone[i].x * uSpotCone[i].x, vd = dot(v, D), cd = dot(co, D), vc = dot(v, co);
-  float a = vd * vd - c2, b = vd * cd - vc * c2, c = cd * cd - dot(co, co) * c2, q = b * b - a * c;
-  if (abs(a) < 1e-5) return vec2(0.0, tMax);
-  if (q <= 0.0) return a > 0.0 ? vec2(0.0, tMax) : NONE;
-  q = sqrt(q);
-  float t0 = (-b - q) / a, t1 = (-b + q) / a;
-  if (a < 0.0) return cd + 0.5 * (t0 + t1) * vd <= 0.0 ? NONE : vec2(t1, t0);     // crosses the cone; the test drops its mirror image
-  return vd > 0.0 ? vec2(t1, tMax) : vec2(0.0, t0);
+  vec2 range = NONE;
+  if (uBeam[i].g > 0.0){
+    vec3 D = uSpotDir[i], co = uEye - uSpotPos[i];
+    float c2 = uSpotCone[i].x * uSpotCone[i].x, vd = dot(v, D), cd = dot(co, D), vc = dot(v, co);
+    float a = vd * vd - c2, b = vd * cd - vc * c2, c = cd * cd - dot(co, co) * c2, q = b * b - a * c;
+    if (abs(a) < 1e-5) range = vec2(0.0, tMax);
+    else if (q <= 0.0){ if (a > 0.0) range = vec2(0.0, tMax); }
+    else {
+      q = sqrt(q);
+      float t0 = (-b - q) / a, t1 = (-b + q) / a;
+      if (a < 0.0){ if (cd + 0.5 * (t0 + t1) * vd > 0.0) range = vec2(t1, t0); }     // crosses the cone; the test drops its mirror image
+      else range = vd > 0.0 ? vec2(t1, tMax) : vec2(0.0, t0);
+    }
+  }
+  return range;
 }
 
 // Shadow map at q (not yet divided by q.w), 1 = lit. w: thin bars throw a slightly fuller shadow.
 float lit(vec4 q, vec2 shift, float w){
-  if (q.w < 0.02) return 0.0;
-  vec3 s = vec3(q.xy / q.w + shift, q.z / q.w - 0.00003); float a = textureLod(uShadowAtlas, vec3(s.x + w, s.yz), 0.0);
-  return w > 0.0 ? min(a, textureLod(uShadowAtlas, vec3(s.x - w, s.yz), 0.0)) : a;
+  float a = 0.0;
+  if (q.w >= 0.02){
+    vec3 s = vec3(q.xy / q.w + shift, q.z / q.w - 0.00003); a = textureGrad(uShadowAtlas, vec3(s.x + w, s.yz), vec2(0.0), vec2(0.0));      // textureGrad without a slope: Direct3D's
+    if (w > 0.0 && a > 0.0) a = min(a, textureGrad(uShadowAtlas, vec3(s.x - w, s.yz), vec2(0.0), vec2(0.0)));                                        // textureLod on a shadow map asks for derivatives, and this runs in a loop
+  }
+  return a;
 }
 // Light that floodlight i scatters towards the eye at p. self: what the steam lets through on the way to p.
 // cut: where inside the step to look for shadows, metres from p along the ray. glass: three points on the lamp's glass.
@@ -230,40 +252,73 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
   vec3 d = uSpotPos[i] - p;
   float d2 = dot(d, d), ds = sqrt(d2);
   vec3 l = d / ds;
-  float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, -dot(l, uSpotDir[i]));
+  float cone = smoothstep(uSpotCone[i].x, uSpotCone[i].y, -dot(l, uSpotDir[i])) * (1.0 - smoothstep(0.8 * uEnd[i], uEnd[i], ds));      // where its shadow map ends, the beam ends
   vec4 q = uSpotMat[i] * vec4(p, 1.0);
-  if (cone <= 0.0 || q.w <= 0.0) return;
-  // Each step looks from another point of the lamp's glass: edges get a penumbra that grows with the distance from whatever throws the shadow.
-  // low: a lamp near the ground, whose shadows are narrower than a step is long. There it looks in three places.
-  vec4 along = uSpotMat[i] * vec4(v, 0.0); vec2 lens = uLens[i].xy * max(uLens[i].z - 1.0 / ds, 0.0); float w = uWiden[i] * (low ? 1.0 : smoothstep(0.95, 0.985, dot(l, v)));      // a floodlight on a roof: only when you look towards it, where the shadow of a lamp post comes at you
-  float sh = low ? (lit(q + along * cut.x, lens * glass[0], w) + lit(q + along * cut.y, lens * glass[1], w) + lit(q + along * cut.z, lens * glass[2], w)) / 3.0 : lit(q, lens * glass[0], w);
-  sh *= i == uVisLights.x ? body.x : i == uVisLights.y ? body.y : 1.0;
-  if (uLiveN > 0) sh *= liveOf(i, live);                                       // guests that walk through the beam, see visitor.js and walkers.js
-  // Close to the lens the inverse square would burn out into a ball and hide the shafts, so the steam sees a softer
-  // source and gets that energy back at 6-25 m, where the shadows hang.
-  vec3 E = uBeam[i] * (cone * uGain.x * (1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2) / (d2 + 18.0));
-  float c = dot(l, v), off = 1.0 - c;
-  float fwd = 1.0 / (1.0 + uPhase.y * off), back = 1.0 / (1.0 + 2.0 * (1.0 + c));
-  float phase = uPhase.x * fwd * fwd + uPhase.z * back * back + uPhase.w;
-  vec3 X = mix(E, vec3(1.14, 0.97, 0.70) * dot(E, LUMA), 0.10) * phase;     // light that bounces about in the steam loses colour
-  float top = max(X.r, max(X.g, X.b));
-  X *= broad / (1.0 + 0.8 * top);               // never white: detail and shadows survive next to a floodlight
-  // Big droplets scatter only a few degrees off the beam: the round yellow glow about a lamp seen through steam.
-  // Being part of the march it takes the shape of the rags, and whatever stands before the lamp cuts into it.
-  float g0 = off * 3000.0, g1 = off * uAureole.x, g2 = off * uFar[i].z, em = max(E.r, max(E.g, E.b));
-  X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.80 * exp(-g1 * g1) + uFar[i].y / (1.0 + g2 * g2)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));
-  L += X * (sh * self);
-  float e = dot(X, LUMA);
-  seen += e * vec3(sh, 1.0 - sh, (1.0 - sh) * max(1.0 - smoothstep(0.3, 0.8, c), uFar[i].w));      // z: blocked light of a lamp behind or beside the viewer, and a good part of that of the floodlights on the roof of the arcade (thin lamp posts stand before them)
+  if (cone > 0.0 && q.w > 0.0){
+    // Close to the lens the inverse square would burn out into a ball and hide the shafts, so the steam sees a softer
+    // source and gets that energy back at 6-25 m, where the shadows hang.
+    vec3 E = uBeam[i] * (cone * uGain.x * (1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2) / (d2 + 18.0));
+    float c = dot(l, v), off = max(1.0 - c, 0.0);
+    float fwd = 1.0 / (1.0 + uPhase.y * off), back = 1.0 / (1.0 + 2.0 * (1.0 + c));
+    float phase = uPhase.x * fwd * fwd + uPhase.z * back * back + uPhase.w;
+    vec3 X = mix(E, vec3(1.14, 0.97, 0.70) * dot(E, LUMA), 0.10) * phase;     // light that bounces about in the steam loses colour
+    float top = max(X.r, max(X.g, X.b));
+    X *= broad / (1.0 + 0.8 * top);               // never white: detail and shadows survive next to a floodlight
+    float ahead = dot(X, LUMA) * uPhase.x * fwd * fwd / phase;                    // the part that droplets pass on in nearly the direction of the beam
+    // Big droplets scatter only a few degrees off the beam: the round yellow glow about a lamp seen through steam.
+    // Being part of the march it takes the shape of the rags, and whatever stands before the lamp cuts into it.
+    float g0 = off * 3000.0, g1 = off * uAureole.x, g2 = off * uFar[i].z, em = max(E.r, max(E.g, E.b)); vec3 X0 = X;
+    X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.80 * exp(-g1 * g1 * g1) + uFar[i].y / (1.0 + g2 * g2)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));
+    float e = dot(X, LUMA), sh = 1.0;
+    if (e > 0.02 * dot(L, LUMA) + 0.0005){        // a beam that adds less than a fiftieth to the light of this place shows no shadow: no need to look for one
+      // Each step looks from another point of the lamp's glass: edges get a penumbra that grows with the distance from whatever throws the shadow.
+      vec4 along = uSpotMat[i] * vec4(v, 0.0); vec2 lens = uLens[i].xy * max(uLens[i].z - 1.0 / ds, 0.0); float w = uWiden[i] * (low ? 1.0 : smoothstep(0.95, 0.985, c));      // a floodlight on a roof: only when you look towards it, where the shadow of a lamp post comes at you
+      // low: a lamp near the ground, whose shadows (bars of a railing) are narrower than a step is long. There the step looks in three places, each
+      // from another point of the glass. (Fewer places where the ray runs along the shadows was tried: it saves a fifth and shows as grain in them.)
+      if (low) sh = (lit(q + along * cut.x, lens * glass[0], w) + lit(q + along * cut.y, lens * glass[1], w) + lit(q + along * cut.z, lens * glass[2], w)) / 3.0;
+      else sh = lit(q, lens * glass[0], w);
+      sh *= i == uVisLights.x ? body.x : i == uVisLights.y ? body.y : 1.0;
+      if (uLiveN > 0) sh *= liveOf(i, live);                                     // guests that walk through the beam, see visitor.js and walkers.js
+    }
+    // Light that is passed on forwards finds its way round whatever stands in the beam, the more the farther behind it. At dusk the sky
+    // fills a shadow and nobody misses that light; at night it is all there is (uDeep.w grows as the sky goes dark). Then a shadow seen
+    // towards the lamp is dark where it begins, right behind the statue or the post, and dissolves into the glow as it comes at you: it is
+    // never a black hole in that glow. Seen from beside or behind the lamp it stays as deep as it is.
+    float spill = uDeep.w * smoothstep(1.2, 3.0, ds * uLens[i].z) * (1.0 - smoothstep(0.97, 0.995, c)) * (ahead + e - dot(X0, LUMA)) / max(e, 1e-6);
+    L += X * ((sh + (1.0 - sh) * spill) * self);
+    // z: the share of the blocked light that is drawn deeper than life (see shade in main): that of a lamp near the ground beside which the viewer stands,
+    // seen from beside or behind it (his own shadow, the stripes of the railing), and a good part of that of the floodlights on the roof of the arcade, seen towards
+    // them (thin lamp posts stand before them). Every other shadow is what it is: missing light of one lamp. Deepened, the shadow of the statue seen from the
+    // far end of the pool at night stood in the lit steam like a column of black smoke.
+    seen += e * vec3(sh, 1.0 - sh, (1.0 - sh) * max((1.0 - smoothstep(0.3, 0.8, c)) * uNear[i], uFar[i].w * smoothstep(0.8, 0.95, c)));
+  }
 }
 
 float pool(vec2 q){                              // how much mist lies on the water here: 0 on dry ground
   vec3 d = textureLod(uPlan, vec2(abs(q.x) / ${f(PLAN.x)}, 0.5 + q.y / ${f(PLAN.z)}), 0.0).rgb;
   return max((q.x > 0.0 ? smoothstep(0.0, 0.7, d.r) : smoothstep(0.0, 0.7, d.b)), 0.90 * smoothstep(0.0, 1.0, d.g));
 }
-vec3 ambient(vec3 p){                            // sky, lamps, windows, glowing water
-  vec3 li = lampLight(p);
-  li *= uGain.y; return li / (1.0 + 0.30 * li.g) + uSkyAmb;               // a droplet sends 1 / (4 pi) of all the light around it towards the eye; only close to a lamp a little less, or its surroundings would burn out
+// thin: the light of the thin vapour between the billows at the same place (see uNight)
+vec3 ambient(vec3 p, out vec3 thin){             // sky, lamps, windows, glowing water
+  vec3 li = lampLight(p), b = vec3(0.0);
+  li *= uGain.y; li = li / (1.0 + 0.30 * li.g) + uSkyAmb + CITY;           // a droplet sends 1 / (4 pi) of all the light around it towards the eye; only close to a lamp a little less, or its surroundings would burn out
+  // And what the lit steam around passes on: every floodlight once more, weak, without shadows, wider than its beam and to all sides alike.
+  // So steam that no beam reaches, and steam in a shadow, is dim but never black beside steam that glows.
+  for (int i = 0; i < ${SPOT_N}; i++){
+    vec3 d = uSpotPos[i] - p; float d2 = dot(d, d), ds = sqrt(d2);
+    float cone = smoothstep(uSpotCone[i].x - 0.3, uSpotCone[i].y, -dot(d, uSpotDir[i]) / ds) * (1.0 - smoothstep(0.8 * uEnd[i], uEnd[i], ds));
+    b += uBeam[i] * (cone * (1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2) / (d2 + 18.0));
+  }
+  b *= uGain.x;
+  thin = 0.2 * b; thin = li + thin / (1.0 + 0.8 * max(thin.r, thin.g));       // lit from the side by every floodlight, without shadows
+  b *= uDeep.y;
+  return li + b / (1.0 + 3.0 * b.g);
+}
+// How much thin vapour hangs at p: most low over the pool, none at the rim of the space that the steam fills (so it ends nowhere with an edge).
+float thinAir(vec3 p){
+  float x = abs(p.x), h = max(p.y - uWaterY, 0.0); vec2 c = vec2(x - uRing.x, p.z);
+  return exp(-h / 4.0) * (1.0 - smoothstep(${f(TOP - 3)}, ${f(TOP)}, h)) * smoothstep(uBox.x, uBox.x + 6.0, x) * (1.0 - smoothstep(uBox.x + uBox.y - 4.0, uBox.x + uBox.y, x))
+    * (1.0 - smoothstep(uBox.z - 4.0, uBox.z, abs(p.z))) * (1.0 - smoothstep(0.5, 1.0, dot(c, c) / uRing.y));
 }
 
 void main(){
@@ -289,7 +344,8 @@ void main(){
   vec2 A = bankRange(v, side, tS), B = bankRange(v, -side, tS);
   float lenA = A.y - A.x, lenB = B.y - B.x;
   bool inA = lenA > 0.02; int nB = lenB > 0.02 ? max(uSteps / 5, 3) : 0;
-  vec4 rnd = fract(texelFetch(uBlue, px & 127, 0) + uSeed);
+  float solid = 0.45 * (1.0 - smoothstep(90.0, 140.0, dF));                    // before a wall the visitor's own shadow keeps this share of the beam: against the dark facade it would be a hole cut into the picture; before the sky it is as deep as it is
+  vec4 rnd = fract(texelFetch(uBlue, px & 127, 0) + uSeed); int odd = (px.x + px.y + int(uAureole.y)) & 1;      // odd: a chessboard that changes sides with every picture
 
   // The sheet of mist on the water: exponential in height, so its thickness along the ray is known. One sample stands for it.
   float h0 = uEye.y - uWaterY, h1 = h0 + v.y * tS, low = min(h0, h1), K = max(abs(v.y), 2e-3) / SHEET;
@@ -307,28 +363,38 @@ void main(){
       odN = odM * exp(-max(min(h0, h0 + v.y * tN), 0.0) / SHEET) * (1.0 - exp(-K * min(tN, 24.0))) / full; odM *= exp(-max(low, 0.0) / SHEET);
     }
   }
-  if (!inA && nB == 0 && odM <= 1e-4) return;
+  // (A ray that meets no steam at all runs through what follows without a single lookup and leaves the values above as they are: main has one way out.)
   // The air between the wisps is clear, except when you look towards a floodlight: then even a few droplets glow, and the
   // shadows of whatever stands before the lamp hang in that glow.
-  float haze = 0.0;
-  for (int i = 0; i < ${SPOT_N}; i++) haze = max(haze, uToLamp[i].w * smoothstep(uFar[i].x, 0.9988, dot(v, uToLamp[i].xyz)));
+  float haze = 0.0, ball = 0.0;                                              // ball: how deep inside the round glow of a floodlight this ray runs
+  for (int i = 0; i < ${SPOT_N}; i++){
+    float c = dot(v, uToLamp[i].xyz), g = max(1.0 - c, 0.0) * uAureole.x;
+    haze = max(haze, uToLamp[i].w * smoothstep(uFar[i].x, 0.9988, c)); ball = max(ball, uToLamp[i].w * exp(-g * g * g));
+  }
   // The same behind you when you stand before a low lamp: your own shadow needs something to fall on, as high as it reaches.
   // And before you when you stand in line with Leda and her lamp: her shadow comes towards you through the air.
   float behind = uBehind.w * smoothstep(0.70, 0.93, dot(v, uBehind.xyz)), fan = uFan.w * smoothstep(0.74, 0.95, dot(v, uFan.xyz)), hers = uHers.w * smoothstep(0.86, 0.975, dot(v, uHers.xyz));
-  float own = max(max(behind, fan), hers), drops = max(max(behind, 2.2 * fan), 0.16 * hers) * 0.030 * uLook.x;      // the railing's stripes are thin planes: they need more to show
-  float forward = haze * uHaze * (0.3 + 0.7 * uLook.x);
+  float own = max(max(behind, fan), hers), drops = max(max(1.5 * behind, 2.6 * fan), 0.40 * hers) * 0.030 * uLook.x;      // the railing's stripes are thin planes: they need more to show
+  float forward = haze * uHaze * (0.3 + 0.7 * uLook.x); bool fine = own > 0.01;
   haze = forward + drops;
-  float hazeBroad = 1.8 * drops / (haze + 1e-6), hazeGlow = 5.0 * forward / (haze + 1e-6);
+  float hazeBroad = 1.8 * drops / (haze + 1e-6), hazeGlow = 11.0 * forward / (haze + 1e-6);
 
+  // Where the ray leaves the sheet of droplets before the railing's lamp (see below): between two spheres about the lamp, in closed form.
+  vec2 sheet = NONE;
+  if (uScreen.w * fan > 0.01){
+    vec3 co = uEye - uScreen.xyz; float B = dot(co, v), C = dot(co, co), q1 = B * B - C + SHEET_AT.x * SHEET_AT.x, q2 = B * B - C + SHEET_AT.y * SHEET_AT.y;
+    if (q1 > 0.0 && q2 > 0.0) sheet = vec2(sqrt(q1), sqrt(q2)) - B;                // the viewer stands inside both (see pickVisitorLights): the ray leaves each of them once
+  }
   vec2 r0 = coneRange(0, v, tS), r1 = coneRange(1, v, tS), r2 = coneRange(2, v, tS), r3 = coneRange(3, v, tS), r4 = coneRange(4, v, tS), r5 = coneRange(5, v, tS);
   vec3 a0 = vec3(0.0), a1 = a0, a2 = a0, a3 = a0, a4 = a0, aB = a0, aM = a0;    // looked up at fixed distances and blended in between
-  if (inA){ a0 = ambient(uEye + v * A.x); a1 = ambient(uEye + v * (A.x + 2.5)); a2 = ambient(uEye + v * (A.x + 8.0)); a3 = ambient(uEye + v * (A.x + 20.0)); a4 = ambient(uEye + v * (A.x + 45.0)); }
-  if (nB > 0) aB = ambient(uEye + v * (B.x + 0.5 * lenB));
-  if (odM > 1e-4) aM = ambient(uEye + v * tM + vec3(0.0, 0.3, 0.0));
+  vec3 w0 = vec3(0.0), w1 = w0, w2 = w0, w3 = w0, w4 = w0, wB = w0, wM = w0;      // the thin vapour's light at the same places
+  if (inA){ a0 = ambient(uEye + v * A.x, w0); a1 = ambient(uEye + v * (A.x + 2.5), w1); a2 = ambient(uEye + v * (A.x + 8.0), w2); a3 = ambient(uEye + v * (A.x + 20.0), w3); a4 = ambient(uEye + v * (A.x + 45.0), w4); }
+  if (nB > 0) aB = ambient(uEye + v * (B.x + 0.5 * lenB), wB);
+  if (odM > 1e-4) aM = ambient(uEye + v * tM + vec3(0.0, 0.3, 0.0), wM);
 
   // The slices end at distances that do not depend on what the ray hits: on both sides of an outline the steam is sampled at the same places.
   // One extra cut lies at the nearest surface of the cell. The sums at that moment are the near layer.
-  float T = 1.0, Tl = 1.0, repSum = 0.0, repW = 1e-6, Tn = 1.0, Tln = 1.0, repN = min(tN, 25.0), tPrev = A.x;
+  float T = 1.0, Tl = 1.0, repSum = 0.0, repW = 1e-6, Tn = 1.0, Tln = 1.0, repN = min(tN, 25.0), tPrev = A.x, inked = 0.0;
   vec3 S = vec3(0.0), Sn = vec3(0.0);
   bool open = edge, film = false; int k = 0, m = 0;                          // open: the nearest surface is still ahead
   for (int i = 0; i < 220; i++){
@@ -336,11 +402,13 @@ void main(){
     if (!inA && m == 0 && nB > 0) tPrev = B.x;                               // on to the steam over the other half pool
     bool more = inA || m < nB; film = !more;
     if (open && (film || tPrev > tN - 1e-3)){ Sn = S; Tn = T; Tln = Tl; if (repW > 2e-6) repN = repSum / repW; open = false; }
-    float t, dt = 0.0; vec3 amb;
+    float t = 0.0, dt = 0.0, lap = 0.0; vec3 amb = vec3(0.0);                // lap: how much of this step lies in the sheet of droplets
     if (inA){
       float s = float(k + 1) / float(uSteps), end = min(A.x + 46.0 * s * (0.3 + 0.7 * s), A.y);
       if (open && end > tN) end = tN; else k++;
-      dt = end - tPrev; t = tPrev + dt * rnd.r; tPrev = end; s = t - A.x;
+      dt = end - tPrev; t = tPrev + dt * rnd.r;
+      lap = max(min(end, sheet.y) - max(tPrev, sheet.x), 0.0); if (lap > 0.0) t = max(tPrev, sheet.x) + lap * rnd.r;      // a step that crosses the sheet looks for its shadows inside it
+      tPrev = end; s = t - A.x;
       amb = s < 2.5 ? mix(a0, a1, s / 2.5) : s < 8.0 ? mix(a1, a2, (s - 2.5) / 5.5) : s < 20.0 ? mix(a2, a3, (s - 8.0) / 12.0) : mix(a3, a4, min((s - 20.0) / 25.0, 1.0));
     } else if (more){
       m++; float end = B.x + lenB * float(m) / float(nB); dt = end - tPrev; t = tPrev + dt * rnd.r; tPrev = end; amb = aB;
@@ -349,20 +417,25 @@ void main(){
     vec4 V = textureLod(uVol, volumeUv(p), 0.0);
     float od = odM, broad = 1.0, glow = 1.0, real = 1.0;                   // real: share of the steam itself; the rest are the few droplets between the wisps
     if (!film){
-      float b = V.r;
-      if (b < 0.02 && haze < 1e-5) continue;
+      float b = V.r; bool thin = b < 0.02;
+      if (thin && (haze < 1e-5 || (!fine && ((i + odd) & 1) == 1))) continue;        // nothing here but the few droplets towards a lamp: they change slowly along the ray, so every second step stands for two: the even ones in one picture, the odd ones in the next, and the other way round in the cell beside it, so the memory of the resolve holds both alike. Not where a shadow hangs in droplets of its own (visitor, railing, Leda)
       float e = uLook.z * (0.3 + 0.7 * exp(-t / 12.0)) * (1.0 - smoothstep(uReachFine * 0.5, uReachFine, t));   // fine threads, strongest near the eye
       if (e > 0.01 && b > 0.01){
         vec3 q = vec3(p.x - uWind.x * uLook.w, p.y * 0.62 - 0.36 * uLook.w, p.z - uWind.y * uLook.w);
         float w = textureLod(uDetail, vec3(q.x * 0.36 + q.z * 0.11, q.z * 0.36 - q.x * 0.11, q.y * 0.40), clamp(log2(dt * 5.0), 0.0, 3.0)).r;
         b *= 1.0 - e * (1.0 - w);
       }
-      float s1 = ${f(SIGMA)} * uLook.x * b * b, s2 = haze * exp(-max(p.y, 0.0) * mix(0.15, 0.08, fan));
+      float s1 = ${f(SIGMA)} * uLook.x * b * b, s2 = haze * exp(-max(p.y, 0.0) * mix(0.15, 0.08, fan)) * (thin && !fine ? 2.0 : 1.0);
       if (own > 0.01){                                                       // torn, so that it stays steam
         vec3 q = vec3(p.x - uWind.x * uLook.w, p.y * 0.6 - 0.3 * uLook.w, p.z - uWind.y * uLook.w) * 0.115;
-        s2 *= mix(1.0, (0.45 + 2.3 * smoothstep(0.34, 0.76, textureLod(uDetail, q, 0.5).r)) * smoothstep(1.5, 4.5, t), own);   // never quite gone, or it would swallow the outline; and not right before your eyes
+        float torn = 0.45 + 2.3 * smoothstep(0.34, 0.76, textureLod(uDetail, q, 0.5).r);                    // never quite gone, or it would swallow the outline
+        s2 *= mix(1.0, mix(torn, 1.25, 0.7 * uScreen.w) * smoothstep(1.5, 4.5, t), own);                         // and not right before your eyes
       }
-      if (uScreen.w > 0.0){ float far = distance(p, uScreen.xyz); s2 *= mix(1.0, 2.2 * smoothstep(5.0, 7.5, far) * (1.0 - smoothstep(9.5, 13.0, far)), uScreen.w * fan); }      // while guests cross the beam of the railing's lamp: a curtain, on which a shadow is a figure and not a dark wedge
+      // In line with the railing's lamp a shadow is seen along its length and stands in the droplets as a figure, however deep they hang. From beside the
+      // lamp the same shadow is a slab seen from its side: a dark gap, no figure. For a viewer there the droplets gather in one thin sheet, 8 m before the
+      // lamp: on it whoever walks through the beam stands as a giant, as on a screen. The sheet belongs to the place, not to the passers-by: it does not
+      // come and go with them. Its share of each step is known exactly (lap), so it adds no grain.
+      if (uScreen.w > 0.0) s2 *= mix(1.0, 6.8 * uAureole.z * lap / max(dt, 1e-3), uScreen.w * fan);
       od = (s1 + s2) * dt * smoothstep(0.12, 1.3, t); real = s1 / (s1 + s2 + 1e-6);
       broad = (s1 + hazeBroad * s2) / (s1 + s2 + 1e-6); glow = (s1 + hazeGlow * s2) / (s1 + s2 + 1e-6);
     }
@@ -371,10 +444,10 @@ void main(){
     vec3 L = amb * ((0.4 + 0.6 * V.a) * real);                               // light from all sides, a good part of it from below: only the sky's share is shaded by the steam above.
                                                                              // The droplets between the wisps show only what a floodlight sends them: unlit they add nothing and hide nothing.
     float turn = 6.2832 * fract(rnd.b + float(i) * 0.61803), u = fract(rnd.a + float(i) * 0.75488);
-    vec3 cut = film ? vec3(0.0) : dt * ((vec3(0.0, 1.0, 2.0) + fract(rnd.g + float(i) * 0.56984)) / 3.0 - rnd.r);
+    vec3 cut = film ? vec3(0.0) : max(lap > 0.0 ? lap : dt, 0.0) * ((vec3(0.0, 1.0, 2.0) + fract(rnd.g + float(i) * 0.56984)) / 3.0 - rnd.r);
     vec2 d0 = vec2(cos(turn), sin(turn)), d1 = 0.866 * vec2(-d0.y, d0.x) - 0.5 * d0, d2 = -d0 - d1;       // a third of a turn apart
     mat3x2 glass = mat3x2(sqrt(u) * d0, sqrt(fract(u + 0.3333)) * d1, sqrt(fract(u + 0.6667)) * d2);
-    vec2 body = vec2(uVisLights.x < 0 ? 1.0 : ownShadow(uVisLights.x, p), uVisLights.y < 0 ? 1.0 : ownShadow(uVisLights.y, p));
+    vec2 body = max(vec2(uVisLights.x < 0 ? 1.0 : ownShadow(uVisLights.x, p), uVisLights.y < 0 ? 1.0 : ownShadow(uVisLights.y, p)), vec2(solid));
     vec4 live = uLiveN > 0 ? liveAll(p) : vec4(1.0);                         // the guests: looked up once per point, picked per floodlight
     vec3 seen = vec3(0.0);                                                   // floodlight that arrives, floodlight that is blocked, and the blocked share of lamps behind or beside the viewer
     if (t > r0.x && t < r0.y) beam(0, false, p, v, cut, V.g, broad, glow, body, live, glass, L, seen);
@@ -384,25 +457,45 @@ void main(){
     if (t > r4.x && t < r4.y) beam(4, true, p, v, cut, V.b, broad, glow, body, live, glass, L, seen);
     if (t > r5.x && t < r5.y) beam(5, false, p, v, cut, V.g, broad, glow, body, live, glass, L, seen);
 
-    // Moderate exaggeration: a shadow also dims the fill of the other lamps and the sky, so it reads as a dark body. Not when
-    // you look towards the lamp: there a shadow is nothing but missing light, or it would stand in the glow like smoke.
+    // Moderate exaggeration, for the shadows that the visitor stands at (seen.z): such a shadow also dims the fill of the other lamps and the sky, so it
+    // reads as a dark body. Not when you look towards the lamp, and not from far away: there a shadow is nothing but missing light, or it would stand
+    // in the glow like smoke.
     float shade = seen.z / (seen.x + seen.y + 0.12);
     L *= 1.0 - uGain.z * shade;
-    float tr = exp(-od), a = Tl * (1.0 - tr);                                // energy-conserving slice (Hillaire 2015), albedo 1
+    float tr = exp(-od), a = Tl * (1.0 - tr);                                // what this slice adds, by its own opacity (Hillaire 2015), albedo 1
     S += L * a;
     if (film && edge){ float tn = exp(-odN); Sn += L * (Tln * (1.0 - tn)); Tn *= tn; }
     float rw = a * (0.02 + dot(L, LUMA));
     repSum += rw * t; repW += rw;
     tr = exp(-od * real);
     T *= tr;
-    // Shadowed steam also holds back the glow behind it, more than its density alone would: this lets a shaft read as a
-    // dark body from the side. It acts on the glow only, never on the surfaces behind (T).
-    Tl *= tr * exp(-od * uInk * shade);
+    // The glow of the steam behind passes through steam far better than the sight of a wall does: droplets hand light on, mostly forwards.
+    // So unlit steam before lit steam is a grey veil, not a black body. Shadowed steam holds back more of that glow than its density
+    // alone would: this lets a shaft read as a dark body from the side; but never more than uDeep.z in all, or a large shadow would stand
+    // in the glow like smoke. All of this acts on the glow only, never on the surfaces behind (T).
+    float ink = min(od * uInk * shade, max(uDeep.z - inked, 0.0)); inked += ink;
+    Tl *= exp(-od * real * uDeep.x - ink);
     if (film) break;
-    if (T < 0.012){ T = 0.0; break; }
+    if (T < 0.012){ T = 0.0; if (Tl < 0.05) break; }
   }
 
   if (open){ Sn = S; Tn = T; if (repW > 2e-6) repN = repSum / repW; }
+
+  // Between the billows hangs thin vapour, too thin to show before the sky at dusk. At night it glows in the floodlights before a black sky: without it
+  // a gap between two lit plumes stands in the picture like a plume of black smoke. Summed up from the five places where the light of the air was
+  // looked up anyway: no step and no lookup more. It adds light and hides nothing.
+  if (uNight > 0.0){
+    vec3 H = vec3(0.0); float part = 1.0;
+    if (lenA > 0.02){
+      vec4 seg = clamp(vec4(min(lenA, 45.0)) - vec4(0.0, 2.5, 8.0, 20.0), vec4(0.0), vec4(2.5, 5.5, 12.0, 25.0));
+      vec3 f0 = w0 * thinAir(uEye + v * A.x), f1 = w1 * thinAir(uEye + v * (A.x + 2.5)), f2 = w2 * thinAir(uEye + v * (A.x + 8.0)), f3 = w3 * thinAir(uEye + v * (A.x + 20.0)), f4 = w4 * thinAir(uEye + v * (A.x + 45.0));
+      H = 0.5 * (seg.x * (f0 + f1) + seg.y * (f1 + f2) + seg.z * (f2 + f3) + seg.w * (f3 + f4));
+      part = clamp((tN - A.x) / lenA, 0.0, 1.0);
+    }
+    if (nB > 0) H += lenB * wB * thinAir(uEye + v * (B.x + 0.5 * lenB));
+    H *= uNight;
+    S += H * (0.4 + 0.6 * T); Sn += H * part * (0.4 + 0.6 * Tn);                 // what lies behind dense steam is hidden by it
+  }
 
   // Halo of each near lamp globe: closed form of the inverse-square light along the ray, times the steam next to the globe.
   if (lenA > 0.02) for (int g = 0; g < ${GLOBE_N}; g++){
@@ -415,13 +508,17 @@ void main(){
     vec3 add = LAMP * (uGlobe[g].w * uGain.y * pow(max(T, 0.02), clamp(tc / max(tS, 0.1), 0.0, 1.0)) * at * fade * sig);
     S += add; if (edge) Sn += add * max((atan((tN - tc) / r) + atan(tc / r)) / max(atan((tS - tc) / r) + atan(tc / r), 1e-4), 0.0);
   }
+  // Inside the round glow about a floodlight the droplets that glow also hide what lies behind them: there the sky is gold, not blue.
+  if (ball > 0.003){ T *= 1.0 - 0.5 * ball * (1.0 - exp(-3.0 * dot(S, LUMA))); Tn *= 1.0 - 0.5 * ball * (1.0 - exp(-3.0 * dot(Sn, LUMA))); }
   if (!edge){ Sn = S; Tn = T; }
   outFog = vec4(S, T);
   // Anything not finite would live on in the history. Tested on the bits, because fast maths may drop an ordinary NaN test.
-  if (any(greaterThan(floatBitsToUint(outFog + vec4(Sn, Tn)) & uvec4(0x7fffffffu), uvec4(0x7f7fffffu)))){ outFog = vec4(0.0, 0.0, 0.0, 1.0); return; }
-  outNear = vec4(Sn, Tn);
-  if (repW > 2e-6) outDist.z = repSum / repW;
-  outDist.w = edge ? repN : outDist.z;
+  if (any(greaterThan(floatBitsToUint(outFog + vec4(Sn, Tn)) & uvec4(0x7fffffffu), uvec4(0x7f7fffffu)))) outFog = vec4(0.0, 0.0, 0.0, 1.0);
+  else {
+    outNear = vec4(Sn, Tn);
+    if (repW > 2e-6) outDist.z = repSum / repW;
+    outDist.w = edge ? repN : outDist.z;
+  }
 }
 `;
 
@@ -435,7 +532,7 @@ export class Fog {
       sheet: 1,          // thin mist that lies on the water
       wisps: 1,          // banks, plumes and rags
       veil: 1,           // droplets between them: only seen in the glow around a floodlight
-      curtain: 0,        // 1 = the droplets before the railing's lamp always hang as a curtain 7 to 11 m from it (they do so by themselves while guests cross its beam)
+      screen: 1,         // the sheet of droplets 8 m before the railing's lamp, on which passers-by stand as giants for a viewer beside the beam
       height: 1,         // stretches the plumes, 1 = the last rags vanish near 6 m
       calm: 0,           // 0 = the pools steam almost everywhere, 1 = only where the hottest water flows in: mild air by day
       turbulence: 1,     // how strongly eddies curl the wisps
@@ -447,6 +544,8 @@ export class Fog {
       aureole: 1,        // round glow about a floodlight that shines through steam
       sky: [0, 0, 0],    // extra light from the sky; the shared light volume already holds the real one
       lampGain: 1,       // lamps, windows and glowing water in steam
+      nightHaze: 1,      // thin vapour between the billows that glows in the floodlights once the sky is dark
+      night: null,       // 0..1: how much of the forward glow reaches into a shadow that comes at you (0 = none, as at dusk); null = follows the sky's light as the clock gives it
     };
     this.photo = false; this.photoQuality = { scale: 1, steps: 96 };
     // Strength and colour of each floodlight in the steam. They are matched to photographs of the steam and do not follow the layout's power and colour.
@@ -471,9 +570,9 @@ export class Fog {
     this.shade = pass(SHADE, { tDensity: { value: null }, uWaterY: water, uBox: box, uH: { value: 0 }, uThick: { value: 1 }, uBig: { value: v3().fromArray(spot('wing_r') || [35, 10, -27]) }, uLow: { value: v3().fromArray(low) } });
     const shared = { uProjInv: { value: m4() }, uCamWorld: { value: m4() }, uEye: { value: v3() }, uSize: { value: v2() } };
     this.march = pass(MARCH, {
-      ...L, ...shared, tDepth: { value: null }, uBlue: { value: blue }, uVol: { value: null }, uDetail: { value: detailNoise(lo) }, uWaterY: water, uWind: wind, uPlan: { value: plan.map }, uBox: box, uRing: { value: v2().set(plan.cx, plan.R ** 2) }, uGlow: { value: Array.from({ length: SPOT_N }, v3) }, uAureole: { value: v3().set(500, 0, 0) }, uFar: { value: this.far }, uScreen: { value: v4() },
-      uSubpixel: { value: v2() }, uSeed: { value: v4() }, uSteps: { value: 32 }, uLook: { value: v4(1, 1, 0.4, 0) }, uPhase: { value: v4() }, uGain: { value: v4() }, uInk: { value: 0 }, uReachFine: { value: 26 }, uSkyAmb: { value: v3() },
-      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uVisLights: { value: v2() }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
+      ...L, ...shared, tDepth: { value: null }, uBlue: { value: blue }, uVol: { value: null }, uDetail: { value: detailNoise(lo) }, uWaterY: water, uWind: wind, uPlan: { value: plan.map }, uBox: box, uRing: { value: v2().set(plan.cx, plan.R ** 2) }, uGlow: { value: Array.from({ length: SPOT_N }, v3) }, uAureole: { value: v3().set(552, 0, 0) }, uFar: { value: this.far }, uScreen: { value: v4() },
+      uSubpixel: { value: v2() }, uSeed: { value: v4() }, uSteps: { value: 32 }, uLook: { value: v4(1, 1, 0.4, 0) }, uPhase: { value: v4() }, uGain: { value: v4() }, uInk: { value: 0 }, uDeep: { value: v4(0.75, 0.03, 0.7, 0) }, uNight: { value: 0 }, uReachFine: { value: 26 }, uSkyAmb: { value: v3() },
+      uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uVisLights: { value: v2() }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
     });
     this.filter = new FogResolve(renderer); this.resolve = this.filter.material; this.raw = this.filter.raw;
     this.scene = new THREE.Scene(); this.cam = new THREE.Camera();
@@ -508,7 +607,7 @@ export class Fog {
   }
   setSize(w, h) {
     this.w = w; this.h = h;
-    const k = this.photo ? this.photoQuality.scale : this.scale, x = Math.max(2, Math.ceil(w * k)), y = Math.max(2, Math.ceil(h * k));
+    const k = this.photo ? this.photoQuality.scale : Math.max(Math.min(this.scale, Math.sqrt(RAYS / Math.max(w * h, 1))), Math.min(this.scale, 0.26)), x = Math.max(2, Math.ceil(w * k)), y = Math.max(2, Math.ceil(h * k));
     this.march.uniforms.uSteps.value = Math.round(0.9 * (this.photo ? this.photoQuality.steps : this.steps));     // the shader counts them for 46 m
     if (x === this.raw.width && y === this.raw.height && (this.photo || x === this.filter.hist[0].width && y === this.filter.hist[0].height)) return;
     this.photo ? this.raw.setSize(x, y) : this.filter.setSize(x, y);
@@ -530,7 +629,7 @@ export class Fog {
 
   // Renews some layers of the steam volume. The set is spread over the height, so neighbours are never far apart in age.
   bake(renderer, dt) {
-    const N = this.layers, cycle = Math.max(2, Math.min(8, Math.round(0.14 / Math.max(dt, 0.008)))), todo = [];
+    const N = this.layers, cycle = Math.max(2, Math.min(N, Math.round(0.14 / Math.max(dt, 0.004)))), todo = [];      // the whole volume once in 0.14 s, at 30 pictures a second as at 180
     if (this.stale) { for (let i = 0; i < N; i++) todo.push(i); this.stale = false; }
     else { for (let i = this.layer % cycle; i < N; i += cycle) todo.push(i); this.layer++; }
     const d = this.density.uniforms, s = this.shade.uniforms;
@@ -565,9 +664,12 @@ export class Fog {
     m.uProjInv.value.copy(this.proj).invert(); m.uCamWorld.value.copy(camera.matrixWorld);
     const eye = m.uEye.value.setFromMatrixPosition(camera.matrixWorld);
     m.uHaze.value = 0.0035 * P.veil;
-    for (let i = 0; i < SPOT_N; i++) { const o = m.uToLamp.value[i], q = u.uSpotPos.value[i], x = q.x - eye.x, y = q.y - eye.y, z = q.z - eye.z, l = Math.hypot(x, y, z) || 1; o.set(x / l, y / l, z / l, m.uBeam.value[i].y > 0 ? 1 : 0); }
+    // How dark is the sky? 0 at 16:19 and before, 1 at night. The clock (evening.js) tells how much light the sky still sends, compared with 16:19; params.night overrides it.
+    const sky = this.lighting.evening?.light?.sky, dark = P.night ?? (sky ? 1 - THREE.MathUtils.smoothstep(0.3 * sky[0] + 0.6 * sky[1] + 0.1 * sky[2], 0.3, 0.8) : 0);
+    m.uDeep.value.w = 0.5 * dark; m.uNight.value = 0.008 * P.nightHaze * dark * amount;
+    for (let i = 0; i < SPOT_N; i++) { const o = m.uToLamp.value[i], q = u.uSpotPos.value[i], x = q.x - eye.x, y = q.y - eye.y, z = q.z - eye.z, l = Math.hypot(x, y, z) || 1; o.set(x / l, y / l, z / l, m.uBeam.value[i].y > 0 ? 1 : 0); m.uNear.value[i] = q.y < 5 ? THREE.MathUtils.clamp(2.2 - l / 4, 0, 1) : 0; }
     this.pickVisitorLights(eye, m.uVisLights.value, m.uBeam.value); this.pickGlobes(camera, eye, m.uGlobe.value);
-    this.frame = (this.frame + 1) % 4096; const n = this.frame, q = a => (n * a) % 1;
+    this.frame = (this.frame + 1) % 4096; const n = this.frame, q = a => (n * a) % 1; m.uAureole.value.y = n & 1; m.uAureole.value.z = P.screen;
     const spots = this.lighting.spots;
     for (let i = 0; i < SPOT_N; i++) {
       const [R, d] = this.glass[i], e = spots[i].cam.projectionMatrix.elements;
@@ -581,7 +683,7 @@ export class Fog {
     if (!this.photo) {
       if (this.fresh) this.filter.reset(); this.fresh = false;
       let quick = false; for (let i = u.uLiveN ? u.uLiveN.value : 0; i-- > 0;) if (u.uLiveInfo.value[i].x < 5) quick = true;
-      this.filter.keep.x = quick ? 7 : 12;                            // a guest who passes close to a lamp throws a shadow that flies through the steam: with a long memory it would trail
+      this.filter.keep.x = (quick ? 7 : 12) * Math.min(Math.max(1 / (60 * Math.max(dt, 0.001)), 1), 3.2);         // the memory lasts 0.2 s: on a fast screen that is more pictures than on a slow one (and never fewer than 12, or the grain would show)                            // a guest who passes close to a lamp throws a shadow that flies through the steam: with a long memory it would trail
       this.filter.render((m, t) => this.draw(renderer, m, t), { proj: this.proj, projInv: m.uProjInv.value, camera, eye, move: _move.set(this.wind.x, 0.45, this.wind.y).multiplyScalar(dt * 0.95) });
     }
     renderer.setRenderTarget(prev); renderer.autoClear = auto;
@@ -600,10 +702,8 @@ export class Fog {
     const at = id => this.layout.spots.findIndex(s => s.id === id), rail = at('fence'), hers = at('leda'), on = i => C(3 * this.lighting.spots[i].on * this.lighting.spots[i].gain, 0, 1);      // they come and go with their lamp
     if (rail >= 0 && beams[rail].y > 0) {                                                     // only where the planes of shadow are seen edge-on: close to the lamp and in line with it
       const l = u.uSpotPos.value[rail], d = u.uSpotDir.value[rail], n = Math.hypot(d.x, d.z) || 1, x = eye.x - l.x, z = eye.z - l.z, off = Math.abs(x * d.z - z * d.x) / n, away = Math.hypot(x, z);
-      // Guests who cross the beam close to the lamp throw giants into the steam: for somebody who stands near the lamp a curtain of droplets hangs where they fall.
-      let cast = 0; for (let k = u.uLiveN ? u.uLiveN.value : 0; k-- > 0;) if (Math.floor(u.uLiveOf.value[k].x) === rail) cast = Math.max(cast, u.uLiveInfo.value[k].z * C(2.5 - u.uLiveInfo.value[k].x / 3, 0, 1));
-      const line = C(1.7 - off / 0.4, 0, 1) * C(2 - away / 3, 0, 1), wide = cast * C(1.6 - off / 3, 0, 1) * C(2 - away / 6, 0, 1);
-      f.set(d.x, d.y, d.z, Math.max(line, wide) * on(rail)); m.uScreen.value.set(l.x, l.y, l.z, Math.max(cast, this.params.curtain) * C(4 * Math.max(line, wide), 0, 1));      // seen from beside the lamp a shadow in deep steam is a dark wedge; on a curtain it is a figure
+      const line = C(1.7 - off / 0.4, 0, 1) * C(2 - away / 3, 0, 1), wide = C(2.4 - off / 3, 0, 1) * C((7.0 - away) / 1.5, 0, 1);      // in line with the lamp and close to it; anywhere on the deck within 7 m of it (inside the sheet, which hangs 7.3 m from the lamp)
+      f.set(d.x, d.y, d.z, Math.max(line, wide) * on(rail)); m.uScreen.value.set(l.x, l.y, l.z, wide > line ? 1 - line / wide : 0);      // beside the beam the droplets hang as a sheet (see the march); it depends on where the visitor stands, never on who walks by
     }
     if (hers >= 0 && beams[hers].y > 0) {
       const l = u.uSpotPos.value[hers], d = u.uSpotDir.value[hers], x = eye.x - l.x, y = eye.y - l.y, z = eye.z - l.z, r = Math.hypot(x, z) || 1, n = Math.hypot(x, y, z) || 1;

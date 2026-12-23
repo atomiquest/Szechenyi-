@@ -53,33 +53,40 @@ float fogSceneDist(float depth, vec2 uv, mat4 projInv){
 vec4 fogCell(vec4 F, vec4 a, float d, out float trust){
   vec3 z = fogSpan(a); float dF = min(z.x, ${f(FOG_FAR)}), dN = min(z.y, dF), rel = min(abs(d - dF), abs(d - dN)) / (d + 0.3);
   trust = 1.0 / (1.0 + 900.0 * rel * rel) + 0.0004;
-  if (d >= dF) return F;
-  vec4 N = fogNear(F, a);
-  if (d <= dN){                            // evenly filled up to the nearest surface
-    float o = 1.0 - N.a, t = pow(clamp(N.a, 1e-4, 1.0), d / max(dN, 0.01));
-    return vec4(N.rgb * (o > 1e-3 ? (1.0 - t) / o : d / max(dN, 0.01)), t);
+  vec4 c = F;                              // one way out, at the end (Direct3D's compiler asks for that)
+  if (d < dF){
+    vec4 N = fogNear(F, a);
+    if (d <= dN){                          // evenly filled up to the nearest surface
+      float o = 1.0 - N.a, t = pow(clamp(N.a, 1e-4, 1.0), d / max(dN, 0.01));
+      c = vec4(N.rgb * (o > 1e-3 ? (1.0 - t) / o : d / max(dN, 0.01)), t);
+    } else {
+      float s = (d - dN) / max(dF - dN, 0.01); s = s < z.z ? 0.5 * s / z.z : 1.0 - 0.5 * (1.0 - s) / (1.0 - z.z);     // half of the light lies on either side of its centre
+      float Tm = clamp(F.a / max(N.a, 1e-4), 1e-4, 1.0), o = 1.0 - Tm, t = pow(Tm, s);
+      c = vec4(N.rgb + (F.rgb - N.rgb) * (o > 1e-3 ? (1.0 - t) / o : s), N.a * t);
+    }
   }
-  float s = (d - dN) / max(dF - dN, 0.01); s = s < z.z ? 0.5 * s / z.z : 1.0 - 0.5 * (1.0 - s) / (1.0 - z.z);     // half of the light lies on either side of its centre
-  float Tm = clamp(F.a / max(N.a, 1e-4), 1e-4, 1.0), o = 1.0 - Tm, t = pow(Tm, s);
-  return vec4(N.rgb + (F.rgb - N.rgb) * (o > 1e-3 ? (1.0 - t) / o : s), N.a * t);
+  return c;
 }
 vec4 fogUpsample(sampler2D fogTex, FOG_AUX fogAux, float sceneDist, vec2 uv){
   ivec2 size = textureSize(fogTex, 0);
   float d = min(sceneDist, ${f(FOG_FAR)});
-  vec4 mid = FOG_READ(fogAux, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1));
-  if (mid.x > 0.0 && abs(min(mid.x, ${f(FOG_FAR)}) - d) < 0.12 * d + 0.05) return textureLod(fogTex, uv, 0.0);   // no edge near: one filtered read
-  vec2 p = uv * vec2(size) - 0.5, fr = fract(p);
-  ivec2 b = ivec2(floor(p));
-  vec4 sum = vec4(0.0);
-  float wSum = 0.0;
-  for (int k = 0; k < 4; k++){
-    ivec2 o = ivec2(k & 1, k >> 1), q = clamp(b + o, ivec2(0), size - 1);
-    float trust;
-    vec4 c = fogCell(texelFetch(fogTex, q, 0), FOG_READ(fogAux, q), d, trust);
-    float w = ((o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y) + 0.01) * trust;
-    sum += c * w; wSum += w;
+  vec4 mid = FOG_READ(fogAux, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1)), fog = vec4(0.0, 0.0, 0.0, 1.0);
+  if (mid.x > 0.0 && abs(min(mid.x, ${f(FOG_FAR)}) - d) < 0.12 * d + 0.05) fog = textureLod(fogTex, uv, 0.0);   // no edge near: one filtered read
+  else {
+    vec2 p = uv * vec2(size) - 0.5, fr = fract(p);
+    ivec2 b = ivec2(floor(p));
+    vec4 sum = vec4(0.0);
+    float wSum = 0.0;
+    for (int k = 0; k < 4; k++){
+      ivec2 o = ivec2(k & 1, k >> 1), q = clamp(b + o, ivec2(0), size - 1);
+      float trust = 0.0;
+      vec4 c = fogCell(texelFetch(fogTex, q, 0), FOG_READ(fogAux, q), d, trust);
+      float w = ((o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y) + 0.01) * trust;
+      sum += c * w; wSum += w;
+    }
+    fog = sum / wSum;
   }
-  return sum / wSum;
+  return fog;
 }
 #endif
 `;
@@ -121,7 +128,7 @@ vec2 before(vec3 v, float t, out bool ok){
 }
 void recall(ivec2 q, float d, float w, inout vec4 sum, inout float n, inout float all){
   q = clamp(q, ivec2(0), ivec2(uSize) - 1);
-  vec4 F = texelFetch(tHist, q, 0), a = FOG_READ(tHistAux, q); vec2 c = texelFetch(tHistCount, q, 0).xy; float fit;
+  vec4 F = texelFetch(tHist, q, 0), a = FOG_READ(tHistAux, q); vec2 c = texelFetch(tHistCount, q, 0).xy; float fit = 0.0;
   bool near = nearer(fogSpan(a).xy, d, fit); w *= fit;
   sum += enc(near ? fogNear(F, a) : F) * w; n += (near ? c.y : c.x) * w; all += w;
 }
@@ -139,7 +146,7 @@ vec4 past(vec2 g, float d, out float n, out float all){
 }
 // Adds one cell to mean and spread of both layers. a: its distances, shine: weight of its light.
 void look(ivec2 q, vec2 z, bool edge, float w, inout vec4 m1, inout vec4 m2, inout float wm, inout vec4 k1, inout vec4 k2, inout float wk, out vec4 a, out float shine){
-  q = clamp(q, ivec2(0), ivec2(uSize) - 1); float fit;
+  q = clamp(q, ivec2(0), ivec2(uSize) - 1); float fit = 0.0;
   a = texelFetch(tDist, q, 0); vec4 f = texelFetch(tFar, q, 0), n = f; if (a.y < 0.98 * a.x) n = texelFetch(tNear, q, 0);
   shine = 1.02 - f.a; f = enc(f); n = enc(n);
   vec4 c = nearer(a.xy, z.x, fit) ? n : f; fit = (fit * fit + 0.003) * w; m1 += c * fit; m2 += c * c * fit; wm += fit;
@@ -154,11 +161,11 @@ vec4 blend(vec4 c, vec4 m, vec4 sd, vec4 h, float loose, float keep, inout float
 }
 void main(){
   ivec2 px = ivec2(gl_FragCoord.xy);
-  vec4 F = enc(texelFetch(tFar, px, 0)), N = enc(texelFetch(tNear, px, 0)), D = texelFetch(tDist, px, 0), a;
+  vec4 F = enc(texelFetch(tFar, px, 0)), N = enc(texelFetch(tNear, px, 0)), D = texelFetch(tDist, px, 0), a = vec4(0.0);
   vec2 z = min(D.xy, FAR); bool edge = z.y < 0.98 * z.x;
   // Mean and spread of the new picture around this cell, for each layer on its own. The march spreads its noise so evenly over neighbouring
   // cells (blue noise) that this small blur already removes most of it.
-  vec4 m1 = vec4(0.0), m2 = vec4(0.0), k1 = vec4(0.0), k2 = vec4(0.0); float wm = 0.0, wk = 0.0, lo = z.y, hi = z.x, s; vec3 rep = vec3(0.0);
+  vec4 m1 = vec4(0.0), m2 = vec4(0.0), k1 = vec4(0.0), k2 = vec4(0.0); float wm = 0.0, wk = 0.0, lo = z.y, hi = z.x, s = 0.0; vec3 rep = vec3(0.0);
   for (int k = 0; k < 9; k++){
     look(px + ivec2(k % 3 - 1, k / 3 - 1), z, edge, 1.0, m1, m2, wm, k1, k2, wk, a, s);
     lo = min(lo, min(a.y, FAR)); hi = max(hi, min(a.x, FAR)); rep += vec3(a.zw * s, s);
@@ -171,7 +178,7 @@ void main(){
   float n = 0.0, nN = 0.0, all = 0.0, keep = 0.0, loose = uKeep.w; bool ok = false; vec4 h = vec4(0.0), hN = vec4(0.0);
   if (uMode == 1){
     vec4 vp = uProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); vec3 v = normalize(mat3(uCamWorld) * (vp.xyz / vp.w));
-    bool o1, o2; float t = min(rep.x, z.x); vec2 g = before(v, t, ok);
+    bool o1 = false, o2 = false; float t = min(rep.x, z.x); vec2 g = before(v, t, ok);
     keep = min(uKeep.x, uKeep.y / max(length(before(v, 0.6 * t, o1) - before(v, 1.5 * t, o2)), 1e-3));
     loose = mix(uKeep.z, uKeep.w, clamp(length(g - vec2(px)) * 0.4, 0.0, 1.0));
     if (ok) h = past(g, min(length(uEye + v * z.x - uPrevEye), FAR), n, all);

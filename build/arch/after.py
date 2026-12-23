@@ -12,11 +12,16 @@ What it does, and where the numbers come from:
   cascade     the balustrade runs into the lamps' piers at both ends (his photograph)
   lamps       their sixteen stone pedestals get the profile of the real ones (his photograph)
   cascade     flat mouldings with sharp arrises instead of round ones, balusters with the belly above; terrace: its balusters are square pillars
-  leisure     no stone piers beside the corner stairs of the leisure pool (scan, aerial picture)"""
+  leisure     no stone piers beside the corner stairs of the leisure pool (scan, aerial picture)
+  one plane   two faces of two materials in one plane flicker (the page shifts the picture by a part of a pixel every frame): the hidden one is cut away (oneplane.py),
+              the rims of the hidden step slabs no longer stand before the terrace wall, the gutter grates lie 8 mm over their granite, the pier at the end of the
+              cascade stands 11 mm over the handrail. New corners get their light map place from the face they lie in. PLAIN=1 leaves this step out (to compare:
+              holes.py BEFORE AFTER looks for holes from the eye places, coplanar.py --raw FILE lists what is left)"""
 import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 import json, os, struct, sys, math, numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 W_ = ROOT+'/'; SRC = W_+'build/bake/arch_raw_before4.glb'; OUT = W_+'build/bake/arch_raw.glb'
 T_ = {5126: np.float32, 5125: np.uint32, 5123: np.uint16}; NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3}
 
@@ -317,7 +322,7 @@ def cascade_profiles(prims):
 # In reference pictures the balustrade runs into the lamp's pier at the same height, and the pier is hardly wider than the balustrade. Ours was a pedestal of 0.66 m that stood in front of it.
 PIER = (11.94, -9.13, .265)                            # middle (mirrored at -x) and half width; its front lies in line with the wall below the balusters, its steps meet those of handrail and sill
 def cascade_ends(prims):
-    OLD = np.array([(.07, -.02), (.07, .16), (.05, .20), (.02, .23), (0, .27), (0, .92), (.015, .93), (.03, .97), (.07, 1.0), (.08, 1.04), (.08, 1.10), (.06, 1.12)]); NEW = np.array([(0, -.03), (.002, .493), (.036, .497), (.036, .602), (-.035, .608), (-.035, .962), (.004, .966), (.004, 1.008), (.022, 1.012), (.022, 1.061), (.040, 1.066), (.040, 1.124)]); n = 0; px, pz, a1 = PIER
+    OLD = np.array([(.07, -.02), (.07, .16), (.05, .20), (.02, .23), (0, .27), (0, .92), (.015, .93), (.03, .97), (.07, 1.0), (.08, 1.04), (.08, 1.10), (.06, 1.12)]); NEW = np.array([(0, -.03), (.002, .493), (.036, .497), (.036, .602), (-.035, .608), (-.035, .962), (.004, .966), (.004, 1.008), (.022, 1.012), (.022, 1.061), (.040, 1.066), (.040, 1.136)]); n = 0; px, pz, a1 = PIER      # top: 11 mm above the ridge of the handrail that ends inside (it lay in one plane with it)
     for p in prims:
         if p.node != 'cascade': continue
         P0 = p.P.astype('f8').copy(); N0 = p.N.astype('f8').copy(); sg = np.sign(P0[:, 0]); x, y, z = np.abs(P0[:, 0]), P0[:, 1], P0[:, 2]; X, Y_, Z = x.copy(), y.copy(), z.copy(); lab = p.parts()
@@ -328,7 +333,7 @@ def cascade_ends(prims):
             if slab or x[q].min() > 11.68 and abs((x[q].min()+x[q].max())/2-12.12) < .4 and p.mat == 'stone_light' and not (x[q].min() > 12.2 and y[q].max()-y[q].min() < .06):       # the pedestal and its panels
                 u, w = x[q]-12.12, z[q]+9.02; m = np.maximum(np.abs(u), np.abs(w))
                 if y[q].min() < 0:                                              # body: the nearest point of the old profile, corner stays corner
-                    i = np.argmin(np.hypot((m-.33)[:, None]-OLD[None, :, 0], y[q][:, None]-OLD[None, :, 1]), axis=1); inside = m < .32; f = np.where(inside, a1/.33, (a1+NEW[i, 0])/np.maximum(m, 1e-6)); X[q], Z[q], Y_[q] = px+u*f, pz+w*f, np.where(inside, 1.125, NEW[i, 1])
+                    i = np.argmin(np.hypot((m-.33)[:, None]-OLD[None, :, 0], y[q][:, None]-OLD[None, :, 1]), axis=1); inside = m < .32; f = np.where(inside, a1/.33, (a1+NEW[i, 0])/np.maximum(m, 1e-6)); X[q], Z[q], Y_[q] = px+u*f, pz+w*f, np.where(inside, 1.137, NEW[i, 1])
                 else:                                                           # panels: they sit on the narrower die
                     side = np.abs(u).mean() > np.abs(w).mean(); o, s = (u, w) if side else (w, u); so = np.sign(o.mean()); o1 = so*(np.abs(o)-.33+a1-.035); s1 = s*(a1-.12)/.23; Y_[q] = .665+(y[q]-.36)*(.915-.665)/.47; X[q], Z[q] = (px+o1, pz+s1) if side else (px+s1, pz+o1)
             else: X[q] = np.minimum(x[q], 12.2 if p.mat == 'tile_dark' else px+.23)                                # rails and wall end inside the pier
@@ -378,6 +383,54 @@ def lamp_pedestals(prims):
             q = lab == k; u, v = P0[q, 0]-c[0], P0[q, 2]-c[2]; side = np.abs(u).mean() > np.abs(v).mean(); o, t = (u, v) if side else (v, u); o1 = np.sign(o.mean())*(LAMP_NEW[4, 0]+(np.abs(o)-.30)*.75); t1 = t*.77; p.P[q, 0], p.P[q, 2] = (c[0]+o1, c[2]+t1) if side else (c[0]+t1, c[2]+o1); p.P[q, 1] = .46+(P0[q, 1]-.36)*.675; moved |= q
     renormal(p, moved, P0, N0); print('  lamps stand on', at); return int(moved.sum())
 
+# ================================================================== two faces in one plane; rims of hidden slabs
+# The picture is shifted by a part of a pixel in every frame, so two faces in one plane take turns pixel by pixel: the visitor saw the base of the deck terrace flicker
+# between grey blocks and pale stone (sec_fr.py builds the wall of the terrace and the plinth of its balustrade in one plane). oneplane.py cuts the hidden one away,
+# everywhere in the building; build/arch/coplanar.py lists such pairs. Two things it cannot do come first.
+def grates(prims):
+    """The bars of the gutter grates lie 3 mm over their granite plates; the pack rounds to 2.2 mm. Their tops go up to 8 mm (the bars are boxes, their sides grow)."""
+    p = next(q for q in prims if q.node == 'ground' and q.mat == 'iron_black'); k = np.abs(p.P[:, 1]-.055) < .0006; p.P[k, 1] = .060; return int(k.sum())
+
+def terrace_rims(prims):
+    """sec_fr.py lays every step of the flights at the deck terrace as a slab under the whole terrace (it fills the ring that a step is). The slabs are hidden by the floor,
+    but along the terrace wall their rims reach 2 cm out of the wall's face: two thin bright lines along its base, at y 0.125 and 0.25. Where an upright face stands right
+    behind a slab's edge and looks outward (a ray from 6 cm outside, 5 cm above the slab, meets its front within 10.5 cm), the slab is cut back to 5 cm behind its edge:
+    nothing that is hidden stands before the face that hides it. Only the large slabs (above 20 m2) at the three step heights are touched, and a wall that a tread
+    runs against (it looks towards the tread) does not count. Everywhere else the slabs stay as they are: at the side flights (x 25.55 and -24.55, z 25.3 to 26.4)
+    the top riser is missing, and the slab below the floor is what one sees in the slot."""
+    import oneplane, shapely, shapely.geometry as sg
+    from shapely.ops import unary_union
+    from embreex import rtcore_scene as rtcs; from embreex.mesh_construction import TriangleMesh
+    a = next(p for p in prims if p.node == 'balustrade_terrace' and p.mat == 'stone_light'); F = {}; mine = {}
+    T = a.P[a.I].astype('f8'); n = np.cross(T[:, 1]-T[:, 0], T[:, 2]-T[:, 0]); k = np.nonzero((n[:, 1] > 1e-9) & (np.ptp(T[:, :, 1], axis=1) < 2e-4) & (T[:, 0, 1] > .05) & (T[:, 0, 1] < .48) & (np.abs(n[:, 1]) > .999*np.linalg.norm(n, axis=1)))[0]
+    for t in k:
+        y = round(float(T[t, 0, 1])*200)/200
+        if y in (.125, .25, .375): F.setdefault(y, []).append(sg.Polygon(T[t][:, [0, 2]]).buffer(2e-4)); mine.setdefault(y, []).append(int(t))
+    S = rtcs.EmbreeScene(); mesh = TriangleMesh(S, np.ascontiguousarray(np.concatenate([p.P[p.I] for p in prims]), np.float32)); plan = {}; shut = 0; length = 0.      # the only scene of this process (a second one gives wrong answers)
+    for y in sorted(mine):
+        U = unary_union(F[y]); B = []
+        for g in getattr(U, 'geoms', [U]):
+            if g.area < 20.: continue
+            g = sg.polygon.orient(g)
+            for ring in [g.exterior]+list(g.interiors):                      # the outside lies to the right of the way round
+                c = np.array(ring.coords); d = np.linalg.norm(np.diff(c, axis=0), axis=1); m = np.maximum(np.ceil(d/.1), 1).astype(int)
+                for i in range(len(d)):
+                    if d[i] < 1e-6: continue
+                    e = (c[i+1]-c[i])/d[i]; o = np.array([e[1], -e[0]]); q = c[i]+np.outer((np.arange(m[i])+.5)/m[i], c[i+1]-c[i]); B += [(x, z, o[0], o[1]) for x, z in q]
+        if not B: continue
+        B = np.array(B); org = np.stack([B[:, 0]+B[:, 2]*.06, np.full(len(B), y+.05), B[:, 1]+B[:, 3]*.06], 1).astype(np.float32); dr = np.stack([-B[:, 2], np.zeros(len(B)), -B[:, 3]], 1).astype(np.float32)
+        r = S.run(org, dr, dists=np.full(len(B), .105, np.float32), query='INTERSECT', output=1); Ng = np.asarray(r['Ng']).astype('f8'); hit = (np.asarray(r['primID']) >= 0) & (Ng[:, 0]*B[:, 2]+Ng[:, 2]*B[:, 3] > .7*np.linalg.norm(Ng, axis=1))       # an upright face that looks outward
+        if not hit.any(): continue
+        shut += int(hit.sum()); length += hit.sum()*.1; trim = unary_union(shapely.buffer(shapely.points(B[hit, :2]), .08)).intersection(U.boundary.buffer(.05)); keep = U.difference(trim)
+        for t in mine[y]: plan[t] = keep
+    A_, I, n, m, area = oneplane.remove(dict(P=a.P, N=a.N, U=a.U, L=a.L), a.I, plan, .001); a.P, a.N, a.U, a.L, a.I = A_['P'], A_['N'], A_['U'], A_['L'], I; a.cut = getattr(a, 'cut', 0)+n
+    print('  rims of the hidden slabs under the terrace: about %.0f m of edge with a wall behind it, %d faces cut, %d new ones, %.2f m2 taken away' % (length, n, m, area)); return area
+
+def one_plane(prims):
+    import oneplane
+    import coplanar; W = os.path.dirname(os.path.abspath(__file__))+'/'; E = coplanar.eyes(json.load(open(W+'../layout_v4.json')), json.load(open(W+'colliders_before4.json')))     # where the visitor's eye can be
+    print('  grates: %d corners raised' % grates(prims)); terrace_rims(prims); return oneplane.building(prims, eyes=E)
+
 # ================================================================== what the walker bumps into
 LAMPS4 = [(x, z) for x in (24.9, -24.9) for z in (-5.35, 5.35)]        # the four twin lamps on the inner banks of the half pools; their stone feet are props ('lamp_base')
 def colliders(src, out):
@@ -399,14 +452,14 @@ def check(P, Q):
         if p.I.max() >= len(p.P): bad.append(w+' index')
         l = np.linalg.norm(p.N, axis=1)
         if np.abs(l-1).max() > .02 and np.abs(l-1).max() > np.abs(np.linalg.norm(q.N, axis=1)-1).max()+1e-3: bad.append('%s normals %d' % (w, (np.abs(l-1) > .02).sum()))
-        if len(p.I) < len(q.I): bad.append(w+' triangles lost')
+        if len(p.I) < len(q.I)-getattr(p, 'cut', 0): bad.append(w+' triangles lost')
     print('check: %d triangles,' % t, 'all good' if not bad else bad); return not bad
 
 if __name__ == '__main__':
     out = next((a for a in sys.argv[1:] if a.endswith('.glb')), OUT); g = Glb(SRC); PR = g.prims()
     for side in (1, -1): print('pedestal %+d: %d vertices moved' % (side, pedestal(PR, side)))
     for side in (1, -1): print('dome %+d: %d vertices moved' % (side, dome(PR, side)))
-    print('cascade, mouldings and balusters: %d vertices moved' % cascade_profiles(PR)); print('ends of the cascade: %d vertices moved' % cascade_ends(PR)); print('lamp pedestals: %d vertices moved' % lamp_pedestals(PR)); print('terrace balusters: %d vertices moved' % terrace_balusters(PR)); print('piers of the leisure pool: %d vertices moved' % leisure_piers(PR))
+    print('cascade, mouldings and balusters: %d vertices moved' % cascade_profiles(PR)); print('ends of the cascade: %d vertices moved' % cascade_ends(PR)); print('lamp pedestals: %d vertices moved' % lamp_pedestals(PR)); print('terrace balusters: %d vertices moved' % terrace_balusters(PR)); print('piers of the leisure pool: %d vertices moved' % leisure_piers(PR)); print('faces in one plane: %.1f m2 taken away' % (0 if os.environ.get('PLAIN') else one_plane(PR)))       # PLAIN=1: without that step, to compare (build/arch/holes.py)
     if not check(PR, Glb(SRC).prims()): sys.exit('nothing written')
     g.save(out); print('->', out); HERE = os.path.dirname(os.path.abspath(__file__))+'/'
     colliders(HERE+'colliders_before4.json', HERE+'colliders.json' if out == OUT else out[:-4]+'_colliders.json')

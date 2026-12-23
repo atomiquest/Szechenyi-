@@ -14,8 +14,7 @@ import { drawPoolMap } from './poolmap.js';
 import { Walker } from './controls.js';
 import { Sound } from './audio.js';
 import { UI } from './ui.js';
-import { VIEWS, BATHERS, EXTRA, SCANS, LIGHTMAPS } from './scene_data.js';
-import { buildPeople } from './people.js';
+import { VIEWS, BATHERS, EXTRA, SCANS, LIGHTMAPS, ALONE } from './scene_data.js';
 import { Evening } from './evening.js';
 
 const Q = new URLSearchParams(location.search), TEST = Q.has('test') || !!globalThis.BATH_TEST;
@@ -60,9 +59,11 @@ const ui = new UI({
   onPhoto: () => togglePhoto(), onSave: () => savePhoto(), onNightfall: () => nightfall(),
 });
 
+let reshoot = 0;
 function setParam(name, v) {
-  const m = /^spot(\d)$/.exec(name);
-  if (m) { state.spots[+m[1]] = v; lighting.spots[+m[1]].on = v ? 1 : 0; lighting.updateSpots(); fog.reset(); post.touch(); return; }
+  const m = /^spot(\d)$/.exec(name), shooting = photo?.active && name !== 'sound' && name !== 'sensitivity' && name !== 'invertY';
+  const again = () => { if (!shooting) return; photo.stop(); clearTimeout(reshoot); if (name !== 'quality' && name !== 'rays') reshoot = setTimeout(() => { if (running && !photo.active) photo.start(); }, 300); };      // a photo that is being exposed shows the state it was started in: it starts anew, once the slider rests
+  if (m) { state.spots[+m[1]] = v; lighting.spots[+m[1]].on = v ? 1 : 0; lighting.updateSpots(); fog.reset(); post.touch(); again(); return; }
   state[name] = v; post?.touch();
   if (name === 'beams') { lighting.spots.forEach((s, i) => { s.gain = v * evening.spots[i]; }); lighting.updateSpots(); }
   if (name === 'clock') evening.set(v);
@@ -71,11 +72,12 @@ function setParam(name, v) {
   if (name === 'rays') setRays(v);
   if (name === 'sound') sound?.setMuted(!v);
   if (name === 'sensitivity' || name === 'invertY') { walker[name] = v; try { localStorage.setItem('bath-mouse', JSON.stringify({ sensitivity: state.sensitivity, invertY: state.invertY })); } catch { /* private window */ } }
+  again();
 }
 
 let placed = null;                                // phones: which place was chosen, as long as the visitor has not moved
 function goTo(i, instant = false) {
-  const v = VIEWS[i], tall = coarse && innerWidth < innerHeight, u = tall && v.tall || {}; walker.teleport({ pos: u.pos || v.pos, look: u.look || v.look, zoom: u.zoom || 0, water: v.water ?? false }); if (coarse) placed = { i, tall, at: walker.position.clone(), yaw: walker.tYaw }; reflection.valid = false; fog.reset(); post.resetHistory(); rt?.reset(); ui.caption(v.text);
+  const v = VIEWS[i], tall = coarse && innerWidth < innerHeight, u = tall && v.tall || {}; walker.teleport({ pos: u.pos || v.pos, look: u.look || v.look, zoom: u.zoom || 0, water: v.water ?? false }); if (coarse) placed = { i, tall, at: walker.position.clone(), yaw: walker.tYaw }; if (phone?.settle()) stale = true; reflection.valid = false; fog.reset(); post.resetHistory(); rt?.reset(); ui.caption(v.text);
 }
 
 const PEOPLE_NEAR = { low: 7, medium: 10, high: 15, max: 20 };      // metres within which people are drawn with every detail
@@ -98,7 +100,8 @@ function resize() {
   fog.setQuality(phone ? phone.steam(L) : { steps: L.steps * (0.4 + 0.6 * scaleAuto) });                         // 0.7 of the steps at half size
   reflection.every = phone ? phone.every : state.quality === 'low' || scaleAuto < 0.8 ? 2 : 1;
   camera.aspect = w / h; fovBase = w < h ? 76 : 62; camera.fov = zoomed(); camera.updateProjectionMatrix();
-  post.setSize(W, H, cw, ch); fog.setSize(W, H); reflection.setSize(W, H); rt?.setSize(W, H);
+  const [sw, sh] = phone ? phone.steady(L, cw, ch) : [W, H];      // phones: steam and mirror image keep their size when the picture changes its own, see phone.js
+  post.setSize(W, H, cw, ch); fog.setSize(sw, sh); reflection.setSize(sw, sh); rt?.setSize(W, H);
   if (placed && placed.tall !== w < h) { const p = placed; placed = null; if (p.at.distanceTo(walker.position) < 0.05 && Math.abs(p.yaw - walker.tYaw) < 0.02) goTo(p.i); }      // the phone was turned: the same place, composed for the other format
 }
 
@@ -118,7 +121,7 @@ async function setRays(level) {
   try { await loadRT(); if (state.rays === level) await rt.setQuality(level); } catch (e) { console.warn('ray tracing:', e); }
 }
 async function togglePhoto() {
-  if (photo?.active) { photo.stop(); return; } if (!running && !TEST) return;
+  clearTimeout(reshoot); if (photo?.active) { photo.stop(); return; } if (!running && !TEST) return;
   try { await loadRT(); photo.start(); } catch (e) { console.warn('photo mode:', e); }
 }
 // The finished picture as a file: through the page host's own download function where there is one, else as an ordinary download.
@@ -138,7 +141,8 @@ let scaleLive = 1;
 const photoDraw = {
   size: () => [post.w, post.h],
   begin() { scaleLive = scaleAuto; scaleAuto = 1; resize(); walker.frozen = true; walker.disengage?.(); ui.photo?.(0, photo.target); },
-  end() { scaleAuto = scaleLive; stale = true; walker.frozen = false; walker.engage?.(); ui.photo?.(null); reflection.valid = false; fog.reset(); post.touch(); meter.n = meter.t = 0; meter.wait = 2; },
+  end() { scaleAuto = scaleLive; stale = true; walker.frozen = false; if (ui.panel?.hidden !== false) walker.engage?.(); ui.photo?.(null);      // while the panel is open the mouse belongs to its sliders
+    reflection.valid = false; fog.reset(); post.touch(); meter.n = meter.t = 0; meter.wait = 2; },
   mirror() { reflection.valid = false; reflection.render(renderer, scene, camera, hidden, true); },
   scene() { renderer.setRenderTarget(post.sceneTarget); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); },
   fog() { fog.render(renderer, { depthTexture: post.sceneTarget.depthTexture, camera, time, dt: 0, density: state.density, wind: [-0.2 * state.wind, 0.1 * state.wind] }); },
@@ -176,7 +180,7 @@ async function boot() {
   fog = new Fog(renderer, lighting, layout, { noise3d: n3, noiseHi: nh, blueNoise: blue });
   post = new Post(renderer, { blueNoise: blue });
   const people = Object.values(BATHERS).flat().map(([x, z, , , , room = 1.15]) => [x, z, room]);     // one keeps a polite distance, in a crowd less
-  walker = new Walker(camera, canvas, layout, colliders && { ...colliders, circles: [...(colliders.circles || []), ...people] }); sound = new Sound(layout); ui.bindWalker(walker);
+  walker = new Walker(camera, canvas, layout, colliders && { ...colliders, circles: [...(colliders.circles || []), ...people], things: EXTRA }); sound = new Sound(layout, { alone: ALONE }); ui.bindWalker(walker);      // things: furniture and plants get their colliders from the table FOOT in controls.js
   walker.sensitivity = state.sensitivity; walker.invertY = state.invertY;
   walker.on('step', s => sound.step?.(s)); walker.on('enterWater', p => sound.splash?.(p)); walker.on('leaveWater', e => { if (!e?.silent) post.wetLens(1); sound.splash(e); }); walker.on('splash', e => sound.splash(e));
   applyQuality();
@@ -187,7 +191,7 @@ async function boot() {
   const blank = blankEnvironment(); scene.environment = blank.texture; scene.environmentIntensity = 0.55;
   mark('compile'); await precompile().catch(e => console.warn(e)); blank.dispose(); mark('compiled');
   bake(); mark('baked');
-  evening = new Evening({ renderer, scene, lighting, layout, world, water, fog, post, loader, beams: () => state.beams, environment: () => env?.texture, unseen: () => [fountains.object, markers, ...(phone?.bare(reflection.lods) || [])], mapSize: strong || coarse ? undefined : 2048, cut, hear: (...a) => sound?.lamp?.(...a) }); ui.bindEvening(evening);
+  evening = new Evening({ renderer, scene, lighting, layout, world, water, fog, post, loader, beams: () => state.beams, environment: () => env?.texture, unseen: () => [fountains.object, markers, ...(phone?.bare(reflection.lods, [folk?.group, crowd?.group]) || [])], mapSize: strong || coarse ? undefined : 2048, cut, hear: (...a) => sound?.lamp?.(...a) }); ui.bindEvening(evening);
   const at = /^(\d\d?):(\d\d)$/.exec(Q.get('time') || ''); if (at) evening.set(+at[1] * 60 + +at[2]);      // ?time=15:40 opens the page at another time of day
   if (!TEST) {                                      // one hidden picture with everything in view: drivers finish pipelines and uploads at the first draw
     const all = []; scene.traverse(o => { if (o.isMesh && o.frustumCulled) { o.frustumCulled = false; all.push(o); } });
@@ -211,10 +215,12 @@ async function later(rays) {
   };
   const add = async load => { const g = await load?.({ attach: false }); if (g) { await show(g); if (phone) { phone.learn(g); if (load === world.things) reflection.simplify(g).catch(() => {}); } } };
   const guests = async () => {
-    const p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] }); p.update(camera, 0); p.group.updateMatrixWorld(true);
+    if (ALONE) return;                             // the visitor has the courtyard to himself: the guests' files are not even asked for
+    const { buildPeople } = await import('./people.js'), p = await buildPeople(loader, lighting, BATHERS, layout.water_y, { near: PEOPLE_NEAR[state.quality] }); p.update(camera, 0); p.group.updateMatrixWorld(true);
     await show(p.group, scene); folk = p; if (window.APP) window.APP.folk = p; water.setBodies?.(BODY.map(([x, z, turn]) => [x, z, 0.2, 0.75, turn]));
   };
   const walkers = async () => {                    // they share the pictures of the others
+    if (ALONE) return;
     const { buildWalkers } = await import('./walkers.js'), w = await buildWalkers({ loader, lighting, layout, folk, water, fountains, visitor: walker, hear: (...a) => sound?.other?.(...a), near: PEOPLE_NEAR[state.quality], time }); w.update({ camera });
     await renderer.compileAsync(w.silScene, w.silCam).catch(() => {}); await show(w.group, scene); w.start(time); crowd = w; if (window.APP) window.APP.crowd = w;
   };
@@ -277,13 +283,13 @@ function frame(dt, force) {
   rippleT += dt;
   if (rippleT > 0.16) { rippleT = 0;
     if (walker.inWater && walker.moving > 0.1) water.addRipple(camera.position.x, camera.position.z, 0.5);
-    const all = BODY[(Math.random() * BODY.length) | 0]; water.addRipple(all[0], all[1], 0.12 + Math.random() * 0.15); }
+    if (BODY.length) { const all = BODY[(Math.random() * BODY.length) | 0]; water.addRipple(all[0], all[1], 0.12 + Math.random() * 0.15); } }
   water.update({ time, dt, camera, steam: fog.fresh ? null : fog.texture }); fountains.update(time); ropes.update(time);
-  hidden.length = 0; hidden.push(water.object, markers); phone?.look(camera.position);
+  hidden.length = 0; hidden.push(water.object, markers); phone?.look(camera);
   for (const s of small) if (s.far === 0 || camera.position.distanceTo(s.ball.center) - s.ball.radius > s.far) hidden.push(s.o);
   const e = camera.matrixWorld.elements, below = -e[9] - Math.tan(camera.fov * Math.PI / 360) * e[5] < 0.03;   // does the lower edge of the picture look down?
   if (rt?.wet) reflection.valid = false; else reflection.render(renderer, scene, camera, hidden, below);      // wet: the pools send rays of their own
-  phone?.simple(reflection.lods, camera.position);
+  phone?.simple(reflection.lods, camera);
   rt?.render(renderer, { camera, dt });
   renderer.setRenderTarget(post.sceneTarget); renderer.clear(); rt?.begin(); renderer.render(scene, camera); rt?.end(); renderer.setRenderTarget(null);
   fog.render(renderer, { depthTexture: post.sceneTarget.depthTexture, camera, time, dt, density: state.density, wind: [-0.2 * state.wind, 0.1 * state.wind] });
@@ -341,7 +347,7 @@ canvas.addEventListener('webglcontextrestored', async () => {
 
 let idle = 0;
 function loop(now) {
-  requestAnimationFrame(loop); if (coarse && now - last < 10) return;        // screens with 120 pictures a second: every other one is enough and keeps the phone cool
+  requestAnimationFrame(loop); if (phone?.skip(now)) return;                 // screens with 120 pictures a second: every other one is enough and keeps the phone cool
   const dt = (now - last) / 1000; last = now;
   if (!running || lost || document.hidden) { if (!running && !lost && ++idle % 5 === 0) loader?.sharpen(renderer); return; }      // the title is up: the full pictures go on arriving behind it
   if (photo?.active) { if (innerWidth === seen.w && innerHeight === seen.h) { photo.tick(); return; } photo.stop(); }

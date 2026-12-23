@@ -204,7 +204,7 @@ export class UI {
 
   togglePanel(on = this.panel.hidden) {
     this.panel.hidden = !on; this.panelBtn.setAttribute('aria-expanded', on); this.root.classList.toggle('has-panel', on);
-    if (on) { this.hideHints(); this.walker?.disengage(); this.panel.scrollTop = 0; this.panel.querySelector('.close').focus({ preventScroll: true }); }
+    if (on) { this.hideHints(); this.walker?.disengage(); this.panel.scrollTop = 0; this.panel.querySelector('.close').focus({ preventScroll: true }); if (!this.coarse) this.evening?.load?.(); }      // the slider "Time of day" then answers at once
     else if (!this.coarse && this.walker) { document.activeElement?.blur?.(); this.walker.engage(); } else this.panelBtn.focus({ preventScroll: true });
     this._steer();
   }
@@ -237,10 +237,12 @@ export class UI {
 
   // Goes to viewpoint i through a breath of steam (a plain cut with reduced motion).
   go(i) { if (this.coarse && this.running) { this._held = false; this.hideHints(); } this._current(i); this._wake(6000); this.through(() => this.onView?.(i)); }
-  // Does something while the picture is hidden behind that steam.
+  // Does something while the picture is hidden behind that steam. Two changes in quick succession (a place and the clock) are both done, in their order.
   through(change) {
     if (this.reduced) { change(); return; }
-    this.veil.classList.add('is-on'); this._later('veil', 260, () => { change(); requestAnimationFrame(() => requestAnimationFrame(() => this.veil.classList.remove('is-on'))); setTimeout(() => this.veil.classList.remove('is-on'), 400); });
+    (this._changes ||= []).push(change); this.veil.classList.add('is-on');
+    this._later('veil', 260, () => { const all = this._changes; this._changes = []; for (const f of all) try { f(); } catch (e) { console.error(e); }
+      requestAnimationFrame(() => requestAnimationFrame(() => this.veil.classList.remove('is-on'))); setTimeout(() => this.veil.classList.remove('is-on'), 400); });
   }
   // text: { ru, en } or a plain string
   caption(text, ms) {
@@ -265,6 +267,7 @@ export class UI {
     const near = () => { this.btnWater.hidden = !w.inWater && !w.nearPool; this._waterWords(); };
     w.on('lock', () => this._steer()); w.on('lockRefused', () => this._steer()); this._steer();
     w.on('near', near); w.on('enterWater', near); w.on('leaveWater', near); w.on('teleport', near); near();
+    w.on('noExit', e => { const keep = this._text; this.caption(t('waterFar')[e?.side] ?? t('waterFarAny'), 3200); this._text = keep; });      // E in the water, no way out within reach: say which way the steps are
     w.on('stick', s => { this.stickEl.hidden = !s.active; if (s.active) { this.stickEl.style.transform = `translate(${s.x0}px, ${s.y0}px)`; this.stickEl.firstChild.style.transform = `translate(${s.dx * 44}px, ${s.dy * 44}px)`; this.stickEl.classList.toggle('is-fast', !!s.full); } });
     w.on('zoom', z => { this.zoomBtn.hidden = !(z > 0); this.zoomBtn.textContent = `${num(1 / (1 - 0.6 * z), 1)}\u00d7`; });
     if (this.coarse) {
@@ -276,10 +279,14 @@ export class UI {
   }
   // The clock of the evening: the slider follows it, the button shows the time while it runs, and a few words say what happens.
   bindEvening(e) {
-    let on = false, said = -1; const show = () => {
+    this.evening = e; let on = false, said = -1, playing = false, stood = null, led = true; const show = () => {
       const run = e.playing || e.waiting, now = hhmm(e.clock); this.sync.clock?.(e.clock); this.state.clock = e.clock; this.duskText.textContent = e.waiting ? t('nightfallWait') : run ? now : t('nightfall'); this.btnDusk.setAttribute('aria-pressed', !!run);
-      if (e.playing) { const i = T.en.dusk.findLastIndex(([from]) => e.clock >= from); if (i !== said) { said = i; const keep = this._text; this.caption(T.en.dusk[i][1], 7000); this._text = keep; } } else if (on) { said = -1; if (!run) this.cap.classList.remove('is-on'); }
-      on = run; };
+      if (e.playing) { const i = T.en.dusk.findLastIndex(([from]) => e.clock >= from); if (i !== said) { said = i; if (i >= 0) { const keep = this._text; this.caption(T.en.dusk[i][1], 7000); this._text = keep; } } } else if (on) { said = -1; if (!run) this.cap.classList.remove('is-on'); }
+      // The last floodlight stands behind Leda. Who has watched the show from one place is taken round to the far side, where her shadow rises in the steam.
+      if (e.playing && !playing) { stood = this.walker?.position?.clone?.() || null; led = e.clock >= e.finale; }
+      else if (e.playing && !led && e.clock >= e.finale) { led = true; const i = e.farSide ?? -1, p = this.walker?.position;
+        if (i >= 0 && i < this.views.length && e.farAt && stood && p && stood.distanceTo(p) < 2.5 && Math.hypot(p.x - e.farAt[0], p.z - e.farAt[2]) > 4) this.go(i); }
+      playing = e.playing; on = run; };
     e.on(show); show();
   }
   _waterWords() { this.waterText.textContent = t((this.walker?.inWater ? 'waterOut' : 'waterIn') + (this.coarse ? 'Short' : '')); }

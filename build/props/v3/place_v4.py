@@ -53,7 +53,7 @@ for x, z, r in L.get('planters', []): add('planter_tiered', x, z)
 # ---- Czigler side: terrace, wall lights, signs, roof things (mirrored with the building)
 for x in (43.4, 53.9): add('terrace_lamp', x, -23.1, 0, 2.85, both='b')
 add('wall_lantern', 48.15, -26.0, 0, 4.15, both='b')
-add('wall_sign', 44.70, -25.10, 0, 4.53, 1.2); add('wall_sign_left', -43.30, -25.10, 0, 4.28, 1.1)      # measured in reference pictures: 2.4 m wide at x 43.5 to 45.9, 2.2 m at x -44.4 to -42.2
+add('wall_sign', 44.70, -25.10, 0, 4.53, 1.2); add('wall_sign_left', -43.52, -25.10, 0, 4.28, 1.1)      # measured in reference pictures: 2.4 m wide at x 43.5 to 45.9, 2.2 m at x -44.4 to -42.2; the left one 22 cm further left: its end stood inside the pilaster (x -42.40), front faces 1 mm apart
 add('menu_board', 53.02, -22.93, 0, 1.47, both='b')
 add('small_plate', 21.4, -9.38, PI, .595, .75, both='p'); add('small_plate', 21.4, 9.26, 0, .595, .75, both='p'); add('small_plate', 28.75, -15.56, PI, .595, .75, both='p')      # on the panels of the lamps' pedestals
 for q in L['spots']:                                               # the lenses stand where the lights are
@@ -81,6 +81,17 @@ add('whirl_walls', L['whirl']['cx'], L['whirl']['cz'])
 r2 = np.random.default_rng(11); AL = -PI / 2
 for S in ([(-54.1, -20.9), (-53.2, -19.3), (-52.6, -17.7), (-51.9, -15.9), (-51.1, -14.72), (-50.1, -13.7), (-49.1, -12.3)], [(-57.3, -23.9), (-57.1, -25.3)], [(-56.6, 14.3), (-56.0, 15.2)], [(-54.9, 13.7), (-56.4, 14.9)][:1], [(-27.6, -5.3), (-27.6, -3.7)], [(-28.6, -.6)], [(-27.0, 3.8)], [(-25.7, 8.7)], [(-26.1, -14.7)]):
     for i, (x, z) in enumerate(S): a, b = S[max(i - 1, 0)], S[min(i + 1, len(S) - 1)]; add('deck_mat', x, z, (math.atan2(-(b[1] - a[1]), b[0] - a[0]) if len(S) > 1 else AL if x > -40 else -.7) + float(r2.normal(0, .06)), .001 + .0007 * (i % 2))
+# ---- no mat lies on another one: their ribs would share a plane, and two faces in one plane flicker (the page shifts the picture by a part of a pixel in every frame).
+# Of two mats that overlap, the later one moves away along the line between them, 2 cm at a time, until 2 cm are free between them.
+def settle(M, gap=.02):
+    import shapely.geometry as sg
+    def foot(m): x, _, z, r, s = m; c, sn = math.cos(r), math.sin(r); a, b = .7624 * s + gap / 2, .475 * s + gap / 2; return sg.Polygon([(x + i * a * c + j * b * sn, z - i * a * sn + j * b * c) for i, j in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
+    for turn in range(600):
+        F = [foot(m) for m in M]; hit = [(i, j) for i in range(len(M)) for j in range(i + 1, len(M)) if F[i].intersection(F[j]).area > 1e-6]
+        if not hit: return turn
+        for i, j in hit: d = np.array([M[j][0] - M[i][0], M[j][2] - M[i][2]]); d = d / max(float(np.hypot(*d)), 1e-6); M[j][0] = round(M[j][0] + float(d[0]) * .02, 3); M[j][2] = round(M[j][2] + float(d[1]) * .02, 3)
+    raise SystemExit('mats still overlap')
+print('mats moved apart in %d steps' % settle(E['deck_mat']))
 f = W + 'build/props/placements_v4.json'; json.dump(E, open(f + '.tmp', 'w'), separators=(',', ':')); os.replace(f + '.tmp', f); print({n: len(v) for n, v in E.items()})
 if __name__ == '__main__' and 'js' in sys.argv:
     f = W + 'site/js/scene_data_v4.js'; s = open(f).read(); a = s.index('export const EXTRA = {'); b = s.index('};', a) + 2; T = lambda v: '[' + ','.join('%g' % q for q in v) + ']'; H = '// written by build/props/v3/place_v4.py from the scan of the bath and the photographs\n'

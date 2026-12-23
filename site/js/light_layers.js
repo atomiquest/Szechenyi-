@@ -6,6 +6,9 @@
 //
 // With all factors 1 the original textures are back in place, bit for bit. Otherwise every material reads a mixed picture instead of its
 // lightmap (same size, same coding) and all shaders read a mixed volume. No material needs another texture or another program.
+// While the light changes from picture to picture (the clock runs, the slider is dragged) the pictures are mixed at half their size, a quarter
+// of the work: so air, ground and walls all change in the same picture, as often as the page asks. When the light stands, they are drawn once
+// more at full size.
 //
 //   mix = sky * (dusk shape, day shape) + sum over the electric groups       electric light = original - sky at 16:19, shared out by the maps of shares
 //
@@ -92,14 +95,14 @@ export class LightLayers {
     const L = new LightLayers(renderer, lighting, world, head, { ground: pictures.slice(0, 3), walls: pictures.slice(3) }, Math.min(size, loader.maxSize || Infinity)); await L.ready(); L.open(); return L;
   }
   constructor(renderer, lighting, world, head, pictures, size) {
-    Object.assign(this, { renderer, lighting, world, head, size }); this.now = null; this.mixed = false; this.turn = 0; this.last = -1e9; lighting.lightVersion ??= 0;
+    Object.assign(this, { renderer, lighting, world, head, size }); this.now = null; this.mixed = false; this.coarse = false; this.last = -1e9; lighting.lightVersion ??= 0;
     const u = this.shared = { uCode: val(new THREE.Vector4(head.span, 1 / head.bend, head.low[0], head.low[1] - head.low[0])), uTint: val(head.tint.map(c => new THREE.Vector3(...c))), uFactor: val(v3s(N)), uSky: val(new THREE.Vector3()), uSkyDay: val(new THREE.Vector3()), uLevel: val(new THREE.Vector3(...head.sky)), uHold: val(new THREE.Vector3()) };
     const pass = (fragmentShader, uniforms) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader, uniforms: { ...u, ...uniforms }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false }), T = (...n) => Object.fromEntries(n.map(k => [k, val(null)]));
     this.m = { open: pass(OPEN, { ...T('tSheet', 'tBase'), uSide: val(1) }), part: pass(PART, { ...T('tSheet'), uSide: val(1) }), weigh: pass(WEIGH, T('tS0', 'tS1')), mix: pass(MIX, { ...T('tLive', 'tFine', 'tDay', 'tDusk', 'tLamps'), uSize: val(new THREE.Vector2()), uScale: val(8) }) };
     // the two maps. original: texture of the page
     this.maps = ['ground', 'walls'].map(name => {
       const [fine, low, shares] = pictures[name], b = unbase64(head[name]), n = Math.round(Math.sqrt(b.length / 3)), rgba = new Uint8Array(n * n * 4).fill(255); for (let i = 0; i < n * n; i++) rgba.set(b.subarray(i * 3, i * 3 + 3), i * 4);
-      return { name, low, shares: this.size > 1024 ? shares : shrink(shares, shares.width / 2), fine: plain(new THREE.Texture(shrink(fine, this.size)), THREE.LinearFilter), base: plain(new THREE.DataTexture(rgba, n, n), THREE.LinearFilter), sky: null, parts: null, out: null };
+      return { name, low, shares: this.size > 1024 ? shares : shrink(shares, shares.width / 2), fine: plain(new THREE.Texture(shrink(fine, this.size)), THREE.LinearFilter), base: plain(new THREE.DataTexture(rgba, n, n), THREE.LinearFilter), sky: null, parts: null, out: null, half: null };
     });
     this.watch = () => { if (this.mixed) queueMicrotask(() => this.mixed && this.again()); };      // the page exchanges a lightmap for its full version: mix again
     this.air = this.volume(head);
@@ -145,40 +148,44 @@ export class LightLayers {
 
   // ---------------------------------------------------------------- lightmaps
   original(M) { const light = this.world.material.light; if (!M.live) { M.live = light[M.name]; M.live.addEventListener('dispose', this.watch); } return M.live; }
-  put(M, t) { const light = this.world.material.light; light[M.name] = t; for (const m of this.world.material.made.values()) if (m.lightMap && (m.lightMap === M.live || m.lightMap === M.out?.texture)) m.lightMap = t; }
-  mixMap(M) {
-    const live = this.original(M), n = Math.min(live.image.width, this.size), u = this.m.mix.uniforms, w = this.m.weigh.uniforms; if (M.out && M.out.width !== n) { this.put(M, live); M.out.dispose(); M.out = null; }
-    const t = M.out ||= (() => { const t = new THREE.WebGLRenderTarget(n, n, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, colorSpace: THREE.SRGBColorSpace, depthBuffer: false, generateMipmaps: true, minFilter: live.minFilter, magFilter: live.magFilter, wrapS: live.wrapS, wrapT: live.wrapT, anisotropy: live.anisotropy }); t.texture.channel = live.channel; t.texture.name = 'light ' + M.name; return t; })();
+  put(M, t) { const light = this.world.material.light, mine = [M.live, M.out?.texture, M.half?.texture]; light[M.name] = t; for (const m of this.world.material.made.values()) if (m.lightMap && mine.includes(m.lightMap)) m.lightMap = t; }
+  // coarse: at half the size (not below 1024), into a picture of its own
+  mixMap(M, coarse = false) {
+    const live = this.original(M), full = Math.min(live.image.width, this.size), n = coarse && full > 1024 ? Math.max(full >> 1, 1024) : full, k = n < full ? 'half' : 'out', u = this.m.mix.uniforms, w = this.m.weigh.uniforms;
+    for (const [q, size] of [['out', full], ['half', M.half ? Math.max(full >> 1, 1024) : 0]]) if (M[q] && M[q].width !== size) { this.put(M, live); M[q].dispose(); M[q] = null; }      // the page has exchanged the original for a larger one
+    const t = M[k] ||= (() => { const t = new THREE.WebGLRenderTarget(n, n, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, colorSpace: THREE.SRGBColorSpace, depthBuffer: false, generateMipmaps: true, minFilter: live.minFilter, magFilter: live.magFilter, wrapS: live.wrapS, wrapT: live.wrapT, anisotropy: live.anisotropy }); t.texture.channel = live.channel; t.texture.name = 'light ' + M.name + (k === 'half' ? ', coarse' : ''); return t; })();
     [w.tS0.value, w.tS1.value] = M.parts.textures; this.draw(this.m.weigh, this.sum);
     u.tLive.value = live; u.tFine.value = M.fine; [u.tDay.value, u.tDusk.value] = M.sky.textures; u.tLamps.value = this.sum.texture; u.uSize.value.set(n, n); this.draw(this.m.mix, t); this.put(M, t.texture);
   }
 
   // ---------------------------------------------------------------- what the page calls
-  // The object is only read during the call. While the clock runs, one call does the ground and the air and the next one the walls.
+  // The object is only read during the call. busy: the light changes all the time (the clock runs, or the last change is less than 150 ms old):
+  // everything is mixed coarsely in this call, and finely once it has come to rest (by the next call with the same light, or by itself).
   set(light) {
-    const f = [...this.head.groups, 'sky'].map(g => light[g]), key = f.map(c => c.map(v => v.toFixed(5))).join() + (light.cover ?? '').toString().slice(0, 7); if (key === this.now) return; this.now = key;
+    const f = [...this.head.groups, 'sky'].map(g => light[g]), key = f.map(c => c.map(v => v.toFixed(5))).join() + (light.cover ?? '').toString().slice(0, 7);
+    const t = performance.now(), busy = !!this.lighting.evening?.playing || (this.mixed && t - this.last < 150);
+    if (key === this.now) { if (this.coarse && this.mixed && !busy) this.again(); return; } this.now = key; this.last = t; clearTimeout(this.later);
     if (f.every(c => c.every(v => v === 1))) { this.restore(); return; }
     const S = this.shared, L = S.uLevel.value.toArray(), sky = f[N].map((v, i) => v * L[i]), lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], x = THREE.MathUtils.clamp(Math.log2(Math.max(lum(sky) / lum(L), 1e-6)) / 3, 0, 1), cover = light.cover ?? x * x * (3 - 2 * x);
     for (let i = 0; i < N; i++) S.uFactor.value[i].fromArray(f[i]); S.uSky.value.set(...sky.map(v => v * (1 - cover))); S.uSkyDay.value.set(...sky.map(v => v * cover)); S.uHold.value.set(...f[N].map(v => Math.min(v, 1) * (1 - cover)));
-    const t = performance.now(), fast = this.mixed && t - this.last < 150; this.last = t; clearTimeout(this.timer);
-    if (!fast) this.again(); else { this.turn ^= 1; this.part(this.turn); this.timer = setTimeout(() => { if (this.mixed) this.part(this.turn ^ 1); }, 40); }
+    clearTimeout(this.timer); this.again(busy); if (busy) this.later = setTimeout(() => { if (this.mixed && this.coarse && !this.lighting.evening?.playing) this.again(); }, 400);
   }
-  part(k) { if (k) { this.mixAir(); this.mixMap(this.maps[0]); } else this.mixMap(this.maps[1]); this.mixed = true; this.lighting.lightVersion++; }
-  again() { this.part(1); this.part(0); }
+  // Air, ground and walls, all in one go: they belong to the same picture.
+  again(coarse = false) { this.mixAir(); for (const M of this.maps) this.mixMap(M, coarse); this.coarse = coarse && this.maps.some(M => M.half); this.mixed = true; this.lighting.lightVersion++; }
   // The page as it is without this file. The big pictures are given back when nobody asks for another time for a while.
   restore() {
-    clearTimeout(this.timer); if (!this.mixed) return; this.timer = setTimeout(() => { if (!this.mixed) this.free(); }, 45000); this.mixed = false; const u = this.lighting.uniforms, A = this.air; u.uLampVol.value = A.first.uLampVol; u.uLampDir.value = A.first.uLampDir; u.uLampDirB.value = A.first.uLampDirB; u.uEnvRef.value = A.first.uEnvRef;
+    clearTimeout(this.timer); clearTimeout(this.later); if (!this.mixed) return; this.timer = setTimeout(() => { if (!this.mixed) this.free(); }, 45000); this.mixed = this.coarse = false; const u = this.lighting.uniforms, A = this.air; u.uLampVol.value = A.first.uLampVol; u.uLampDir.value = A.first.uLampDir; u.uLampDirB.value = A.first.uLampDirB; u.uEnvRef.value = A.first.uEnvRef;
     for (const M of this.maps) this.put(M, M.live); this.lighting.lightVersion++;
   }
-  // Milliseconds of one complete change on this card: [ground and air, walls]. Waits for the card, for tests only; the clock must stand at another time than 16:19.
+  // Milliseconds of one complete change on this card: [at full size, coarse as while the clock runs]. Waits for the card, for tests only; the clock must stand at another time than 16:19.
   measure(n = 10) {
-    const r = this.renderer, gl = r.getContext(), px = new Uint8Array(4), wait = () => { r.setRenderTarget(this.maps[1].out); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); r.setRenderTarget(null); }, time = f => { f(); wait(); const t = performance.now(); for (let i = 0; i < n; i++) f(); wait(); return +((performance.now() - t) / n).toFixed(2); };
-    return this.mixed ? [1, 0].map(k => time(() => this.part(k))) : null;
+    const r = this.renderer, gl = r.getContext(), px = new Uint8Array(4), wait = () => { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); r.setRenderTarget(this.maps[1].out); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); r.setRenderTarget(null); }, time = f => { f(); wait(); const t = performance.now(); for (let i = 0; i < n; i++) f(); wait(); return +((performance.now() - t) / n).toFixed(2); };
+    if (!this.mixed) return null; const ms = [time(() => this.again(true)), time(() => this.again())].reverse(); return ms;
   }
   // After a lost graphics context everything that was drawn has to be drawn again.
   renew() { this.open(); if (this.mixed) this.again(); }
-  free() { for (const M of this.maps) { M.out?.dispose(); M.out = null; } this.air.out?.dispose(); this.air.out = null; }
-  dispose() { this.restore(); clearTimeout(this.timer); this.free(); for (const M of this.maps) { M.live?.removeEventListener('dispose', this.watch); for (const t of [M.fine, M.base, M.sky, M.parts]) t?.dispose(); } this.sum?.dispose(); for (const t of Object.values(this.air.own)) t.dispose(); for (const m of Object.values(this.m)) m.dispose(); }
+  free() { for (const M of this.maps) for (const k of ['out', 'half']) { M[k]?.dispose(); M[k] = null; } this.air.out?.dispose(); this.air.out = null; }
+  dispose() { this.restore(); clearTimeout(this.timer); clearTimeout(this.later); this.free(); for (const M of this.maps) { M.live?.removeEventListener('dispose', this.watch); for (const t of [M.fine, M.base, M.sky, M.parts]) t?.dispose(); } this.sum?.dispose(); for (const t of Object.values(this.air.own)) t.dispose(); for (const m of Object.values(this.m)) m.dispose(); }
 }
 
 // ------------------------------------------------------------------ small tools

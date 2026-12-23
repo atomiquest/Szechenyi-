@@ -13,7 +13,7 @@
 //
 // Uniforms: { ...lighting.uniforms, ...rtScene.uniforms }. Four texture units of its own, eight with the shadow atlas and the light volumes
 // (seven with #define RT_LEAN).
-// Written for Direct3D's compiler: one loop per walk, no derivatives, no texture() inside loops, a stack of plain uints.
+// Written for Direct3D's compiler: one loop per walk, no derivatives, no texture() inside loops, a stack of plain uints, one return per function.
 import { LIGHT_GLSL, SPOT_N, BODY_N, STICK_N } from '../lighting.js';
 import LAYOUT from '../layout.js';
 import { WINDOW_SCALE } from './skin.js';
@@ -28,12 +28,12 @@ export const SKY_SIZE = 256, POOL_ROWS = 64, POOL_MAP = { x0: -52, z0: -22, w: 1
 const walk = any => /* glsl */`{
   vec3 d = mix(rd, vec3(1e-7), lessThan(abs(rd), vec3(1e-7))) * ${f(1 / GRID.unit)};                       // everything happens in grid units; t stays in metres
   vec3 o = (ro - vec3(${GRID.min.map(f)})) * ${f(1 / GRID.unit)}, k = 1.0 / d, b = -o * k;
-  uint stack[${RT_STACK}]; uint cur = 0u; int sp = 0; ${any ? 'bool hit = false;' : 'uint hit = 0u; bc = vec2(0.0);'}
+  uint stack[${RT_STACK}] = uint[${RT_STACK}](${Array(RT_STACK).fill('0u').join(', ')}); uint cur = 0u; int sp = 0; ${any ? 'bool hit = false;' : 'uint hit = 0u; bc = vec2(0.0);'}
   for (int i = 0; i < 400; i++){
     bool pop = true;
     ivec2 at = rtAt(cur & 0x0fffffffu);
     uvec4 A = texelFetch(uRtScene, at, 0);
-    if (cur < 0x80000000u){                                                // inner node: A and B are the boxes of its two children
+    if ((cur >> 31u) == 0u){                                               // inner node: A and B are the boxes of its two children (written with a shift: a number of 2^31 and more is a signed one to Direct3D's compiler)
       uvec4 B = texelFetch(uRtScene, at + ivec2(0, 1), 0);
       vec3 a0 = vec3(A.xyz & 65535u) * k + b, a1 = vec3(A.xyz >> 16u) * k + b, b0 = vec3(B.xyz & 65535u) * k + b, b1 = vec3(B.xyz >> 16u) * k + b;
       vec3 an = min(a0, a1), af = max(a0, a1), bn = min(b0, b1), bf = max(b0, b1);
@@ -106,7 +106,7 @@ vec4 rtBytes(uint v){ vec4 c = vec4(uvec4(v & 255u, (v >> 8u) & 255u, (v >> 16u)
 // Irradiance without the floodlights' direct beams, for what has no lightmap. RT_LEAN: one texture unit less (the water needs it).
 vec3 rtAmbient(vec3 p, vec3 n){
 #ifdef RT_LEAN
-  vec3 d, l = lampLight(p, d); return l * (0.25 * volLobe(d, n));
+  vec3 d = vec3(0.0), l = lampLight(p, d); return l * (0.25 * volLobe(d, n));
 #else
   return ambientSH(p, n);
 #endif
@@ -137,47 +137,54 @@ bool rtWalkers(vec3 ro, vec3 rd, inout float t, out vec3 n, out vec3 tone){
   return hit;
 }
 
+// One way out, at the end: Direct3D's compiler loses track of the result of a function that returns from inside its branches.
 bool rtHit(vec3 ro, vec3 rd, float tmax, out RtHit h){
   h.t = tmax; h.n = -rd; h.albedo = vec3(0.0); h.rough = 1.0; h.emit = vec3(0.0); h.irr = vec3(0.0); h.mat = -1;
   // The water is a flat plate. It needs no outline: everywhere else the ground lies above it.
   float t = tmax, tw = rd.y < -1e-5 ? (${f(LAYOUT.water_y)} - ro.y) / rd.y : -1.0;
-  bool wet = tw > 0.0 && tw < tmax && abs(ro.x + rd.x * tw) < ${f(-POOL_MAP.x0)} && abs(ro.z + rd.z * tw) < ${f(-POOL_MAP.z0)};
+  bool wet = tw > 0.0 && tw < tmax && abs(ro.x + rd.x * tw) < ${f(-POOL_MAP.x0)} && abs(ro.z + rd.z * tw) < ${f(-POOL_MAP.z0)}, found = false, body = false;
   if (wet) t = tw;
-  vec2 bc; uint id = rtWalk(ro, rd, t, bc); liveSelf = -1;
-  if (uRtBodyN > 0){ vec3 bn, tone; if (rtWalkers(ro, rd, t, bn, tone)){ if (dot(bn, rd) > 0.0) bn = -bn; h.t = t; h.n = rtGeoN = bn; h.rough = 0.6; h.mat = ${RT_MAT.skin}; h.albedo = tone; h.irr = rtAmbient(ro + rd * t + bn * 0.25, bn); return true; } }
+  vec2 bc = vec2(0.0); uint id = rtWalk(ro, rd, t, bc); liveSelf = -1;
+  vec3 bn = -rd, tone = vec3(0.0); if (uRtBodyN > 0) body = rtWalkers(ro, rd, t, bn, tone);
   vec3 p = ro + rd * t;
-  if (id == 0u){
-    if (wet){ h.t = t; h.n = rtGeoN = vec3(0.0, 1.0, 0.0); h.rough = 0.05; h.mat = ${RT_MAT.water};
-      float c = 1.0 + rd.y, F = 0.02 + 0.98 * c * c * c * c * c; h.emit = mix(rtPoolColour(p.xz), rtSky(vec3(rd.x, -rd.y, rd.z)), F); }
-    return wet;
-  }
-  uint at = id - 1u, tri = at - uint(uRtAt.x);
-  uvec4 T = texelFetch(uRtScene, rtAt(at), 0), C = texelFetch(uRtScene, rtAt(uint(uRtAt.y) + (tri >> 1u)), 0);
-  uvec2 c = (tri & 1u) == 0u ? C.xy : C.zw;
-  uvec2 v0 = rtVertex(c.x & 2097151u), v1 = rtVertex((c.x >> 21u) | ((c.y & 1023u) << 11u)), v2 = rtVertex(c.y >> 10u);
-  vec3 e = vec3(uvec3((T.y >> 16u) & 8191u, T.z & 8191u, (T.z >> 13u) & 8191u)) - 4096.0;
-  vec3 g = vec3(uvec3((T.y >> 29u) | ((T.z >> 26u) << 3u) | (((T.w >> 26u) & 15u) << 9u), T.w & 8191u, (T.w >> 13u) & 8191u)) - 4096.0;
-  vec3 gn = normalize(cross(e, g)); bool back = dot(gn, rd) > 0.0; rtGeoN = back ? -gn : gn;
-  vec3 w = clamp(vec3(1.0 - bc.x - bc.y, bc), 0.0, 1.0);
-  vec3 n = normalize(rtOct(v0.y) * w.x + rtOct(v1.y) * w.y + rtOct(v2.y) * w.z); n = back ? -n : n;   // turned like gl_FrontFacing turns it
-  float lean = dot(n, rd);
+  if (body){                                                                 // somebody who walks or swims
+    if (dot(bn, rd) > 0.0) bn = -bn;
+    h.t = t; h.n = bn; rtGeoN = bn; h.rough = 0.6; h.mat = ${RT_MAT.skin}; h.albedo = tone; h.irr = rtAmbient(p + bn * 0.25, bn); found = true;
+  } else if (id == 0u){
+    if (wet){ h.t = t; h.n = vec3(0.0, 1.0, 0.0); rtGeoN = vec3(0.0, 1.0, 0.0); h.rough = 0.05; h.mat = ${RT_MAT.water};
+      float c = 1.0 + rd.y, F = 0.02 + 0.98 * c * c * c * c * c; h.emit = mix(rtPoolColour(p.xz), rtSky(vec3(rd.x, -rd.y, rd.z)), F); found = true; }
+  } else {
+    uint at = id - 1u, tri = at - uint(uRtAt.x);
+    uvec4 T = texelFetch(uRtScene, rtAt(at), 0), C = texelFetch(uRtScene, rtAt(uint(uRtAt.y) + (tri >> 1u)), 0);
+    uvec2 c = (tri & 1u) == 0u ? C.xy : C.zw;
+    uvec2 v0 = rtVertex(c.x & 2097151u), v1 = rtVertex((c.x >> 21u) | ((c.y & 1023u) << 11u)), v2 = rtVertex(c.y >> 10u);
+    vec3 e = vec3(uvec3((T.y >> 16u) & 8191u, T.z & 8191u, (T.z >> 13u) & 8191u)) - 4096.0;
+    vec3 g = vec3(uvec3((T.y >> 29u) | ((T.z >> 26u) << 3u) | (((T.w >> 26u) & 15u) << 9u), T.w & 8191u, (T.w >> 13u) & 8191u)) - 4096.0;
+    vec3 gn = normalize(cross(e, g)); bool back = dot(gn, rd) > 0.0; rtGeoN = back ? -gn : gn;
+    vec3 w = clamp(vec3(1.0 - bc.x - bc.y, bc), 0.0, 1.0);
+    vec3 n = normalize(rtOct(v0.y) * w.x + rtOct(v1.y) * w.y + rtOct(v2.y) * w.z); n = back ? -n : n;   // turned like gl_FrontFacing turns it
+    float lean = dot(n, rd);
 
-  int m = int(v0.y >> 16u); vec4 M0 = uRtMat[m * 2], M1 = uRtMat[m * 2 + 1];
-  h.t = t; h.mat = m; h.n = lean > -0.02 ? normalize(n - rd * (lean + 0.02)) : n;            // a smooth normal may lean away from the eye: bend it back
-  if (M1.z > ${f(RT_KIND.emitter - 0.5)}){ h.emit = M0.rgb; return true; }
-  vec3 col, pv = p + n * 0.25; float metal = M1.y; h.rough = M1.x;         // pv: the light volume is asked a little in front of the surface
-  if (M1.w >= 0.0){
-    vec2 lm = (rtHalves(v0.x) * w.x + rtHalves(v1.x) * w.y + rtHalves(v2.x) * w.z) / 65535.0; bool wall = M1.w > 0.5;
-    vec2 lod = log2(max(t * rtCone * (wall ? uRtTexel.yw : uRtTexel.xz), vec2(1.0)));
-    col = textureLod(uRtTex, vec3(lm, M1.w), lod.x).rgb * M0.rgb;
-    h.irr = textureLod(uRtLight, vec3(lm, M1.w), lod.y).rgb * uRtLmScale;
-  } else { vec4 c = rtBytes(v0.x) * w.x + rtBytes(v1.x) * w.y + rtBytes(v2.x) * w.z; col = c.rgb; h.irr = rtAmbient(pv, n) * c.a; }
-  if (M1.z > ${f(RT_KIND.window - 0.5)}){ h.emit = col * ${f(WINDOW_SCALE)}; col = vec3(0.0); }
-  // The glossy part: the blurred surroundings, as bright as they are at this place. Dark paint shows little else, so the glints of
-  // lamps and floodlights are added there as an even sheen (M0.w).
-  h.emit += rtEnv(reflect(rd, n)) / RT_PI * mix(vec3(0.045), col, metal) * clamp(dot(lampLight(pv), vec3(0.3, 0.6, 0.1)) / uEnvRef, 0.15, 1.6);
-  h.albedo = col * (1.0 - metal) + M0.w;
-  return true;
+    int m = int(v0.y >> 16u); vec4 M0 = uRtMat[m * 2], M1 = uRtMat[m * 2 + 1];
+    h.t = t; h.mat = m; h.n = lean > -0.02 ? normalize(n - rd * (lean + 0.02)) : n;            // a smooth normal may lean away from the eye: bend it back
+    found = true;
+    if (M1.z > ${f(RT_KIND.emitter - 0.5)}) h.emit = M0.rgb;
+    else {
+      vec3 col = vec3(0.0), pv = p + n * 0.25; float metal = M1.y; h.rough = M1.x;         // pv: the light volume is asked a little in front of the surface
+      if (M1.w >= 0.0){
+        vec2 lm = (rtHalves(v0.x) * w.x + rtHalves(v1.x) * w.y + rtHalves(v2.x) * w.z) / 65535.0; bool wall = M1.w > 0.5;
+        vec2 lod = log2(max(t * rtCone * (wall ? uRtTexel.yw : uRtTexel.xz), vec2(1.0)));
+        col = textureLod(uRtTex, vec3(lm, M1.w), lod.x).rgb * M0.rgb;
+        h.irr = textureLod(uRtLight, vec3(lm, M1.w), lod.y).rgb * uRtLmScale;
+      } else { vec4 k = rtBytes(v0.x) * w.x + rtBytes(v1.x) * w.y + rtBytes(v2.x) * w.z; col = k.rgb; h.irr = rtAmbient(pv, n) * k.a; }
+      if (M1.z > ${f(RT_KIND.window - 0.5)}){ h.emit = col * ${f(WINDOW_SCALE)}; col = vec3(0.0); }
+      // The glossy part: the blurred surroundings, as bright as they are at this place. Dark paint shows little else, so the glints of
+      // lamps and floodlights are added there as an even sheen (M0.w).
+      h.emit += rtEnv(reflect(rd, n)) / RT_PI * mix(vec3(0.045), col, metal) * clamp(dot(lampLight(pv), vec3(0.3, 0.6, 0.1)) / uEnvRef, 0.15, 1.6);
+      h.albedo = col * (1.0 - metal) + M0.w;
+    }
+  }
+  return found;
 }
 
 // The 'continue' matters: in a loop that can be left early, Direct3D's translator reads the shadow map without derivatives. For the
@@ -185,7 +192,7 @@ bool rtHit(vec3 ro, vec3 rd, float tmax, out RtHit h){
 vec3 rtFloods(vec3 p, vec3 n){
   vec3 E = vec3(0.0);
   for (int i = 0; i < ${SPOT_N}; i++){
-    vec3 L; float ds, at = spotAtten(i, p, L, ds), c = dot(n, L);
+    vec3 L = vec3(0.0); float ds = 0.0, at = spotAtten(i, p, L, ds), c = dot(n, L);
     if (at < 1e-5 || c <= 0.0) continue;
     E += uSpotCol[i] * (at * c * spotShadow(i, p + n * (0.02 + 0.0016 * ds), 0.00002));
   }

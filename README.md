@@ -28,8 +28,8 @@ python3 -m http.server 8000 --directory site
 Then open <http://localhost:8000>. If the page stays blank on Windows, the system sends scripts with the wrong type; use
 `python tools/serve.py` instead.
 
-The courtyard opens after about 13 MB (7 MB from a server that compresses). Statues, people, finer textures and small ornaments
-follow in the background, about 45 MB; ray tracing needs 7 MB more, the light of other times of day 3 MB. three.js comes from jsDelivr and two typefaces come from
+The courtyard opens after about 13 MB (7 MB from a server that compresses). Statues, finer textures and small ornaments
+follow in the background, about 38 MB; ray tracing needs 6 MB more, the light of other times of day 3 MB. three.js comes from jsDelivr and two typefaces come from
 Google Fonts; everything else is in `site/`.
 
 **Browser.** WebGL 2 is required. The page is developed and tested in Chromium (Chrome, Edge). Firefox 115 and Safari 16.4 or
@@ -97,10 +97,10 @@ windows, pools, the floodlights' bounce) that the graphics card mixes anew whene
 lights, pool lamps and at last the floodlights come on one after another, each floodlight striking dim and red and warming up
 (`js/evening.js`, `js/light_layers.js`). At 16:19, the hour of the photographs, the original maps are used unchanged.
 
-**Guests.** About 160 bathers stand and sit where bathers do. Nine more move: a couple strolls, people hurry in bathrobes, one
-wades through the hot pool, three swim their lanes. Their poses come from a small gait and stroke model, one skeleton texture
-for all (`js/walkers.js`, `js/gait.js`, `js/swim.js`); they give way to each other and to you, and their shadows walk through
-the steam.
+**Nobody else.** The courtyard is empty: you are the only person there, and the only shadow that moves in the steam is your
+own. Earlier versions had about 160 bathers and nine guests who walked and swam; the scripts that made them are still in
+`build/people`, and their places are kept as `EVERYBODY` in `js/scene_data_v4.js` (`ALONE = false` would bring them back,
+together with `people.js`, `walkers.js` and their files, which this version leaves out).
 
 **Baked light.** Light that never changes is computed beforehand. It is stored in lightmaps for the ground and the walls, traced
 on a graphics card with the page's own ray tracer, and in a 3D grid for everything that stands free or moves, made with a small
@@ -128,12 +128,11 @@ site/     the page itself; only this folder is published
             fog*.js                     steam
             water.js, fountains.js      water
             taa.js, post.js             sharpness, exposure, glow
-            people.js, audio.js         guests, sound
-            walkers.js, gait.js, swim.js, routes.js, splash.js    guests that walk and swim
+            audio.js                    sound
             evening.js, light_layers.js time of day, nightfall
             phone.js                    what phones do differently
             controls.js, ui.js, text.js walking, title and panel, all words
-            layout*.js, scene_data*.js  the plan; viewpoints, people, objects
+            layout*.js, scene_data*.js  the plan; viewpoints, objects
             rt/                         ray tracing and photo mode
   tex/      textures, lightmaps, noise
   assets/   models, packed as JSON, and the maps of the statues
@@ -158,14 +157,14 @@ The statues follow real ones: Leda and the Swan by Dezső Lányi (1879-1951) and
 | --- | --- | --- |
 | Outline of the buildings and pools | [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) | ODbL |
 | Statues: bodies and heads from scans of a nymph, Hermes, a marble player and a shepherd boy | [Three D Scans](https://threedscans.com/) by Oliver Laric, in the [reduced versions](https://github.com/keijiro/ThreeDScans) by Keijiro Takahashi | not copyrighted, free to use |
-| Bathers, and the bodies of Venus and her companions: body, shapes and skins they were made from ([details](build/people/CREDITS.txt)) | [MakeHuman](http://www.makehumancommunity.org/) | CC0 |
+| The bodies of Venus and her companions, the visitor's own figure, and the bathers of earlier versions: body, shapes and skins they were made from ([details](build/people/CREDITS.txt)) | [MakeHuman](http://www.makehumancommunity.org/) | CC0 |
 | [three.js](https://threejs.org/) r180, loaded from jsDelivr | three.js authors | MIT |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer), packs and thins out the models | Arseny Kapoulkine | MIT |
 | Typefaces [Forum](https://fonts.google.com/specimen/Forum) and [Golos Text](https://fonts.google.com/specimen/Golos+Text); [Inter](https://rsms.me/inter/) on the painted signs | Google Fonts, Rasmus Andersson | SIL Open Font License 1.1 |
 
 All other textures were computed for this project by the scripts in `build/tex` and `build/people`.
 
-The bathers are invented; none of them shows a real person. The model follows the real bath (Győző Czigler, 1913; Imre Francsek,
+No figure shows a real person. The model follows the real bath (Győző Czigler, 1913; Imre Francsek,
 1927) but simplifies it. This is a private project without any connection to the bath.
 
 The project itself has no licence yet.

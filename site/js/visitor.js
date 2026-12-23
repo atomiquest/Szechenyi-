@@ -26,20 +26,23 @@ float visTap(vec2 s, float k, float level){
   if (level > 0.5) q += vec2(2.0 - 4.0 * t, 1.0);
   return textureLod(uVisMap, (q + vec2(b, 0.0)) * vec2(${f(0.5 / BLOCKS)}, ${f(TILE / H)}), 0.0).r;
 }
-// Light that passes silhouette k on its way to the point with the coordinates q in it.
+// Light that passes silhouette k on its way to the point with the coordinates q in it. (Every function here has one way out, at its end, with a
+// result that is set from the first line on: Direct3D's compiler asks for that.)
 float passing(float k, vec4 n, vec4 q){
-  float b = q.w - n.x;                                     // metres behind the middle of the body
-  if (b < -n.w || q.w <= 0.01) return 1.0;
-  vec2 s = q.xy / q.w;
-  if (abs(s.x - 0.5) > 0.5 || abs(s.y - 0.5) > 0.5) return 1.0;
-  float x = n.y * max(b, 0.0) / q.w, l = min(x < 1.0 ? x : 1.0 + log2(x), ${f(LEVELS - 1 - 0.001)}), m = floor(l);
-  return 1.0 - mix(visTap(s, k, m), visTap(s, k, m + 1.0), l - m) * n.z * smoothstep(-n.w, 0.3 * n.w, b);
+  float b = q.w - n.x, a = 1.0;                            // b: metres behind the middle of the body
+  vec2 s = q.xy / max(q.w, 0.01);
+  if (!(b < -n.w || q.w <= 0.01) && !(abs(s.x - 0.5) > 0.5 || abs(s.y - 0.5) > 0.5)){
+    float x = n.y * max(b, 0.0) / q.w, l = min(x < 1.0 ? x : 1.0 + log2(x), ${f(LEVELS - 1 - 0.001)}), m = floor(l);
+    a = 1.0 - mix(visTap(s, k, m), visTap(s, k, m + 1.0), l - m) * n.z * smoothstep(-n.w, 0.3 * n.w, b);
+  }
+  return a;
 }
 // Share of floodlight i that passes the visitor on its way to p. 1 = all of it.
 float ownShadow(int i, vec3 p){
-  if (i == uVisSpot.x) return passing(0.0, uVisInfo[0], uVisMat[0] * vec4(p, 1.0));
-  if (i == uVisSpot.y) return passing(1.0, uVisInfo[1], uVisMat[1] * vec4(p, 1.0));
-  return 1.0;
+  float a = 1.0;
+  if (i == uVisSpot.x) a = passing(0.0, uVisInfo[0], uVisMat[0] * vec4(p, 1.0));
+  else if (i == uVisSpot.y) a = passing(1.0, uVisInfo[1], uVisMat[1] * vec4(p, 1.0));
+  return a;
 }
 // The same for the guests that move, for all ${LIVE} silhouettes at once: looked up once per point (liveNow = liveAll(p)), then picked per floodlight without
 // reading the map again. Compilers copy every function to where it is called, so a lookup inside the loops over the floodlights would be there many times.

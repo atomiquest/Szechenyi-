@@ -26,7 +26,10 @@ const R = (r, deg, turn = 0, s = 1) => { const a = deg * Math.PI / 180; return [
 const L = (r, deg, turn = 0, s = 1) => { const [x, z, t, y, k] = R(r, deg, turn, s); return [-x, z, -t, y, k]; };
 // Everybody who stays where he is: { figure: [[x, z, facing, height offset, scale, room, mirrored], ...] }, made by build/people/crowd_place.py.
 // m*, w*: in the water, d*: on the deck and the terraces. room: metres that a visitor keeps away, mirrored: 1 = left and right exchanged.
-export const BATHERS = {
+// 23 Dec, the visitor's wish: "we are the only person". Nobody stands, swims or walks in the courtyard; no voices either (audio.js).
+// The list stays as EVERYBODY for the day the guests come back: set ALONE to false (and build the traced scene again, build/rt/build.sh 4).
+export const ALONE = true;
+const EVERYBODY = {
   d1: [[47.2,-25.45,1.29,2.05,1.025,0.5], [53.15,-24.35,0.07,2.05,1.0,0.45,1], [-46.9,-23.85,1.3,2.05,0.994,0.5], [45.9,15.0,-2.76,0.0,0.992,1.15,1], [-55.52,10.46,-0.48,0.0,1.017,1.15,1]],
   d3: [[50.62,12.44,-2.28,0.0,0.971,1.15,1], [40.14,20.38,-2.88,0.0,0.986,1.15,1], [-48.63,14.77,2.32,0.0,0.998,1.15]],
   d4: [[44.72,-23.92,1.38,2.05,0.973,0.5,1], [52.35,-24.75,0.68,2.05,1.027,0.42], [57.82,8.99,-2.14,0.0,0.969,1.15,1], [-14.4,13.6,2.92,0.0,0.998,1.15,1]],
@@ -58,6 +61,7 @@ export const BATHERS = {
   w11: [[30.72,13.21,0.01,-0.009,1.01,0.8], [30.69,-13.21,3.12,0.025,0.98,0.42,1], [43.2,12.37,2.26,-0.005,0.997,0.42]],
   w12: [[31.9,8.35,2.61,0.032,0.982,0.42], [43.7,10.6,-2.7,0.04,0.968,0.42], [38.4,-5.0,-0.32,0.039,0.975,0.75]],
 };
+export const BATHERS = ALONE ? {} : EVERYBODY;
 // Things on the deck: [x, y, z, facing, scale]. ring(side, r, deg): around a half pool, facing the water.
 const ring = (side, r, deg, turn = 0, s = 1) => { const a = deg * Math.PI / 180, c = Math.cos(a), n = Math.sin(a); return [side * (33 + c * r), 0, n * r, Math.atan2(-c * side, -n) + turn, s]; };
 const both = list => list.flatMap(([x, y, z, r, s]) => [[x, y, z, r, s], [-x, y, z, -r, s]]);

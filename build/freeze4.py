@@ -1,7 +1,7 @@
 """freeze4.py DIR [page]: consistent copy of the true-plan page. Default: the test bench (index.html = lab.html); 'page': the real page."""
 import os; ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import os,sys,re,json,shutil,hashlib,subprocess
-R=ROOT+'/site/'; D=sys.argv[1].rstrip('/')+'/'; page='page' in sys.argv
+R=os.environ.get('SITE',ROOT+'/site').rstrip('/')+'/'; D=sys.argv[1].rstrip('/')+'/'; page='page' in sys.argv      # SITE=/tmp/x/site: freeze another copy of the page than the working one
 skip=re.compile((r'^js/rt/bake\S*\.js$|' if page else '')+r'(^|/)_|^test_|\.bin$|\.glb$|^js/proxy\.js$|^lab\.html$'); old={'assets/arch.glb.json','assets/props.glb.json','assets/rt.json','assets/colliders.json','tex/light_volume.json','tex/lm_ground.webp','tex/lm_walls.webp'}
 src={}
 for d,_,fs in os.walk(R):
@@ -20,7 +20,8 @@ def used(p):
     return b in js or re.search(r"['\"`/]"+re.escape(stem)+r"['\"`_]",js) is not None
 OLD=re.compile(r'tex/(cobble|granite|plaster_yellow|stone_light|stone_grey)_|droplets'); folk=bool(re.search(r"from './people.js'",''.join(open(q).read() for p,q in src.items() if p in('js/world.js','js/main.js'))))
 scans=re.findall(r"'(\w+)'",re.search(r'export const SCANS = \[(.*?)\]',open(R+'js/scene_data_v4.js').read()).group(1)); stale=lambda p: p.startswith('assets/statues/') and os.path.basename(p).split('_')[0] not in scans      # maps of statues that this plan no longer shows
-drop=sorted(p for p in src if stale(p) or not used(p) or OLD.search(p) or (not folk and re.search(r'people',p))); print('left out, nobody asks for them:',drop)
+alone=bool(re.search(r'export const ALONE = true',open(R+'js/scene_data_v4.js').read())); GUESTS=re.compile(r'people|^assets/walkers\.json$|^js/(walkers|splash|routes|gait|swim)\.js$')      # ALONE: the visitor has the courtyard to himself, nothing of the guests goes along
+drop=sorted(p for p in src if stale(p) or not used(p) or OLD.search(p) or ((alone or not folk) and GUESTS.search(p))); print('left out, nobody asks for them:',drop)
 for p in drop: del src[p]
 h=lambda p:hashlib.md5(open(p,'rb').read()).hexdigest(); ch=[]
 for p,q in src.items():
@@ -43,6 +44,6 @@ subprocess.run([sys.executable,ROOT+'/build/phone/pack.py',D],check=True)      #
 bad=0
 for p in src:
     if p.endswith('.js'):
-        r=subprocess.run(['node','--check',D+p],capture_output=True,text=True)
+        r=subprocess.run(['node','--input-type=module','--check'],stdin=open(D+p),capture_output=True,text=True)   # `node --check FILE.js` lets a broken module pass
         if r.returncode: bad+=1; print('BAD',p,r.stderr[:300])
 print('needed before the start',round(sum(M.values())/1e6,1),'MB'); print(len(src),'files',round(sum(os.path.getsize(D+p) for p in src)/1e6,1),'MB, changed',len(ch),'bad',bad)

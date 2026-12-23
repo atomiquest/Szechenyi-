@@ -30,6 +30,7 @@ def grey(img, quality):
     b = io.BytesIO(); Image.fromarray(img).save(b, 'WEBP', quality=quality, method=6); b = b.getvalue(); return b, np.asarray(Image.open(io.BytesIO(b)).convert('RGB'))[..., 1]
 
 LATE = os.environ.get('LATE', '/tmp/light/late/')      # light of lamps that came after the traced lightmaps (evening.py late): counts as `lamps`
+MINUS = os.environ.get('MINUS', '')                    # light of bulbs that burn in the traced lightmaps and are dead in the model: taken away from `lamps`
 def groups_map(at, name, R):
     """Everything a run of light.py knows about one map, at R texels: gathered light (R, R, 8, 3) with emphasised contacts, lamps' direct light in group 0, valid"""
     g = np.load(f'{at}{name}_gather.npz'); d = np.load(f'{at}{name}_direct.npz'); Rg, Rd = int(g['R']), int(d['R']); dim = 1 - B.CONTACT[name] * np.clip(g['near'].astype('f4'), 0, 1); w = B.weights().reshape(8, 3)
@@ -42,6 +43,7 @@ def electric(at, name, R):
     """The electric groups at R texels, in the order of EL: (R, R, 7, 3), valid"""
     E, v = groups_map(at, name, R)
     if os.path.exists(f'{LATE}{name}_gather.npz'): e, u = groups_map(LATE, name, R); E[:, :, 0] += np.where(u[..., None], e[:, :, 0], 0)
+    if MINUS and os.path.exists(f'{MINUS}{name}_gather.npz'): e, u = groups_map(MINUS, name, R); E[:, :, 0] = np.maximum(E[:, :, 0] - np.where(u[..., None], e[:, :, 0], 0), 0)
     return E[:, :, GI], v
 
 def visible(at, name, R):
@@ -87,7 +89,7 @@ def finer(a, f, nz, nx):
     ny, mz, mx, c = a.shape; Z = np.clip((np.arange(nz) + .5) / f - .5, 0, mz - 1.0001); X = np.clip((np.arange(nx) + .5) / f - .5, 0, mx - 1.0001); i, j = Z.astype(int), X.astype(int); s, t = (Z - i)[None, :, None, None], (X - j)[None, None, :, None]; i1, j1 = np.minimum(i + 1, mz - 1), np.minimum(j + 1, mx - 1); g = lambda u, w: a[:, u][:, :, w]; return (g(i, j) * (1 - t) + g(i, j1) * t) * (1 - s) + (g(i1, j) * (1 - t) + g(i1, j1) * t) * s
 
 def volume(groups_at, sky_at, head, quality=80):
-    z = np.load(LATE + 'merged/volume.npz' if os.path.exists(LATE + 'merged/volume.npz') else f'{groups_at}volume.npz'); y = np.load(f'{sky_at}volume.npz'); assert z['O'].shape == y['O'].shape and np.allclose(z['min'], y['min']); w = B.weights().reshape(8, 3); v = (z['ok'] > .2) & (y['ok'] > .2); ny, nz, nx = v.shape; up4 = 4 * np.pi
+    merged = os.environ.get('MERGED', LATE + 'merged/') + 'volume.npz'; z = np.load(merged if os.path.exists(merged) else f'{groups_at}volume.npz'); y = np.load(f'{sky_at}volume.npz'); assert z['O'].shape == y['O'].shape and np.allclose(z['min'], y['min']); w = B.weights().reshape(8, 3); v = (z['ok'] > .2) & (y['ok'] > .2); ny, nz, nx = v.shape; up4 = 4 * np.pi
     O = z['O'].reshape(ny, nz, nx, 4, 8, 3)[..., GI, :].astype('f4') * (w[GI] * up4); lum = O @ LUM                                         # electric groups: fluence and first moments, by brightness
     K = y['O'].reshape(ny, nz, nx, 4, 8, 3)[..., :2, :].astype('f4') * up4; T = {}; lk = K @ LUM                                             # dusk, day, for a light of 1 on open level ground
     for f in (2, 4): T[f] = (coarse(lum[..., 0, :], v, f), coarse(lum[..., 1:, :].reshape(ny, nz, nx, 21), v, f).reshape(ny, *[-(-n // f) for n in (nz, nx)], 3, 7), coarse(K[..., 0, :, :].reshape(ny, nz, nx, 6), v, f), coarse(lk[..., 1:, :].reshape(ny, nz, nx, 6), v, f), coarse(lk[..., 0, :], v, f))

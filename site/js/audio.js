@@ -74,7 +74,8 @@ function courtyardEcho(ctx) {                      // walls 30 m away: a few dis
 
 // ------------------------------------------------------------------ sound
 export class Sound {
-  constructor(layout) { this.layout = layout; this.muted = false; this.ready = false; this.steam = 0.5; this.wind = 1; this._raw = null; this.volume = 0.9; }
+  constructor(layout, { alone = false } = {}) { this.layout = layout; this.alone = alone;      // alone: no guests, so no voices and nobody who stirs the still water
+    this.muted = false; this.ready = false; this.steam = 0.5; this.wind = 1; this._raw = null; this.volume = 0.9; }
 
   // Optional: builds the loops ahead of the first click, one per idle slice.
   async prepare() {
@@ -82,6 +83,7 @@ export class Sound {
     const make = { white: () => level(noise(3.1, 'white'), 0.2), pink: () => level(noise(5.3, 'pink'), 0.2), brown: () => level(noise(6.1, 'brown'), 0.2),
       small: () => level(bubbles(6.7, 2600, 900, 4200), 0.12), large: () => level(bubbles(7.9, 900, 260, 1150, 0.16), 0.12), lap: () => level(bubbles(9.1, 130, 170, 620, 0.22), 0.1),
       talkA: () => level(murmur(13.7, 3), 0.1), talkB: () => level(murmur(11.3, 3), 0.1) };
+    if (this.alone) { delete make.talkA; delete make.talkB; }
     return this._raw = (async () => { const o = {}; for (const k in make) { o[k] = make[k](); await new Promise(r => setTimeout(r, 0)); } return o; })();
   }
 
@@ -126,10 +128,10 @@ export class Sound {
       const i = place(v.x + dx, 0.6, v.z + 0.8, { ref: 2.6, roll: 1.2, send: 0.18, hrtf: dx === 0 });
       chain(loop('white', rnd(0.85, 1)), F('bandpass', 2100, 0.35), G(0.30), i); chain(loop('pink', rnd(0.8, 1)), F('bandpass', 420, 0.5), G(0.36), i); chain(loop('large', rnd(0.9, 1.15)), G(0.42), i); chain(loop('small', rnd(0.6, 0.8)), G(0.5), i);
     }
-    for (const [x, z, r] of [[44, 9, 0.62], [40, -12, 0.55], [-43, 6, 0.6], [4, 5, 0.5]]) {   // still water stirred by bathers
+    for (const [x, z, r] of this.alone ? [] : [[44, 9, 0.62], [40, -12, 0.55], [-43, 6, 0.6], [4, 5, 0.5]]) {   // still water stirred by bathers
       const i = place(x, -0.1, z, { ref: 4, roll: 1, send: 0.06, hrtf: false }), g = G(0.34); chain(loop('large', r), g, i); chain(loop('small', r * 0.7), F('lowpass', 1800), G(0.16), i); drift(g.gain, 0.24, 0.09);
     }
-    for (const [x, z, n, r] of [[46, 6.5, 'talkA', 0.97], [38, -13, 'talkB', 1], [-41, 8, 'talkB', 0.94], [-37, -12, 'talkA', 1.03]]) {
+    for (const [x, z, n, r] of this.alone ? [] : [[46, 6.5, 'talkA', 0.97], [38, -13, 'talkB', 1], [-41, 8, 'talkB', 0.94], [-37, -12, 'talkA', 1.03]]) {
       const i = place(x, 0.4, z, { ref: 3.2, roll: 1.05, send: 0.4, hrtf: false }), g = G(0.9); chain(loop(n, r), F('lowpass', 1700, 0.4), F('highpass', 260), g, i); drift(g.gain, 0.42, 0.04);
     }
     this.windG = G(0.05); const wf = F('bandpass', 420, 0.8), wh = F('bandpass', 1500, 2.2), whG = G(0.10);
@@ -206,11 +208,11 @@ export class Sound {
   // A lamp comes on somewhere in the courtyard (evening.js). A small one only ticks. A floodlight: its relay clacks, the walls answer, and the
   // choke hums until the lamp has its full light. sec: how long that takes
   lamp([x, y, z], big = false, sec = 8) {
-    if (!this.ready || this.muted) return; const C = this.ctx, T = C.currentTime + 0.01, p = C.createPanner(), out = this._G(1), echo = this._G(big ? 0.8 : 0.25); p.distanceModel = 'inverse'; p.refDistance = big ? 12 : 5; p.rolloffFactor = 1;
+    if (!this.ready || this.muted) return; const C = this.ctx, T = C.currentTime + 0.01, p = C.createPanner(), out = this._G(1), echo = this._G(big ? 0.7 : 0.12); p.distanceModel = 'inverse'; p.refDistance = big ? 12 : 4; p.rolloffFactor = big ? 1 : 2.2;      // a small lamp is heard only from close by
     if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z); out.connect(p).connect(this.air); out.connect(echo).connect(this.room);
     const hit = (buf, type, f, q, gain, dur, at = 0) => { const s = C.createBufferSource(), b = this._F(type, f, q), g = this._G(0), t = T + at; s.buffer = this.buf[buf]; s.loop = true; g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(gain, t + 0.0015); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); s.connect(b).connect(g).connect(out); s.start(t, rnd(0, s.buffer.duration * 0.8)); s.stop(t + dur + 0.05); };
-    if (!big) { hit('white', 'bandpass', rnd(2300, 3100), 2.5, 0.5, 0.018); hit('white', 'bandpass', 5200, 1.5, 0.12, 0.01, 0.012); return; }
-    hit('brown', 'lowpass', 260, 0.8, 1.6, 0.11); hit('white', 'bandpass', 1500, 1.6, 1.3, 0.035); hit('white', 'bandpass', 2600, 2, 0.7, 0.03, 0.045);
+    if (!big) { hit('white', 'bandpass', rnd(1500, 2100), 1.8, 0.28, 0.022); return; }      // one soft, dull tick
+    hit('brown', 'lowpass', 260, 0.8, 1.0, 0.11); hit('white', 'bandpass', 1500, 1.6, 0.75, 0.035); hit('white', 'bandpass', 2600, 2, 0.4, 0.03, 0.045);
     for (const [f, a] of [[100, 0.05], [200, 0.032], [300, 0.018], [600, 0.007]]) { const o = C.createOscillator(), g = this._G(0); o.frequency.value = f * 1.0007; g.gain.setValueAtTime(0.0001, T); g.gain.linearRampToValueAtTime(a, T + 0.25); g.gain.setTargetAtTime(a * 0.12, T + sec * 0.45, sec * 0.2); g.gain.setTargetAtTime(0.0001, T + sec * 1.4, sec * 0.25); o.connect(g).connect(out); o.start(T); o.stop(T + sec * 2.6); }
   }
 

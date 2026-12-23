@@ -107,7 +107,7 @@ export class RayTracing {
   constructor(renderer, scene, lighting, rtScene, { trace, mats, blueNoise, lights } = {}) {
     this.renderer = renderer; this.scene = scene; this.lighting = lighting; this.rtScene = rtScene;
     this.quality = 'off'; this.ready = false; this.built = {}; this.W = this.H = 0; this.fresh = true; this.frame = 0; this.quick = 0; this.maxRough = 0.72;
-    this.params = { scale: 0.5, reach: [5, 5, 0.5, 0.35], photoFar: 12, clampDiffuse: 6, clampMirror: 24, faint: 0.004, floods: [42, 0.03], steps: 4, moving: [40, 24], still: 255, water: 'photo' };   // scale: size of the real-time buffers; reach: see uReach in rays.glsl.js; steps of the spatial filter
+    this.params = { scale: 0.5, pixels: 640000, reach: [5, 5, 0.5, 0.35], photoFar: 12, clampDiffuse: 6, clampMirror: 24, faint: 0.004, floods: [42, 0.03], steps: 4, moving: [40, 24], still: 255, water: 'photo' };   // scale: size of the real-time buffers, pixels: but no more than that many (a picture of 2560 x 1600 at full size gets rays for 1012 x 632, not 1280 x 800); reach: see uReach in rays.glsl.js; steps of the spatial filter
     this.uniforms = RT_UNIFORMS; this.lights = lights || localLights(lighting.layout);
     this.twins = new Twins(scene, lighting); this.lit = 0;      // lit: version of the light (js/light_layers.js) that the traced scene shows, 0 = as at 16:19
     this.cam = new THREE.PerspectiveCamera(); this.cam.matrixAutoUpdate = this.cam.matrixWorldAutoUpdate = false;
@@ -188,6 +188,7 @@ export class RayTracing {
     this.quality = q; this.fresh = true; if (!LEVEL[q]) { disposeSet(this.live); this.live = null; }
   }
   get level() { return this.still ? 2 : this.ready ? LEVEL[this.quality] : 0; }
+  get patience() { return Math.round(Math.min(Math.max(0.45 / (this.pace || 1 / 60), 24), 96)); }      // pictures of 0.45 seconds: how long the past counts while the light drifts
   get active() { return this.level > 0; }
   setSize(W, H) { this.W = W; this.H = H; if (this.pools) this.buildPools(); }      // another picture quality may have changed the water's shaders
   reset() { this.fresh = true; }                   // after a cut to another place
@@ -205,7 +206,8 @@ export class RayTracing {
   // ---- one real-time picture
   render(renderer, { camera, dt = 0 } = {}) {
     if (!this.active || !this.W || this.still) return;
-    const w = Math.max(8, Math.ceil(this.W * this.params.scale)), h = Math.max(8, Math.ceil(this.H * this.params.scale)), full = this.quality === 'full';
+    const size = Math.min(this.params.scale, Math.sqrt(this.params.pixels / (this.W * this.H))), w = Math.max(8, Math.ceil(this.W * size)), h = Math.max(8, Math.ceil(this.H * size)), full = this.quality === 'full';
+    if (dt > 0) this.pace = this.pace ? this.pace + 0.1 * (Math.min(dt, 0.05) - this.pace) : Math.min(dt, 0.05);      // seconds per picture, smoothed
     if (!this.live || this.live.w !== w || this.live.h !== h) { disposeSet(this.live); this.live = this.makeSet(w, h, true); this.fresh = true; }
     const B = this.live, state = this.keep(), P = this.params, m = this.m, drift = this.follow(); B.flip ^= 1; this.frame++;
     this.setCamera(camera, true, w, h); this.twins.scale.value = w / this.W;
@@ -218,7 +220,7 @@ export class RayTracing {
 
     // how much of the past may be kept
     const same = !this.fresh && maxDiff(this.vp, this.prev.vp) < 1e-6, sig = this.signature(); if (sig !== this.sig) { if (this.sig !== undefined && !drift) { this.quick = 24; if (this.look) this.rtScene.capture(renderer, this.look); } this.sig = sig; }   // a light was switched
-    const u = m.temporal.uniforms, cap = this.quick > 0 ? 6 : this.slow > 0 ? 24 : Infinity; if (this.quick > 0) this.quick--; if (this.slow > 0) this.slow--;
+    const u = m.temporal.uniforms, cap = this.quick > 0 ? 6 : this.slow > 0 ? this.patience : Infinity; if (this.quick > 0) this.quick--; if (this.slow > 0) this.slow--;
     u.uHist.value.set(Math.min(same ? P.still : P.moving[0], cap), Math.min(same ? P.still : P.moving[1], cap), same ? 1 : 0, this.fresh ? 0 : 1);
     bind(u, B.raw.textures, 'tD', 'tS', 'tX'); bind(u, past.textures, 'hD', 'hS', 'hX', 'hM'); u.hGuide.value = old.textures[0];
     u.uPrevVP.value.copy(this.prev.vp); u.uPrevEye.value.copy(this.prev.eye); u.uPrevR.value.copy(this.prev.r); u.uPrevPrj.value.copy(this.prev.prj);
@@ -287,11 +289,12 @@ export class RayTracing {
   }
   // Another time of day (js/evening.js): lamps, whatever glows, the light at the hit points, sky and pools of the traced scene go along. all: and the
   // surrounding light at once. Says whether the light is only drifting: then the pictures of the past fade out within half a second and nothing starts anew.
+  // While the clock runs it always drifts, also when a lamp strikes: a fresh start would show as a burst of noise.
   follow(all = false) {
     const L = this.lighting, v = L.lightVersion || 0, e = L.evening; if (v === this.lit && e?.crude === this.crude && !all) return this.slow > 0; const was = this.level0, first = !was; this.lit = v; this.crude = e?.crude;      // crude: the stand-in until light_layers.js has arrived
     this.twins.relight(); this.rtScene.relight(this.renderer, e?.glow); this.pickLights(this.view.uEye.value);
-    const t = performance.now(), around = all || first || t - (this.asked || 0) > 400; if (around) this.asked = t; if (this.look) this.rtScene.capture(this.renderer, this.look, { around, wait: all || first }); this.slow = 24; const now = this.level0 = [L.uniforms.uEnvRef.value, ...L.uniforms.uSpotCol.value.map(c => c.x)], top = Math.max(...now, 1e-3);
-    return !first && !!was && now.every((x, i) => Math.abs(x - was[i]) < 0.12 * Math.max(x, was[i], i ? 0.3 * top : 0));
+    const t = performance.now(), around = all || first || t - (this.asked || 0) > 400; if (around) this.asked = t; if (this.look) this.rtScene.capture(this.renderer, this.look, { around, wait: all || first }); this.slow = this.patience; const now = this.level0 = [L.uniforms.uEnvRef.value, ...L.uniforms.uSpotCol.value.map(c => c.x)], top = Math.max(...now, 1e-3);
+    return !first && !!was && (!!e?.playing || now.every((x, i) => Math.abs(x - was[i]) < 0.12 * Math.max(x, was[i], i ? 0.3 * top : 0)));
   }
   pickLights(eye) {                                // the strongest ones here, if there are too many
     const k = q => q.color[0] / (4 + eye.distanceToSquared(_v.fromArray(q.pos))), L = this.lights.length > LAMP_N ? [...this.lights].sort((a, b) => k(b) - k(a)).slice(0, LAMP_N) : this.lights, u = this.rays, g = this.lighting.uniforms.uLampGain?.value ?? 1, e = this.lighting.evening, f = e?.glow.globes ?? 1;

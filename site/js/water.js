@@ -112,7 +112,7 @@ export class PlanarReflection {
     this.scale = scale; this.y = y; this.overscan = overscan; this.clipBias = clipBias;
     this.enabled = true;
     // The image is drawn again after at most `every` + 1 pictures, sooner when the view turns or moves. Set valid = false after a cut.
-    this.every = 1; this.valid = false; this.age = 0; this.eye = new THREE.Vector3(); this.dir = new THREE.Vector3();
+    this.every = 1; this.valid = false; this.age = 0; this.eye = new THREE.Vector3(); this.dir = new THREE.Vector3(); this.steady = true;      // steady: without the subpixel shift of the picture
     this.waves = new Waves();
     this.prePasses = [r => this.waves.render(r)];        // callbacks(renderer) that run before the mirror image (waves, ripple simulation)
     this.rt = new THREE.WebGLRenderTarget(w, h, {
@@ -168,6 +168,10 @@ export class PlanarReflection {
     v.near = camera.near; v.far = camera.far; v.layers.mask = camera.layers.mask;
 
     const P = v.projectionMatrix.copy(camera.projectionMatrix), p = P.elements;
+    // Every picture is drawn shifted by a part of a pixel (taa.js). Not the mirror image: it is drawn every second picture only and is coarser than the picture, so with the shift every
+    // edge in it would look different after each drawing, and on water little of the past is kept that could even this out. (A photo adds up many shifted pictures: there it stays.)
+    const jx = 2 * FRAME.jitter.x / FRAME.size.x, jy = 2 * FRAME.jitter.y / FRAME.size.y;
+    if (this.steady && !FRAME.photo && Math.abs(p[8] + jx) < 1e-7 && Math.abs(p[9] + jy) < 1e-7) { p[8] = 0; p[9] = 0; }
     p[0] /= this.overscan; p[5] /= this.overscan; p[8] = -p[8];
     // Oblique near plane = water surface (Lengyel), so nothing below the water leaks into the image.
     const plane = _plane.setComponents(0, 1, 0, -(y0 + this.clipBias)).applyMatrix4(v.matrixWorldInverse);
@@ -250,7 +254,8 @@ uniform mat4 uReflMat;
 uniform vec4 uReflInfo;
 // sigma: rms slope (per axis) of the waviness inside the pixel, top: brightest value taken from the image. Above ${f(MIRROR_TOP)} the lamps count with their full light (cutLamps).
 vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
-  if (uReflInfo.w < 0.5) return vec3(0.0);
+  vec3 sum = vec3(0.0); float w = 1.0;
+  if (uReflInfo.w >= 0.5){
   vec3 I = p - cameraPosition; float D = length(I); I /= D;
   vec3 h = vec3(I.x, 0.0, I.z); h /= max(length(h), 1e-3);
   vec3 m0 = normalize(n - h * (1.7 * sigma)), m1 = normalize(n + h * (1.7 * sigma)), r0 = reflect(I, m0), r1 = reflect(I, m1);
@@ -259,7 +264,7 @@ vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
   vec2 a = c0.xy / max(c0.w, 1e-3), b = c1.xy / max(c1.w, 1e-3);
   float k = uReflInfo.z * dist / (D + dist), side = 2.0 * sigma * max(-dot(I, n), 0.06) * k;        // texels
   float lod = log2(max(max(side, length((b - a) * uReflInfo.xy) * 1.15 / float(REFLECTION_TAPS)), 1.0));
-  float w0 = max(-dot(I, m0), 0.0) + 0.003, w1 = max(-dot(I, m1), 0.0) + 0.003, w = 0.0; vec3 sum = vec3(0.0);
+  float w0 = max(-dot(I, m0), 0.0) + 0.003, w1 = max(-dot(I, m1), 0.0) + 0.003; w = 0.0;
   for (int i = 0; i < REFLECTION_TAPS; i++){
     float t = (float(i) + 0.5) / float(REFLECTION_TAPS), x = (t * 2.0 - 1.0) * 1.7, g = exp(-0.5 * x * x) * mix(w0, w1, t);
     vec2 uv = mix(a, b, t), o = abs(uv - 0.5) * 2.0;
@@ -267,7 +272,8 @@ vec3 mirrorSmear(vec3 p, vec3 n, float sigma, float dist, float top){
     vec4 c = textureLod(uReflTex, clamp(uv, 0.004, 0.996), l); if (top > ${f(MIRROR_TOP)}) c.rgb += max(c.a - 1.0, 0.0) * vec3(${f(MIRROR_TOP)}, ${f(MIRROR_TOP * 0.81)}, ${f(MIRROR_TOP * 0.47)});
     sum += g * min(c.rgb, vec3(top)); w += g;
   }
-  return sum / w;
+  }
+  return sum / w;                    // one way out only (Direct3D)
 }
 vec3 sampleReflection(vec3 worldPos, vec3 n, float roughness){
   return mirrorSmear(worldPos, n, 0.7 * roughness * roughness, 11.0, 24.0);
@@ -435,6 +441,10 @@ class LampGrid {
 
 const WATER_VERT = /* glsl */`varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
 
+// Where the plan says that the copings of the whirl stand out of the water (top: their height over the deck), the walls go straight down from the surface: no ledge under water.
+const ringTop = (L, deep) => L.whirl && L.whirl.top !== undefined && L.whirl.top > L.water_y ? 0 : deep;
+// inner radius of the inner wall, its outer radius, inner radius of the outer wall
+const WHIRL = L => L.whirl && L.whirl.inner_ring && ringTop(L, 1) === 0 ? [L.whirl.inner_ring.r_in, L.whirl.inner_ring.r_out, L.whirl.outer_wall.r_in] : [1.95, 2.0, 4.7];
 const ring = (W, k, top) => W && [k === 0 ? W.inner_ring : W.outer_wall].map(r => `vec4(${[r.r_in, r.r_out, ...r.gap_deg.map(a => a * Math.PI / 180)].map(f)}), ${f(top)}`)[0];
 const ROOF = L => ['roof_r', 'roof_l'].map((id, i) => `vec3(${(L.spots.find(s => s.id === id)?.pos || [i ? -13.2 : 13.2, 12.4, 21.2]).map(f)})`);
 const WATER_FRAG = L => /* glsl */`
@@ -669,21 +679,28 @@ vec3 basin(vec3 p, vec3 d, Hit q, vec3 E, float foot){
 #ifdef POOL_HALF
 float alongEdge(vec2 x){             // metres along the nearest edge of the pool
   vec2 q = vec2((x.x - uRound.x) * uRound.w, x.y - uRound.y);
-  if (q.x > 0.0) return atan(q.y, q.x) * uRound.z;
-  ${L.platform ? `vec2 b = vec2(abs(x.x) - ${f(L.platform.cx)}, x.y); if (dot(b, b) < ${f((L.platform.r + 0.5) ** 2)}) return atan(b.y, b.x) * ${f(L.platform.r)};` : ''}
-  return uRound.z - abs(q.y) < abs(x.x) - ${f(L.platform ? 29.4 : 30)} ? x.x : x.y;
+  float u = uRound.z - abs(q.y) < abs(x.x) - ${f(L.platform ? 29.4 : 30)} ? x.x : x.y;
+  ${L.platform ? `vec2 b = vec2(abs(x.x) - ${f(L.platform.cx)}, x.y); if (dot(b, b) < ${f((L.platform.r + 0.5) ** 2)}) u = atan(b.y, b.x) * ${f(L.platform.r)};` : ''}
+  if (q.x > 0.0) u = atan(q.y, q.x) * uRound.z;
+  return u;
 }
 #ifdef POOL_WHIRL
 const vec2 WC = vec2(${L.whirl ? `${f(L.whirl.cx)}, ${f(L.whirl.cz)}` : '0.0, 0.0'});
 // A ring of masonry that stands in the pool, open on one side. a: inner and outer radius, opening from .. to (radians), top: metres below the surface.
 void ringHit(vec2 p, vec3 d, vec4 a, float top, inout Hit h, inout vec2 uv){
   float tt = top / -d.y; vec2 q = p - WC, e = q + d.xz * tt; float r = length(e), g = atan(e.y, e.x); g += g < 0.0 ? 6.2831853 : 0.0;
-  if (tt < h.t && r > a.x && r < a.y && !(g > a.z && g < a.w)){ h = Hit(tt, 3.0, r - a.x); uv = vec2(g * a.y, r); return; }
-  // its upright faces: the outer one from outside, the inner one from inside
-  float A = max(dot(d.xz, d.xz), 1e-5), b = dot(q, d.xz), l = length(q), R = l > a.y ? a.y : a.x, D = b * b - A * (l * l - R * R); if (D <= 0.0 || (l < a.y && l > a.x)) return;
-  float t = (l > a.y ? -b - sqrt(D) : -b + sqrt(D)) / A; if (t <= tt || t >= h.t) return;
-  e = q + d.xz * t; g = atan(e.y, e.x); g += g < 0.0 ? 6.2831853 : 0.0; if (g > a.z && g < a.w) return;
-  h = Hit(t, 4.0, 99.0); uv = vec2(g * R, -d.y * t);
+  if (tt < h.t && r > a.x && r < a.y && !(g > a.z && g < a.w)){ h = Hit(tt, 3.0, r - a.x); uv = vec2(g * a.y, r); }
+  else {
+    // its upright faces: the outer one from outside, the inner one from inside
+    float A = max(dot(d.xz, d.xz), 1e-5), b = dot(q, d.xz), l = length(q), R = l > a.y ? a.y : a.x, D = b * b - A * (l * l - R * R);
+    if (D > 0.0 && !(l < a.y && l > a.x)){
+      float t = (l > a.y ? -b - sqrt(D) : -b + sqrt(D)) / A;
+      if (t > tt && t < h.t){
+        e = q + d.xz * t; g = atan(e.y, e.x); g += g < 0.0 ? 6.2831853 : 0.0;
+        if (!(g > a.z && g < a.w)){ h = Hit(t, 4.0, 99.0); uv = vec2(g * R, -d.y * t); }
+      }
+    }
+  }
 }
 #endif
 
@@ -692,7 +709,7 @@ void ringHit(vec2 p, vec3 d, vec4 a, float top, inout Hit h, inout vec2 uv){
 vec3 mineral(vec3 p, vec3 d, vec3 E, float net, float foot, vec4 B, vec2 bl, vec2 bAx){
   Hit h = under(p, d); vec2 uv = vec2(0.0);
 #ifdef POOL_WHIRL
-  if (dot(p.xz - WC, p.xz - WC) < 42.0){ ringHit(p.xz, d, ${ring(L.whirl, 0, 0.42) || 'vec4(1.0), 9.0'}, h, uv); ringHit(p.xz, d, ${ring(L.whirl, 1, 0.10) || 'vec4(1.0), 9.0'}, h, uv); }
+  if (dot(p.xz - WC, p.xz - WC) < 42.0){ ringHit(p.xz, d, ${ring(L.whirl, 0, ringTop(L, 0.42)) || 'vec4(1.0), 9.0'}, h, uv); ringHit(p.xz, d, ${ring(L.whirl, 1, ringTop(L, 0.10)) || 'vec4(1.0), 9.0'}, h, uv); }
 #endif
   float t = h.t, down = -d.y; vec3 ext = uAbsorb + uHaze, light = E * uMilk / PI * (1.0 + 0.30 * (net - 1.0)), col = light;
   if (ext.g * t < 4.5){
@@ -744,7 +761,8 @@ void main(){
   { // the whirl circle: air bubbles up over the ring of seats, and the water runs round between the two walls
     vec2 q = p - WC; float r = length(q);
     if (r < 5.4){
-      float bub = smoothstep(1.05, 1.35, r) * (1.0 - smoothstep(2.0, 2.7, r)), run = smoothstep(2.0, 2.6, r) * (1.0 - smoothstep(4.0, 4.7, r)), a = atan(q.y, q.x);
+      // bubbles inside the inner wall, running water in the corridor between the two walls (the walls themselves stand out of the water: a prop of the model)
+      float bub = smoothstep(${f(WHIRL(L)[0] - 0.9)}, ${f(WHIRL(L)[0] - 0.6)}, r) * (1.0 - smoothstep(${f(WHIRL(L)[0] - 0.25)}, ${f(WHIRL(L)[0])}, r)), run = smoothstep(${f(WHIRL(L)[1])}, ${f(WHIRL(L)[1] + 0.3)}, r) * (1.0 - smoothstep(${f(WHIRL(L)[2] - 0.3)}, ${f(WHIRL(L)[2])}, r)), a = atan(q.y, q.x);
       foam = max(foam, 0.62 * bub); churn = max(churn, max(0.8 * bub, 0.45 * run)); go = p - vec2(a * 3.2 - uTime * 0.24, r * 1.6); fr = r; fa = a * 0.5;
     }
   }
@@ -895,9 +913,13 @@ void main(){
   }
   refl = lowMist(refl, V.y, max(E - dayE, 0.0) * vec3(0.56, 0.40, 0.19) + dayE * 0.28);      // the angle of the calm water, or the mist would even out the ripples. At dusk the lamps and the lit walls colour the mist (far water in his photographs: 0.29 / 0.25 / 0.20), by day it is thin and grey
   // ---- contact line: the water climbs whatever stands in it. A dark wet line, and the bright edge of the meniscus.
-  float w = min(fwidth(touch), 2.0 * footL) + 1e-4, rim = exp(-max(touch, 0.0) / (0.020 + 0.5 * w)) * step(-0.05, touch), men = hard * 0.010 / (0.010 + w), md = (touch - 0.016) / (0.007 + 0.6 * w);
+  // Both are thinner than a pixel from a few metres on: each is the mean over the pixel's stretch of water (lo .. hi metres from the thing), cut off at the thing itself. A value taken at one
+  // point of the pixel would change with the part of a pixel by which every picture is shifted, and the water line would alternate from picture to picture.
+  float w = min(fwidth(touch), 2.0 * footL) + 1e-4, lo = max(touch - 0.5 * w, 0.0), hi = max(touch + 0.5 * w, lo + 1e-4);
+  float rim = 0.020 * (exp(-lo / 0.020) - exp(-hi / 0.020)) / (hi - lo) * step(-0.05, touch);
+  float men = hard * 0.0062 * (tanh(1.2 * (hi - 0.016) / 0.007) - tanh(1.2 * (lo - 0.016) / 0.007)) / (hi - lo);      // a bright line 7 mm wide, 16 mm out: the integral of exp(-x * x)
   body *= 1.0 - 0.45 * rim; refl *= 1.0 - 0.35 * rim;
-  vec3 col = mix(body, refl, F) + glint + (E * vec3(0.20, 0.21, 0.20) + 0.05) * (men * exp(-md * md));
+  vec3 col = mix(body, refl, F) + glint + (E * vec3(0.20, 0.21, 0.20) + 0.05) * men;
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -1171,7 +1193,12 @@ export class LaneRopes {
       // slanting ridges: tilt the normal over them, darken the wet gaps; where they are smaller than a pixel only their mean remains
       afterNormal: `{ float a = atan(vBathN.z, vBathN.y), ph = vBathPos.x * ${f(2 * Math.PI / ROPE_PITCH)} - a, fine = 1.0 - smoothstep(1.3, 3.0, fwidth(vBathPos.x) * ${f(2 * Math.PI / ROPE_PITCH)});
         diffuseColor.rgb *= mix(0.74, 0.40 + 0.62 * smoothstep(-0.75, 0.35, cos(ph)), fine);
-        normal = normalize(normal + (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz * (0.75 * sin(ph) * fine)); roughnessFactor = mix(0.5, roughnessFactor, fine); }` });
+        normal = normalize(normal + (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz * (0.75 * sin(ph) * fine)); roughnessFactor = mix(0.5, roughnessFactor, fine);
+        // A tube as thin as a pixel shows all its sides in one sample: the highlight of a lamp would jump on and off with the part of a pixel by which each picture is shifted.
+        // So the gloss is widened by the spread of the normals inside the pixel (Kaplanyan 2016), and a tube thinner than that is lit as its visible half is on average.
+        vec3 nx = dFdx(vBathN), ny = dFdy(vBathN); float spread = 0.5 * (dot(nx, nx) + dot(ny, ny)), thin = smoothstep(0.35, 1.4, sqrt(spread));
+        roughnessFactor = pow(min(pow(roughnessFactor, 4.0) + min(spread, 0.30), 1.0), 0.25);
+        normal = normalize(mix(normal, normalize(normalize(vViewPosition) + (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz), 0.85 * thin)); }` });
     const n = Math.round(2 * ROPE_X / ROPE_BLOCK), col = [0xf1eee4, 0x0f6b43, 0xc21a26].map(c => new THREE.Color(c));
     this.blocks = ROPE_Z.flatMap((z, r) => Array.from({ length: n }, (_, i) => ({ x: -ROPE_X + (i + 0.5) * ROPE_BLOCK, z, c: col[(i + r) % 3] })));
     this.far = new THREE.InstancedMesh(tube(2, 7, false), mat, this.blocks.length); this.near = new THREE.InstancedMesh(tube(75, 9, true), mat, 32);

@@ -8,6 +8,7 @@
 //   X       x, y = lit share of the two near floodlights and of the four on the roofs; before filtering z = rays spent on this pixel
 //
 // Nothing in a loop uses implicit derivatives, so Direct3D compiles real loops with one copy of the ray traversal per shader.
+// Functions that give a value have one return, at the end: its compiler warns of a value it cannot follow otherwise (X4000).
 export const FOLK_N = 128;                // people that lightmapped ground looks out for
 export const MOVING_N = 8;                // guests who walk or swim: around them and where they are mirrored the past counts less
 export const LAMP_N = 96;                 // lamp globes that shadow rays can choose from
@@ -77,8 +78,9 @@ vec4 rlRandom(ivec2 q){ vec4 b = texelFetch(uBlue, (q + uSalt) & 127, 0) * (255.
 void rlFrame(vec3 n, out vec3 t, out vec3 b){ float s = n.z >= 0.0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), c = n.x * n.y * a; t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x); b = vec3(c, s + n.y * n.y * a, -n.y); }
 // Sparks are cut in real time (uClamp), never in photo mode. A value that is not a number is dropped, tested on the bits.
 vec3 rlTame(vec3 c){
-  if (any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f7fffffu)))) return vec3(0.0);
-  float m = max(c.r, max(c.g, c.b)); return m > uClamp ? c * (uClamp / m) : max(c, 0.0);
+  bool bad = any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f7fffffu))); vec3 o = vec3(0.0);
+  if (!bad){ float m = max(c.r, max(c.g, c.b)); o = m > uClamp ? c * (uClamp / m) : max(c, 0.0); }
+  return o;
 }
 // Rays start a little off the surface: the traced scene is slightly coarser than the drawn one.
 vec3 rlLift(Px s){ return s.p + s.g * (0.012 + 0.0012 * s.dist); }
@@ -107,11 +109,13 @@ float rlF(int cls, float vh){ return cls == 3 ? 1.0 : 0.04 + 0.96 * rlSchlick(vh
 // What lamp j adds to this pixel when nothing stands in between, diffuse and mirrored part together. Shadow rays pick a lamp
 // in proportion to it, so the only noise left is the shadow itself.
 float rlGain(int j, Px s, float kd, float a, float nv){
-  vec3 d = uLamp[j].xyz - s.p; float d2 = dot(d, d), D = sqrt(d2); vec3 L = d / D; float nl = dot(s.n, L);
-  if (nl <= 0.0 || dot(s.g, L) <= 0.0) return 0.0;
-  float k = kd / PI;
-  if (a < 0.9){ float w = min(a + uLamp[j].w / (2.0 * D), 1.0), q = a / w; vec3 h = normalize(L + s.v); k += rlD(w, max(dot(s.n, h), 0.0)) * q * q * rlV(w, nl, nv) * rlF(s.cls, max(dot(s.v, h), 0.0)); }
-  return rlLum(uLampI[j].rgb) / d2 * nl * k;
+  vec3 d = uLamp[j].xyz - s.p; float d2 = max(dot(d, d), 1e-8), D = sqrt(d2); vec3 L = d / D; float nl = dot(s.n, L), g = 0.0;
+  if (nl > 0.0 && dot(s.g, L) > 0.0){
+    float k = kd / PI;
+    if (a < 0.9){ float w = min(a + uLamp[j].w / (2.0 * D), 1.0), q = a / w; vec3 h = normalize(L + s.v); k += rlD(w, max(dot(s.n, h), 0.0)) * q * q * rlV(w, nl, nv) * rlF(s.cls, max(dot(s.v, h), 0.0)); }
+    g = rlLum(uLampI[j].rgb) / d2 * nl * k;
+  }
+  return g;
 }
 float rlCap(float r2){ r2 = min(r2, 1.0); return r2 / (1.0 + sqrt(1.0 - r2)); }                 // 1 - cosine of the angle a globe covers, r2 = (radius / distance)^2; exact also when it is tiny
 float rlCone(int j, vec3 p){ vec3 d = uLamp[j].xyz - p; return 2.0 * PI * max(rlCap(uLamp[j].w * uLamp[j].w / max(dot(d, d), 1e-4)), 1e-9); }
@@ -129,7 +133,7 @@ void main(){
   vec3 soft = blur > 0.0 ? rlFar(volAt(s.p + s.g * 0.3), normalize(mix(reflect(-s.v, s.n), s.n, s.rough * s.rough))) : vec3(0.0);
   if (blur >= 1.0){ oS = vec4(soft, 5.0); return; }
   vec4 u = rlRandom(q);
-  float a = max(s.rough * s.rough, 0.002); vec3 T, B; rlFrame(s.n, T, B);
+  float a = max(s.rough * s.rough, 0.002); vec3 T = vec3(0.0), B = vec3(0.0); rlFrame(s.n, T, B);
   vec3 V = vec3(dot(s.v, T), dot(s.v, B), max(dot(s.v, s.n), 0.02));
   // visible normals of the microfacets (Dupuy and Benyoub 2023)
   vec3 w = normalize(vec3(a * V.xy, V.z)); float ph = 2.0 * PI * u.x, z = (1.0 - u.y) * (1.0 + w.z) - w.z, r = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
@@ -138,12 +142,12 @@ void main(){
   vec3 d = T * L.x + B * L.y + s.n * L.z; float up = dot(d, s.g); if (up < 0.004) d = normalize(d + s.g * (0.008 - 2.0 * min(up, 0.0)));
   float weight = rlV(a, nl, nv) * 4.0 * nl * nv / max(rlG1(a, nv), 1e-4) * rlF(s.cls, vh) / rlEnv(s.cls, s.rough, nv);
 
-  oX.z = 1.0; RtHit h; vec3 c; float t = 250.0; rtCone = 0.0015 + 0.5 * a;
+  oX.z = 1.0; RtHit h; vec3 c = vec3(0.0); float t = 250.0; rtCone = 0.0015 + 0.5 * a;
   if (rtHit(rlLift(s), d, 250.0, h)){
     t = h.t;
     if (h.mat == RT_LAMP){
       float kd = s.cls == 2 ? uAll : 0.0, sum = 0.0, mine = 0.0, best = 1.0, cone = 1.0, on = 1.0; vec3 e = s.p + d * h.t;
-      for (int j = 0; j < uLampN; j++){ float g = rlGain(j, s, kd, a, nv); sum += g; float o = distance(uLamp[j].xyz, e); if (o < best){ best = o; mine = g; cone = rlCone(j, s.p); on = uLampI[j].w; } }
+      for (int j = 0; j < ${LAMP_N}; j++){ if (j >= uLampN) break; float g = rlGain(j, s, kd, a, nv); sum += g; float o = distance(uLamp[j].xyz, e); if (o < best){ best = o; mine = g; cone = rlCone(j, s.p); on = uLampI[j].w; } }
       c = h.emit * on;
       if (uShared > 0.5 && s.cls != 4){            // both kinds of rays find the lamp: share it out (balance heuristic)
         float pl = sum > 0.0 ? mine / sum / cone : 0.0, pb = rlD(a, H.z) * rlG1(a, nv) / (4.0 * nv); c *= pb / (pb + pl);
@@ -170,7 +174,7 @@ void main(){
   vec3 d = normalize(n + 0.999 * vec3(r * cos(a), r * sin(a), z)); float up = dot(d, s.g); if (up < 0.01) d = normalize(d + s.g * (0.02 - 2.0 * min(up, 0.0)));
   float far = uReach.y, near = uReach.z * (1.0 - smoothstep(12.0, 18.0, s.dist));
   if (baked){                                                      // only people are missing in the lightmaps: far from them there is nothing to look for
-    far = near > 0.0 ? uReach.w : 0.0; for (int i = 0; i < uFolkN; i++) if (distance(uFolk[i].xyz, s.p) < uFolk[i].w + uReach.x * 0.6) far = uReach.x;
+    far = near > 0.0 ? uReach.w : 0.0; for (int i = 0; i < ${FOLK_N}; i++){ if (i >= uFolkN) break; if (distance(uFolk[i].xyz, s.p) < uFolk[i].w + uReach.x * 0.6) far = uReach.x; }
     if (far <= 0.0) return;
     if (far < uReach.x && uSparse > 0.5 && ((q.x & 1) + (q.y & 1) * 2) != uTurn){ oD.a = 2.0; return; }       // these contacts are faint and stand still: a quarter of the pixels per picture will do. 2 = no news, keep the history
   }
@@ -201,15 +205,22 @@ uniform ivec2 uNear;                      // the two near ones
 uniform float uReachF, uDim;              // floodlight shadows are traced up to this distance and from this irradiance on; elsewhere the shadow atlas serves
 uniform float uRough, uAll, uFaint;       // uAll: 1 = this light is missing in D and has to be added here. uFaint: radiance below which no shadow ray is spent
 uniform float uSparse;
-uniform int uRayN;                        // 3. A uniform, so that the compiler cannot unroll the loop
+uniform int uRayN;                        // 3. A uniform on purpose, the one loop here without a fixed count: with a fixed 3 Direct3D's compiler may write the walk through the tree three times over
 // Asks the shadow atlas in a wide ring: 1 all lit, 0 all dark, -1 there is an edge nearby and only a ray can tell.
+// It is called inside a loop: textureGrad with no slope, because Direct3D's translation of textureLod on a shadow map asks for derivatives (X3595).
+float rlAtlas(vec3 c){ return textureGrad(uShadowAtlas, c, vec2(0.0), vec2(0.0)); }
 float rlProbe(int i, vec3 p){
-  vec4 q = uSpotMat[i] * vec4(p, 1.0); if (q.w <= 0.0) return 0.0;
-  vec3 c = q.xyz / q.w; vec4 t = uSpotTile[i]; vec2 e = 5.0 / vec2(textureSize(uShadowAtlas, 0)); if (c.x < t.x + e.x || c.y < t.y + e.y || c.x > t.z - e.x || c.y > t.w - e.y) return -1.0;
-  float z = c.z - 0.00003, l = textureLod(uShadowAtlas, vec3(c.xy, z), 0.0);
-  l += textureLod(uShadowAtlas, vec3(c.xy + e * vec2(0.92, 0.38), z), 0.0); l += textureLod(uShadowAtlas, vec3(c.xy + e * vec2(-0.38, 0.92), z), 0.0);
-  l += textureLod(uShadowAtlas, vec3(c.xy + e * vec2(-0.92, -0.38), z), 0.0); l += textureLod(uShadowAtlas, vec3(c.xy + e * vec2(0.38, -0.92), z), 0.0);
-  return l < 0.001 ? 0.0 : l > 4.999 ? 1.0 : -1.0;
+  vec4 q = uSpotMat[i] * vec4(p, 1.0); float known = 0.0;
+  if (q.w > 0.0){
+    vec3 c = q.xyz / q.w; vec4 t = uSpotTile[i]; vec2 e = 5.0 / vec2(textureSize(uShadowAtlas, 0)); known = -1.0;
+    if (c.x >= t.x + e.x && c.y >= t.y + e.y && c.x <= t.z - e.x && c.y <= t.w - e.y){
+      float z = c.z - 0.00003, l = rlAtlas(vec3(c.xy, z));
+      l += rlAtlas(vec3(c.xy + e * vec2(0.92, 0.38), z)); l += rlAtlas(vec3(c.xy + e * vec2(-0.38, 0.92), z));
+      l += rlAtlas(vec3(c.xy + e * vec2(-0.92, -0.38), z)); l += rlAtlas(vec3(c.xy + e * vec2(0.38, -0.92), z));
+      known = l < 0.001 ? 0.0 : l > 4.999 ? 1.0 : -1.0;
+    }
+  }
+  return known;
 }
 void main(){
   oD = oS = vec4(0.0); oX = vec4(0.0);
@@ -225,14 +236,14 @@ void main(){
         float sum = 0.0, v = k == 0 ? u.x : u.z; int j = -1; vec3 L = vec3(0.0, 1.0, 0.0);
         for (int i = 0; i < ${SPOT_N}; i++){
           if ((i == uNear.x || i == uNear.y) != (k == 0)) continue;
-          vec3 l; float ds, at = spotAtten(i, s.p, l, ds), E = at * max(dot(s.g, l), 0.0) * max(uSpotCol[i].r, uSpotCol[i].g); if (E <= uDim) continue;
+          vec3 l = vec3(0.0); float ds = 0.0, at = spotAtten(i, s.p, l, ds), E = at * max(dot(s.g, l), 0.0) * max(uSpotCol[i].r, uSpotCol[i].g); if (E <= uDim) continue;
           sum += E; float p = E / sum; if (v < p){ j = i; L = l; v /= p; } else v = (v - p) / max(1.0 - p, 1e-6);
         }
         if (j >= 0){
           float known = k == 1 && uSparse > 0.5 && s.cls == 1 ? rlProbe(j, s.p + s.g * (0.012 + 0.0016 * distance(uSpotPos[j], s.p))) : -1.0;
           if (known >= 0.0) oX.y = known;                          // walls and ground far from any shadow's edge
           else {
-            vec3 T, B; rlFrame(L, T, B); float r = uFloodR[j] * sqrt(clamp(v, 0.0, 1.0)), p = 2.0 * PI * (k == 0 ? u.y : u.w);
+            vec3 T = vec3(0.0), B = vec3(0.0); rlFrame(L, T, B); float r = uFloodR[j] * sqrt(clamp(v, 0.0, 1.0)), p = 2.0 * PI * (k == 0 ? u.y : u.w);
             to = uSpotPos[j] + T * (r * cos(p)) + B * (r * sin(p)); stop = uFloodStop[j]; go = true;
           }
         }
@@ -240,10 +251,10 @@ void main(){
     } else if ((kd > 0.0 || a < 1.0) && s.cls != 4){          // the glints of lamps in window panes are left to chance
       // pick one light, then a point on it
       float sum = 0.0, best = 0.0, v = fract(u.x + 0.5); int j = -1;
-      for (int i = 0; i < uLampN; i++){ float g = rlGain(i, s, kd, a, nv); if (g <= 0.0) continue; sum += g; float p = g / sum; if (v < p){ j = i; best = g; v /= p; } else v = (v - p) / (1.0 - p); }
+      for (int i = 0; i < ${LAMP_N}; i++){ if (i >= uLampN) break; float g = rlGain(i, s, kd, a, nv); if (g <= 0.0) continue; sum += g; float p = g / sum; if (v < p){ j = i; best = g; v /= p; } else v = (v - p) / (1.0 - p); }
       if (j >= 0 && sum > uFaint){
         vec4 g = uLamp[j]; vec3 I = uLampI[j].rgb, d = g.xyz - s.p; float D = length(d); d /= D;
-        float cap = max(rlCap(g.w * g.w / (D * D)), 1e-9), c = 1.0 - u.z * cap, r = sqrt(max(1.0 - c * c, 0.0)), p = 2.0 * PI * u.w; vec3 T, B; rlFrame(d, T, B);
+        float cap = max(rlCap(g.w * g.w / (D * D)), 1e-9), c = 1.0 - u.z * cap, r = sqrt(max(1.0 - c * c, 0.0)), p = 2.0 * PI * u.w; vec3 T = vec3(0.0), B = vec3(0.0); rlFrame(d, T, B);
         vec3 L = normalize(T * (r * cos(p)) + B * (r * sin(p)) + d * c); float nl = dot(s.n, L), pick = best / sum;
         if (nl > 0.0 && dot(s.g, L) > 0.0){
           toD = I * (kd * nl / (PI * D * D * pick));
@@ -283,9 +294,12 @@ vec3 sq(vec3 c){ return c / (1.0 + rlLum(c)); }
 vec3 un(vec3 c){ return c / max(1.0 - rlLum(c), 0.002); }
 // How well does an old pixel belong to the surface through p?
 float same(ivec2 t, vec3 p, vec3 n, vec3 g, float tol, float dn){
-  vec4 a = texelFetch(hGuide, t, 0); if (a.z <= 0.0 || a.w > 1.5 || dot(rlOctDec(a.xy), n) < dn) return 0.0;
-  vec2 c = (vec2(t) + 0.5) / uSize * 2.0 - 1.0; vec3 r = uPrevR * vec3((c.x + uPrevPrj.z) * uPrevPrj.x, (c.y + uPrevPrj.w) * uPrevPrj.y, -1.0);
-  return abs(dot(uPrevEye + normalize(r) * a.z - p, g)) < tol ? 1.0 : 0.0;
+  vec4 a = texelFetch(hGuide, t, 0); float ok = 0.0;
+  if (a.z > 0.0 && a.w <= 1.5 && dot(rlOctDec(a.xy), n) >= dn){
+    vec2 c = (vec2(t) + 0.5) / uSize * 2.0 - 1.0; vec3 r = uPrevR * vec3((c.x + uPrevPrj.z) * uPrevPrj.x, (c.y + uPrevPrj.w) * uPrevPrj.y, -1.0);
+    ok = abs(dot(uPrevEye + normalize(r) * a.z - p, g)) < tol ? 1.0 : 0.0;
+  }
+  return ok;
 }
 void main(){
   oD = oS = oX = oM = vec4(0.0);

@@ -18,7 +18,7 @@ def maps(D, gone=()):
         try: q = pickle.load(open(W + f'build/props/v3/parts/{n}.pkl', 'rb')); e = (q.lo[0], q.hi[0], q.lo[2], q.hi[2], q.hi[1])
         except Exception: e = (-.8, .8, -.38, .25, .86) if 'bench' in n else (-.35, .35, -.35, .35, 1.)
         if n.startswith('tree'): e = (-.35, .35, -.35, .35, 3)
-        if n in ('stair_rail', 'swim_rail', 'deck_mat'): continue
+        if n in ('stair_rail', 'swim_rail', 'deck_mat', 'slippers'): continue
         for x, y, z, t, k, *_ in l:
             if y > .5 or e[4] < .05: continue
             c, s = math.cos(t), math.sin(t); q = P([(x + (u * c + v * s) * k, z + (-u * s + v * c) * k) for u, v in ((e[0], e[2]), (e[1], e[2]), (e[1], e[3]), (e[0], e[3]))]); cv2.fillPoly(free, [q], 0); cv2.fillPoly(im, [q], (40, 60, 140))
@@ -41,7 +41,7 @@ def rooms(D=None):
     """for every metre of a route: how far to the left and to the right a guest may step aside, in decimetres (at most 15)"""
     D = D or scene(); free, wet, _ = maps(D, ('d2', 'd5', 'w8')); a, b = (cv2.distanceTransform(m, cv2.DIST_L2, 5) / K for m in (free, wet)); o = {}
     for n, r in D['routes'].items():
-        P = np.array(r['pts'])[::10]; l = []
+        P = np.array(r['pts']); l = []                     # a point every 0.1 m; entry i of the table: the least room between metre i and metre i + 1
         for x, z, t in P:
             i, j = int((x - X0) * K), int((z - Z0) * K); m = b if b[j, i] > a[j, i] else a; q = []
             for side in (1, -1):
@@ -52,7 +52,11 @@ def rooms(D=None):
                     k += 1
                 q.append(k)
             l.append(q)
-        o[n] = l
+        l = np.array(l); edge = np.array([max(a[int((z - Z0) * K), int((x - X0) * K)], b[int((z - Z0) * K), int((x - X0) * K)]) < .30 for x, z, t in P])
+        if edge.any() and not edge.all():                  # where a route crosses the rim of a pool neither map has room: there he has what he has before and after it
+            ok = np.where(~edge)[0]
+            for i in np.where(edge)[0]: before = ok[ok < i]; after = ok[ok > i]; l[i] = np.minimum(l[before[-1] if len(before) else after[0]], l[after[0] if len(after) else before[-1]])
+        o[n] = [l[i:i + 11].min(0).tolist() for i in range(0, len(l), 10)]
     return o
 
 

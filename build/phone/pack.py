@@ -55,6 +55,7 @@ def models():
      dict(src=F['propsMore'],bits=[13,8,13],rules=[rt,['^(venus|triton|statue_leisure)',dict(err=.007,keep=.30)],['^tree_bare',dict(err=.022,normal=.001,uv=.01,thin=[[.2,.16],[.4,.32],[.8,.6]])],['^(conifer|xmas_tree)',dict(err=.02,normal=.001,uv=.01,thin=[[.05,1],[.6,.40]],grow=1.5)],['^(pot|tub)_shrub',dict(err=.015,normal=.002,uv=.02,thin=[[.2,.36]],grow=1.6)],
        ['^(towel_rack|.*_towels)',dict(err=.006,normal=.010,uv=.04)],['^(lounger_stack|planter|fountain_tiered)',dict(err=.010,normal=.004,uv=.03)],['.',dict(err=.008,normal=.005,uv=.03)]]),
      dict(src='assets/people.glb.json',people=1,bits=[13,8,13,8],rules=[['_lod1$',dict(err=.012,normal=.002,keep=.40)],['.',dict(err=.0045,normal=.004,keep=.45)]])]
+    jobs=[j for j in jobs if os.path.exists(D+j['src'])]      # a page without guests has no people.glb.json
     todo=[]
     for j in jobs:
         j['dst']=re.sub(r'([^/]+)$',r'ph_\1',j['src']); key=md(read(D+j['src'])+json.dumps(j,sort_keys=True).encode()+ME.encode()); c=C+key+'.json'; j['out']=D+j['dst']; j['cache']=c
@@ -70,4 +71,4 @@ if ONLY!='pictures': models()
 # what a phone needs before the start, with sizes for the loading bar; 0: comes later
 START=['assets/ph_arch_v4.glb.json','assets/ph_props_v4.glb.json','assets/visitor.json','tex/bluenoise.png','tex/light_volume_v4.json','tex/noise3d.json','tex/noise3d_hi.json','tex/ph_first.json']; LATER=['assets/ph_arch_v4_fine.glb.json','assets/ph_props_v4_more.glb.json','assets/ph_people.glb.json','tex/ph_later.json']
 P={**{p:os.path.getsize(D+p) for p in START},**{p:0 for p in LATER if os.path.exists(D+p)}}; m=open(D+'js/manifest.js').read(); m=re.sub(r'\n*// Phones:.*',"",m,flags=re.S).rstrip()+'\n// Phones: sizes of the light files (build/phone/pack.py), 0: comes after the start.\nexport const PHONE = '+json.dumps(P,indent=1)+';\n'; put(D+'js/manifest.js',m.encode())
-z=lambda q:round(sum(os.path.getsize(D+p) for p in q)/1e6,2); print('a phone needs before the start',z(START),'MB, later',z(LATER),'MB')
+z=lambda q:round(sum(os.path.getsize(D+p) for p in q if os.path.exists(D+p))/1e6,2); print('a phone needs before the start',z(START),'MB, later',z(LATER),'MB')

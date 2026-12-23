@@ -27,6 +27,11 @@ def glb():
         f = PD + '/' + n + '.pkl'
         if os.path.exists(f): P.append(pickle.load(open(f, 'rb')))
         elif n not in old: miss.append(n)
+    sys.path.insert(0, D + '/../../arch'); import oneplane        # a sign 1 mm before its board, a face doubled: they flicker. The hidden face is cut away (build/arch/oneplane.py); pairs left: build/arch/coplanar.py
+    def cut(p):
+        try: return oneplane.part(p, print)
+        except Exception as e: print('  %s: not cut (%s)' % (p.name, e)); return 0.
+    print('faces in one plane: %.0f cm2 taken away' % (1e4 * sum(cut(p) for p in P)))
     import coarse, rails; Q = [q for q in (coarse.coarse(p) for p in P) if q is not None]; P += Q
     for n, f in rails.RT.items(): q = kit.finish(n + '_rt', f(), angle=40, ao=None); q.prims['iron_green']['C'] *= .8; P.append(q)
     s = kit.write_glb(D + '/props_v3.glb', P); print('props_v3.glb %.1f MB, %d nodes, missing %s' % (s / 1e6, len(P), miss)); return P
