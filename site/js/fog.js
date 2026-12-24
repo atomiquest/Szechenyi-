@@ -1,4 +1,6 @@
 // Steam over the hot pools, lit by the shared light model (lighting.js).
+// [round 8, pass 10b: no standing body before the wall under the lamp, lumps on the water, wider rags, slower on the left, drift with the wind]
+// [round 8, pass 10: less steam above head height, single slower plumes and rags, bright steam low over the water]
 // [round 6, compile candidate z2: build/fog/round6/COMPILE.md; made by compile_patch.py from fog_pass8g.js]
 //
 // How a picture is made:
@@ -24,7 +26,7 @@ export { FOG_APPLY_GLSL };
 const GLOBE_N = 10;                 // lamp globes that get a halo in closed form
 const TOP = 9.0;                    // metres above the water where the last rags vanish; the volume ends there
 const PLAN = { x: 80, z: 72, nx: 320, nz: 144 };   // map of the distance to the water's edge: |x| 0..80, z -36..36
-const P_LOW_REACH = 0.0052;          // see uLowReach
+const P_LOW_REACH = 0.0056;          // see uLowReach
 const SIGMA = 0.55;                 // extinction per metre that the brightest value in the volume stands for
 const LIFE = 3.5;                   // seconds that one generation of wisps lives
 const STEPS_MAX = 96;                // most steps a quality may ask for (photo mode); the march loop's bound follows from it
@@ -63,6 +65,7 @@ uniform vec3 uBox;
 uniform sampler2D uPlan;               // metres to the water's edge, positive over the water: r right half pool, g swim pool, b left half pool (halves in |x|)
 uniform vec4 uInlet; uniform vec2 uInlet2;   // three places where the hottest water flows in
 uniform vec4 uRag;                     // between the statue and the wing's floodlight: xz of the place, direction towards the lamp
+uniform vec2 uDrift;                   // metres that the wind has carried the pattern so far
 
 // A steady eddy field without sources (ABC flow): stirs the steam but never piles it up.
 vec3 eddies(vec3 p, vec3 a, vec3 b){ return sin(p.zxy + a) + cos(p.yzx + b); }
@@ -76,7 +79,7 @@ vec3 flow(vec3 p){
   vec2 wind = uWind * (0.3 + 0.7 * smoothstep(0.0, 3.0, p.y));
   vec2 c = p.xz - uDrum.xy; float r2 = max(dot(c, c), 2.0);                 // the air divides before the drum of the statue
   if (p.y < uDrum.w + 0.6) wind -= (2.0 * dot(wind, c) * c / r2 - wind) * 2.0 / r2;
-  return u + vec3(wind.x, 0.35 + 0.90 * (1.0 - exp(-p.y / 1.2)), wind.y);
+  return u + vec3(wind.x, 0.2 + 0.22 * (1.0 - exp(-p.y / 1.2)), wind.y);
 }
 // One generation of wisps. It is born as plain noise and carried along by the flow until it dies, so blobs are drawn out
 // into hooks and ribbons just as steam is. Two generations overlap; each fades in and out while the other is at its best.
@@ -104,38 +107,45 @@ void main(){
     float k = uTime / ${f(LIFE)} + 0.8 * sin(p.x * 0.21 + 1.0) * sin(p.z * 0.17 + 0.4), a = fract(k);
     float w1 = 1.0 - abs(2.0 * a - 1.0), w2 = 1.0 - w1;
     vec4 n = (wisps(p, k) * w1 + wisps(p, k + 0.5) * w2) / sqrt(w1 * w1 + w2 * w2);
-    float born = uTime - uH / 1.3;                                                                  // what stands at this height left the water that long ago: plumes lift off and rise, they do not stand
-    float bank = pick(vec3(foot / 46.0 + 0.3, born * 0.016), vec4(1.0, 0.0, 0.0, 0.0));             // some parts of the pool steam hard, others hardly
-    float cell = pick(vec3(foot / 10.5, born * 0.024), vec4(0.0, 0.0, 0.0, 1.0));                   // lines along which warm air gathers
-    float knot = pick(vec3(foot / 44.0, born * 0.060), vec4(0.0, 1.0, 0.0, 0.0));                   // and knots where it lifts off: one plume every five or six metres, a new one every few seconds
+    vec2 fa = foot - uDrift;                                                                        // 10b: the large pattern travels with the wind (the sources stay where they are)
+    vec2 rz = foot - uRag.xy; rz = vec2(dot(rz, uRag.zw), dot(rz, vec2(-uRag.w, uRag.z)));
+    float born = uTime - uH / mix(0.24, 0.5, exp(-(rz.y + 3.0) * (rz.y + 3.0) / 70.0));                                                                  // what stands at this height left the water that long ago: plumes lift off and rise, they do not stand
+    float bank = pick(vec3(fa / 46.0 + 0.3, born * 0.016), vec4(1.0, 0.0, 0.0, 0.0));             // some parts of the pool steam hard, others hardly
+    float cell = pick(vec3(fa / 10.5, born * 0.024), vec4(0.0, 0.0, 0.0, 1.0));                   // lines along which warm air gathers
+    float knot = pick(vec3(fa / 38.0, born * 0.04), vec4(0.0, 1.0, 0.0, 0.0));                   // and knots where it lifts off: one plume every five or six metres, a new one every few seconds
     // Where the hottest water comes in there is always steam to catch the shadows: a curtain where the fountain falls in front of the statue, and two places in the beams.
     vec2 i1 = (foot - uInlet.xy) * vec2(0.42, 0.22), i2 = foot - uInlet.zw, i3 = foot - uInlet2;
     vec3 spot = vec3(exp(-dot(i1, i1)), 0.95 * exp(-dot(i2, i2) / 40.0), 0.95 * exp(-dot(i3, i3) / 24.0)); float hot = max(spot.x, max(spot.y, spot.z));
     // A broken bank that lies on the water; billows that roll up out of it, two to four metres high; and thin rags that drift higher still,
     // too thin to hide the sky, but enough to catch the beams.
-    float v = hot + (1.0 - 0.3 * hot) * (0.80 * n.r + 0.40 * n.a + 0.20 * n.g + 0.75 * cell + 0.95 * bank), th = -0.62 + 1.3 * uForm.x + 0.95 * h;
-    float low = smoothstep(th, th + 0.9, v) * 0.22 * exp(-h / 0.7);
+    float v = 0.35 * hot + (1.0 - 0.3 * hot) * (0.80 * n.r + 0.40 * n.a + 0.20 * n.g + 0.75 * cell + 0.95 * bank), th = 0.3 + 1.3 * uForm.x + 0.95 * h;      // 10b: knots with open water between them, not a sheet
+    float low = smoothstep(th, th + 0.9, v) * 0.32 * exp(-h / 0.7);
     float torn = mix(0.45, 1.0, smoothstep(0.5, 5.0, h)), lift = 0.8 * knot + 0.4 * bank, grown = smoothstep(0.3, 4.0, in_), tall = min(2.5 + 0.6 * clamp(lift, -1.0, 1.4) + 0.35 * clamp(n.r, -1.5, 1.5) + dot(spot, vec3(0.3, 0.7, 0.9)), 3.4) * mix(0.6, 1.0, grown);      // no billow stands higher than 4 m, and by the rim, where the steam has only just left the water, they are half as high: from the deck the sky over the roofs stays clear
-    v = 1.7 * hot + (1.0 - 0.5 * hot) * (0.95 * knot + 0.8 * bank + 0.2 * cell + torn * (1.0 * n.r + 0.6 * n.a)); th = 1.05 + 0.9 * uForm.x + 0.10 * h;
+    v = 0.6 * hot + (1.0 - 0.5 * hot) * (0.95 * knot + 0.8 * bank + 0.2 * cell + torn * (1.0 * n.r + 0.6 * n.a)); th = 1.05 + 0.9 * uForm.x + 0.10 * h;
     tall = h / tall; tall *= tall;
     float mid = smoothstep(th, th + 0.7, v) * 0.34 * exp(-tall * tall) * smoothstep(0.0, 0.8, h);
+    // Pass 10 (measured on evening clips of the place): the billows are a body that lies on the water, no higher than a head. Above it the air is clear
+    // most of the time, and what stands there are single plumes and rags: the lit walls behind are seen sharply and dip only while one passes.
+    // Only close by the inlet at the deck does the body stand as high as it did. (10b: no longer before the statue: that body stood in every look at the
+    // wall under the floodlight and never cleared, and Leda's shadow does not need it.)
+    float keep = smoothstep(0.35, 0.75, spot.z);
+    mid *= mix(1.0 - smoothstep(1.0, 1.8, uH), 1.0, keep);
     // Above the billows the air is clear, as in his photographs: the sky over the roofs stays blue. But every few seconds a plume breaks out of a knot and
     // climbs through it, 3 to 4 m tall, ragged, gone again when it has passed 8 m: it crosses the floodlight's glow and the sky and makes them breathe.
-    float plume = smoothstep(0.95, 1.65, knot + 0.35 * bank + 0.3 * n.r - uForm.x);
-    float high = plume * 0.27 * exp(-h / 5.0) * smoothstep(1.5, 3.2, h) * (1.0 - smoothstep(4.0, 6.2, h)) * grown * (0.35 + 0.85 * smoothstep(-0.6, 1.0, n.r + 0.6 * n.a))
+    float plume = smoothstep(1.15, 1.75, knot + 0.35 * bank + 0.3 * n.r - uForm.x);
+    float high = plume * 0.4 * exp(-h / 5.0) * smoothstep(1.2, 2.6, h) * (1.0 - smoothstep(3.6, 5.6, h)) * grown * (0.35 + 0.85 * smoothstep(-0.6, 1.0, n.r + 0.6 * n.a))
       + (0.035 * spot.x * (1.0 - smoothstep(3.6, 5.2, h)) + 0.10 * spot.z * (1.0 - smoothstep(5.5, 8.0, h))) * exp(-h / 3.6) * smoothstep(1.0, 3.0, h) * (0.25 + 0.95 * smoothstep(-0.6, 1.2, n.r + 0.6 * n.a));
     // Second review, B2: rags that cross the floodlight and the lit wall. Along the far rim of the pool, where every look from the deck at the wing and
     // its floodlight passes, stands one curtain of rags, 3 to 4 m deep: strings and hooks 2 to 4 m across with clear air between them, breaking loose
     // at 4 m, climbing at 2 m a second, thinning from 4.5 m up and gone by 7 m (8 m right before the lamp). One layer only: seen through
     // several, rags add up to an even veil. Drawn from the curled threads of the noise and from the wisps, not from its puffs: steam, not cotton.
-    vec2 rz = foot - uRag.xy; rz = vec2(dot(rz, uRag.zw), dot(rz, vec2(-uRag.w, uRag.z)));
-    float curtain = smoothstep(0.6, 1.8, in_) * (1.0 - smoothstep(3.6, 5.6, in_)) * exp(-(rz.y + 3.0) * (rz.y + 3.0) / 70.0) * smoothstep(-7.0, -3.0, rz.x);
-    float ragTop = 6.2 + 1.2 * exp(-rz.y * rz.y / 8.0), bornR = uTime - uH / 2.0;
-    float rag = 0.9 * pick(vec3(foot / 16.0 + 0.37, bornR * 0.16), vec4(0.0, 0.0, 0.0, 1.0)) + 0.6 * n.a + 0.4 * n.r;
-    high += curtain * 0.55 * smoothstep(0.48, 0.82, rag) * smoothstep(3.4, 4.6, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
+    float curtain = smoothstep(0.6, 1.8, in_) * (1.0 - smoothstep(3.6, 5.6, in_)) * exp(-(rz.y + 3.0) * (rz.y + 3.0) / 25.0) * smoothstep(-7.0, -3.0, rz.x);
+    float ragTop = 6.2 + 1.2 * exp(-rz.y * rz.y / 8.0), bornR = uTime - uH / 0.33;
+    float rag = 1.1 * pick(vec3(fa / 22.0 + 0.37, bornR * 0.03), vec4(0.0, 0.0, 0.0, 1.0)) + 0.35 * n.a + 0.25 * n.r;      // 10b: real rags there are two degrees across: more of the large pattern, less of the wisps
+    high += curtain * 0.3 * smoothstep(0.58, 0.92, rag) * smoothstep(3.4, 4.6, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
     // finding 7 of the critic: over the hot inlet before the statue the water lies hidden under a fog that glows in the floodlight
     vec2 fb = foot - uInlet.xy + vec2(2.3, 0.3); fb = vec2(0.8 * fb.x - 0.6 * fb.y, 0.6 * fb.x + 0.8 * fb.y);      // 9 m long towards the deck by the statue, 6 m across                                                    // beside the statue's drum, towards the fountain, 6 m across
-    float fogbank = min(0.90 * exp(-fb.x * fb.x / 14.0 - fb.y * fb.y / 9.0), 0.55) * exp(-uH / 1.3) * (0.6 + 0.4 * smoothstep(-0.8, 1.0, n.r + 0.5 * n.a));
+    float fogbank = 0.15 * min(0.90 * exp(-fb.x * fb.x / 14.0 - fb.y * fb.y / 9.0), 0.55) * exp(-uH / 0.7) * (0.6 + 0.4 * smoothstep(-0.8, 1.0, n.r + 0.5 * n.a));
     mist = ((low + mid) * mix(0.05, 1.50, smoothstep(-0.7, 1.3, 0.7 * n.r + 0.7 * n.a)) + high + fogbank) * uForm.y * src;       // torn inside as well
   }
   // the fountain in front of the statue throws up fine spray
@@ -298,9 +308,9 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
     X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.80 * exp(-g1 * g1 * g1) + uFar[i].y / (1.0 + g2 * g2)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));
     // The steam itself, close to a wing's floodlight and seen within a few degrees of it: a rag that crosses before the lamp lights up as it passes,
     // brightest at the lamp, and fades as it climbs away. So the glow has the outline of the rags, not of a disc. rim: the share of real steam here.
-    float lobe = i == 0 || i == 5 ? rim * exp(-off * 55.0) * (1.0 - smoothstep(20.0, 30.0, ds)) * smoothstep(3.3, 4.8, p.y - uWaterY) : 0.0;      // above 4 m only: the steam before the wall under the lamp stays as it is
+    float lobe = i == 0 || i == 5 ? rim * exp(-off * 400.0) * (1.0 - smoothstep(20.0, 30.0, ds)) * smoothstep(3.3, 4.8, p.y - uWaterY) : 0.0;      // above 4 m only: the steam before the wall under the lamp stays as it is
     lobe *= 1.0 - 0.4 * smoothstep(6.0, 8.0, p.y - uWaterY);                    // thinning upward: steam in lamplight, not a flame
-    X += (em / (em + 0.3) * uGain.w * 2.0 * lobe) * mix(uGlow[i], vec3(0.75, 0.65, 0.47), 0.6);      // pale gold of the same brightness as the lamp's own deep yellow: what many droplets hand on loses colour
+    X += (em / (em + 0.3) * uGain.w * 0.5 * lobe) * mix(uGlow[i], vec3(0.75, 0.65, 0.47), 0.6);      // pale gold of the same brightness as the lamp's own deep yellow: what many droplets hand on loses colour
     float e = dot(X, LUMA), sh = 1.0;
     if (e > 0.02 * dot(L, LUMA) + 0.0005){        // a beam that adds less than a fiftieth to the light of this place shows no shadow: no need to look for one
       // Each step looks from another point of the lamp's glass: edges get a penumbra that grows with the distance from whatever throws the shadow.
@@ -393,7 +403,7 @@ void main(){
       vec2 q = p.xz - uWind * uLook.w * 0.6;
       float a = textureLod(uDetail, vec3(q * 0.09, uLook.w * 0.02), 0.0).r, b = textureLod(uDetail, vec3(q * 0.29 + 0.13 * a, uLook.w * 0.05), 0.0).r;
       float c = textureLod(uDetail, vec3(q * 0.86 + 0.10 * b, uLook.w * 0.09), clamp(log2(tM * 0.12), 0.0, 4.0)).r;
-      odM = uLook.x * uLook.y * wet * 0.17 * full / K * smoothstep(0.38, 0.68, 0.5 * a + 0.32 * b + 0.18 * c);
+      odM = uLook.x * uLook.y * wet * 0.09 * full / K * smoothstep(0.46, 0.72, 0.5 * a + 0.32 * b + 0.18 * c);
       odN = odM * exp(-max(min(h0, h0 + v.y * tN), 0.0) / SHEET) * (1.0 - exp(-K * min(tN, 24.0))) / full; odM *= exp(-max(low, 0.0) / SHEET);
     }
   }
@@ -470,7 +480,7 @@ void main(){
       float e = uLook.z * (0.3 + 0.7 * exp(-t / 12.0)) * (1.0 - smoothstep(uReachFine * 0.5, uReachFine, t)) * (1.0 - (1.0 - smoothstep(0.5, 1.6, p.y - uWaterY)) * smoothstep(0.75, 0.95, b));      // not the dense fog that lies on the water: it is a bank, not threads   // fine threads, strongest near the eye
       if (e > 0.01 && b > 0.01){
         vec3 q = vec3(p.x - uWind.x * uLook.w, p.y * 0.62 - 0.36 * uLook.w, p.z - uWind.y * uLook.w);
-        float w = textureLod(uDetail, vec3(q.x * 0.36 + q.z * 0.11, q.z * 0.36 - q.x * 0.11, q.y * 0.40), clamp(log2(dt * 5.0), 0.0, 3.0)).r;
+        float w = textureLod(uDetail, vec3(q.x * 0.24 + q.z * 0.073, q.z * 0.24 - q.x * 0.073, q.y * 0.40), clamp(log2(dt * 5.0), 0.0, 3.0)).r;
         b *= 1.0 - e * (1.0 - w);
       }
       float s1 = ${f(SIGMA)} * uLook.x * b * b, s2 = haze * exp(-max(p.y, 0.0) * mix(0.15, 0.08, fan)) * (thin && !fine ? 2.0 : 1.0);
@@ -512,7 +522,7 @@ void main(){
       }
     }
     vec2 body = max(own, vec2(solid));
-    float deep = mix(V.g, 0.4 * V.g + 0.6 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.2 * lowFog) * (1.0 - 0.50 * blanket * (1.0 - lowFog));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
+    float deep = mix(V.g, 0.4 * V.g + 0.6 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.4 * lowFog) * (1.0 - 0.45 * blanket * (1.0 - lowFog));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
     vec3 seen = vec3(0.0);                                                   // floodlight that arrives, floodlight that is blocked, and the blocked share of lamps behind or beside the viewer
     // The floodlights in their order: 0 and 5 on the wings (what reaches the steam: deep), 1 and 2 on the roofs of the arcade (half shaded by the steam above),
     // 3 and 4 near the ground (V.b; 4 is the lamp behind Leda, see pickVisitorLights). One loop, so that beam() stands in the shader once and not six times.
@@ -520,11 +530,11 @@ void main(){
       if (j >= uLoops.x) break;
       if (t > reach[j].x && t < reach[j].y){
         bool lowLamp = j == 3 || j == 4;
-        beam(j, lowLamp, p, v, cut, j == 4 ? V.b * (1.0 - 0.50 * blanket) : j == 3 ? V.b : j == 0 || j == 5 ? deep : 0.5 + 0.5 * V.a, j == 4 ? broadH : broad, glow, real, body, live, glass, L, seen);
+        beam(j, lowLamp, p, v, cut, j == 4 ? V.b * (1.0 - 0.45 * blanket) : j == 3 ? V.b : j == 0 || j == 5 ? deep : 0.5 + 0.5 * V.a, j == 4 ? broadH : broad, glow, real, body, live, glass, L, seen);
       }
     }
 
-    L -= L0 * (0.55 * blanket * (1.0 - 0.5 * lowFog));                       // taken off here, after the floodlights: they decide by the full light of the air whether a shadow is worth a lookup
+    L -= L0 * (0.45 * blanket * (1.0 - 0.5 * lowFog));                       // taken off here, after the floodlights: they decide by the full light of the air whether a shadow is worth a lookup
     // Moderate exaggeration, for the shadows that the visitor stands at (seen.z): such a shadow also dims the fill of the other lamps and the sky, so it
     // reads as a dark body. Not when you look towards the lamp, and not from far away: there a shadow is nothing but missing light, or it would stand
     // in the glow like smoke.
@@ -638,7 +648,7 @@ export class Fog {
       return [0.0055 * d, d];
     });
     this.density = pass(DENSITY, { uNoise: { value: lo }, uMean: { value: v4(...s4.mean) }, uGain: { value: v4(...s4.gain) }, uH: { value: 0 }, uTime: { value: 0 }, uWind: wind, uForm: { value: v4(1, 1, 1, 1) }, uFine: { value: 0 },
-      uDrum: { value: v4(statue.x, statue.z, layout.platform ? layout.platform.lip_r : 1.42, statue.pedestal_h) }, uPlan: { value: plan.map }, uBox: box, uInlet: { value: v4(Math.max(statue.x + 4.6, plan.edge + 3), statue.z + 0.9, ...(fence ? along(fence, 13) : [38.5, -8.5])) }, uInlet2: { value: v2().set(34, 7.5) }, uRag: { value: rag } });
+      uDrum: { value: v4(statue.x, statue.z, layout.platform ? layout.platform.lip_r : 1.42, statue.pedestal_h) }, uPlan: { value: plan.map }, uBox: box, uInlet: { value: v4(Math.max(statue.x + 4.6, plan.edge + 3), statue.z + 0.9, ...(fence ? along(fence, 13) : [38.5, -8.5])) }, uInlet2: { value: v2().set(34, 7.5) }, uRag: { value: rag }, uDrift: { value: v2() } });
     this.shade = pass(SHADE, { tDensity: { value: null }, uWaterY: water, uBox: box, uH: { value: 0 }, uThick: { value: 1 }, uBig: { value: v3().fromArray(spot('wing_r') || [35, 10, -27]) }, uLow: { value: v3().fromArray(low) } });
     const shared = { uProjInv: { value: m4() }, uCamWorld: { value: m4() }, uEye: { value: v3() }, uSize: { value: v2() } };
     this.march = pass(MARCH, {
@@ -742,7 +752,7 @@ export class Fog {
     if (!this.started) { this.started = true; this.wind.set(wx, wz); this.time = 40 + time; }
     const k = 1 - Math.exp(-dt / 2.5); this.wind.x += (wx - this.wind.x) * k; this.wind.y += (wz - this.wind.y) * k;
     this.time += dt;                                                  // own clock: gusts change the flow, never the pattern
-    this.density.uniforms.uWind.value.copy(this.wind);
+    this.density.uniforms.uWind.value.copy(this.wind); this.density.uniforms.uDrift.value.addScaledVector(this.wind, 1.0 * dt);
 
     const prev = renderer.getRenderTarget(), auto = renderer.autoClear; renderer.autoClear = false;
     const d = this.density.uniforms, amount = density * P.density, thick = Math.max(amount, 1);   // thick steam needs no help to show a shadow, it would look like smoke

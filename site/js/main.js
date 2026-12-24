@@ -284,7 +284,7 @@ function frame(dt, force) {
   if (rippleT > 0.16) { rippleT = 0;
     if (walker.inWater && walker.moving > 0.1) water.addRipple(camera.position.x, camera.position.z, 0.5);
     if (BODY.length) { const all = BODY[(Math.random() * BODY.length) | 0]; water.addRipple(all[0], all[1], 0.12 + Math.random() * 0.15); } }
-  water.update({ time, dt, camera, steam: fog.fresh ? null : fog.texture }); fountains.update(time); ropes.update(time);
+  water.update({ time, dt, camera, steam: fog.fresh ? null : fog.texture, steamFar: fog.auxTexture }); fountains.update(time); ropes.update(time);
   hidden.length = 0; hidden.push(water.object, markers); phone?.look(camera);
   for (const s of small) if (s.far === 0 || camera.position.distanceTo(s.ball.center) - s.ball.radius > s.far) hidden.push(s.o);
   const e = camera.matrixWorld.elements, below = -e[9] - Math.tan(camera.fov * Math.PI / 360) * e[5] < 0.03;   // does the lower edge of the picture look down?

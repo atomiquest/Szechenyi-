@@ -14,7 +14,7 @@ import { LIGHT_GLSL, SPOT_N, patchMaterial } from './lighting.js';
 import { FRAME } from './frame.js';
 import { localLights } from './local_lights.js';
 import { POOL_GLSL as MAP_GLSL, POOL_UNIFORMS, drawPoolMap, insideOf, polyEdge } from './poolmap.js';
-import { FAN, fans, fanReach } from './fountains.js';
+import { FAN, STEAM_SEEN, fans, fanReach } from './fountains.js';
 import { VIEWS } from './scene_data.js';
 
 const G = 9.81;
@@ -468,6 +468,7 @@ uniform highp sampler2DArray uWaves;  // layers: ripples, undulations, finest ri
 uniform sampler2D uSim, uBake, uCaustics;
 uniform float uFineSlope;            // rms slope of the ripples under 16 cm
 uniform float uMist;                  // mist that lies on the water: extinction x height
+uniform float uFanSeen;              // how much of the fan the ripples keep together
 uniform vec2 uGlare;                 // glints: strength, brightest value of a slice
 uniform sampler2D uSteam; uniform mat4 uSteamMat; uniform float uSteamOn;      // steam of the picture before: light, share that passes; world -> its place
 uniform vec4 uMover[${MOVERS}], uMoverTo[${MOVERS}]; uniform int uMovers;      // guests who move (setMovers): x, z, radius, limbs; direction x, z, speed, kick
@@ -522,7 +523,8 @@ vec4 fanSeen(vec3 p, vec3 dir, float hl, float rough){
         // The skirt is strings of water with gaps between them, flying outwards. Waves smear a mirror image up and down and hardly sideways, so the strings that come towards the
         // eye stay columns of light in the water, and between them shows what lies behind the skirt.
         float az = atan(qm.y, max(qm.x, 1.0e-3)), rr = length(qm), s1 = wNoise(vec2(az * 26.0, rr * 0.6 - uTime * 2.5)), s2 = wNoise(vec2(az * 64.0 + 7.0, rr * 1.7 - uTime * 4.5));
-        float strings = smoothstep(0.42, 0.74, 0.62 * s1 + 0.38 * s2), cov = (1.0 - T) * (0.22 + 0.78 * strings);
+        float strings = smoothstep(0.42, 0.74, 0.62 * s1 + 0.38 * s2), cov = (1.0 - T) * (0.22 + 0.78 * strings) * (1.0 - 0.9 * (az * uRound.w > 0.0 ? smoothstep(0.14, 0.72, az * uRound.w / ${f(FAN.half)}) : smoothstep(0.26, 0.88, abs(az) / ${f(FAN.half)})));      // thin towards its ends, as in fountains.js: full()
+        cov *= uFanSeen;
         res = vec4((body * (0.55 + 1.25 * strings) + (uSky * uDay + uDayIn * dot(uSkyIn, vec3(0.3333))) * 0.10) * cov + haze * (0.9 * (1.0 - exp(-0.8 * mist))), 1.0 - cov);      // a long way through thin mist is no brighter than the veil itself
       }
     }
@@ -1019,7 +1021,7 @@ export class Water {
       uSim: { value: this.sim.a.texture }, uSimWin: { value: new THREE.Vector4(0, 0, 1 / (SIM_N * SIM_DX), 0) },
       uDay: { value: new THREE.Vector3(1, 1, 1) }, uSkyIn: { value: new THREE.Vector3() }, uPoolOn: { value: new THREE.Vector3(1, 1, 1) },
       uMover: { value: Array.from({ length: MOVERS }, () => new THREE.Vector4()) }, uMoverTo: { value: Array.from({ length: MOVERS }, () => new THREE.Vector4()) }, uMovers: { value: 0 },
-      uSteam: { value: null }, uSteamMat: { value: new THREE.Matrix4() }, uSteamOn: { value: 0 },
+      uFanSeen: { value: 0.55 }, ...STEAM_SEEN,      // the falling water uses them, too
     };
     this.simMat = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: FULL_VERT, fragmentShader: SIM_FRAG,
       uniforms: { ...POOL_UNIFORMS, uPrev: { value: null }, uOrg: { value: new THREE.Vector2() }, uShift: { value: new THREE.Vector2() }, uDrops: { value: 0 }, uDrop: { value: Array.from({ length: SIM_DROPS }, () => new THREE.Vector4()) } } });
@@ -1069,12 +1071,12 @@ export class Water {
   addRipple(x, z, strength = 1, radius = 0.09 + 0.07 * Math.min(Math.abs(strength), 2)) { if (this.sim.drops.length < 96) this.sim.drops.push([x, z, radius, 0.32 * strength]); }
 
   // Call it every picture before anything is drawn. camera: the simulated patch of water follows it. steam: Fog.texture as it was left by the
-  // picture before (null while there is none); it shows in the mirror image.
-  update({ time, dt = 1 / 60, camera, steam = null }) {
+  // picture before (null while there is none); it shows in the mirror image. steamFar: Fog.auxTexture, for the falling water (fountains.js, steamAt).
+  update({ time, dt = 1 / 60, camera, steam = null, steamFar = null }) {
     const u = this.uniforms; u.uTime.value = time % 1000; this.waves.time = time;
     this.sim.acc = Math.min(this.sim.acc + dt, 3 * SIM_DT);
     if (!camera) return;
-    u.uSteam.value = steam; u.uSteamOn.value = steam && this.seen ? 1 : 0; u.uSteamMat.value.copy(this.seen || camera.projectionMatrix); (this.seen ||= new THREE.Matrix4()).multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    u.uSteam.value = steam; if (steamFar) u.uSteamFar.value = steamFar; u.uSteamOn.value = steam && this.seen ? (steamFar ? 2 : 1) : 0; u.uSteamMat.value.copy(this.seen || camera.projectionMatrix); (this.seen ||= new THREE.Matrix4()).multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     const e = camera.matrixWorld.elements, half = SIM_N * SIM_DX / 2; camera.getWorldDirection(_dir); _eye.set(e[12], e[13], e[14]);
     this.sim.next.set(_eye.x + _dir.x * half * 0.6 - half, _eye.z + _dir.z * half * 0.6 - half).divideScalar(SIM_DX).round();
     this.grid.update(_eye, dt);

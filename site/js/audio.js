@@ -2,10 +2,12 @@
 // wind, the city behind the walls, bare feet on wet stone. Nothing is downloaded.
 
 const R = 22050;                                   // rate of the prepared loops
+const RW = 44100;                                  // ... but the white one: the hiss of spray reaches past 10 kHz
 const rnd = (a = 0, b = 1) => a + Math.random() * (b - a), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 // ------------------------------------------------------------------ loops
 function noise(sec, kind) {                       // white | pink | brown, seamless enough after the crossfade in loopify()
+  if (kind === 'white') { const n = Math.round(sec * RW), d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; return d; }      // nothing to fold: white has no seam
   const n = Math.round(sec * R), d = new Float32Array(n); let b0 = 0, b1 = 0, b2 = 0, br = 0;
   for (let i = 0; i < n; i++) {
     const w = Math.random() * 2 - 1;
@@ -22,12 +24,19 @@ function loopify(d, sec) {                        // folds the tail over the hea
 function level(d, rms) { let s = 0; for (const v of d) s += v * v; const k = rms / Math.sqrt(s / d.length + 1e-12); for (let i = 0; i < d.length; i++) d[i] *= k; return d; }
 
 // Many small air bubbles: each is a decaying sine whose pitch rises a little as it nears the surface.
-function bubbles(sec, count, f0, f1, rise = 0.12) {
+// pow: how unequal they are (3: a few loud ones over many faint ones, which tick; 1.5: a busy, even bubbling). tilt: how much louder the low ones are.
+// soft: the share of the range, from its low end, over which they fade in, so that the loop's spectrum has no edge at f0.
+function bubbles(sec, count, f0, f1, rise = 0.12, { pow = 3, tilt = 0.35, soft = 0 } = {}) {
   const n = Math.round(sec * R), d = new Float32Array(n);
   for (let k = 0; k < count; k++) {
-    const f = f0 * Math.pow(f1 / f0, Math.random()), damp = 1.9 * (0.043 * f + 0.0014 * Math.pow(f, 1.5)), a = Math.pow(Math.random(), 3) * Math.pow(f0 / f, 0.35), s = rise * damp * Math.random();
-    const len = Math.min(n, Math.round(6.5 / damp * R)), t0 = Math.floor(Math.random() * n); let ph = 0;
-    for (let i = 0; i < len; i++) { const t = i / R; ph += 6.28318 * f * (1 + s * t) / R; d[(t0 + i) % n] += a * Math.min(1, t * 900) * Math.exp(-damp * t) * Math.sin(ph); }
+    const u = Math.random(), f = f0 * Math.pow(f1 / f0, u), damp = 1.9 * (0.043 * f + 0.0014 * Math.pow(f, 1.5)), a = Math.pow(Math.random(), pow) * Math.pow(f0 / f, tilt) * (soft > 0 ? Math.min(1, u / soft) : 1), s = rise * damp * Math.random();
+    const len = Math.min(n, Math.round(6.5 / damp * R)), t0 = Math.floor(Math.random() * n), w0 = 6.28318 * f / R, q = Math.exp(-damp / R), dw = w0 * s / R;
+    // the pointer (x, y) turns by (wx, wy) each sample and shrinks by q; (wx, wy) itself turns by (cx, cy), which is the rise of the pitch
+    let x = 1 / q, y = 0, wx = q * Math.cos(w0), wy = q * Math.sin(w0), j = t0; const cx = Math.cos(dw), cy = Math.sin(dw);
+    for (let i = 0; i < len; i++) {
+      const nx = x * wx - y * wy; y = x * wy + y * wx; x = nx; const mx = wx * cx - wy * cy; wy = wx * cy + wy * cx; wx = mx;
+      d[j] += (i < 25 ? a * Math.min(1, i / R * 900) : a) * y; if (++j === n) j = 0;
+    }
   }
   return d;
 }
@@ -80,8 +89,11 @@ export class Sound {
   // Optional: builds the loops ahead of the first click, one per idle slice.
   async prepare() {
     if (this._raw) return this._raw;
-    const make = { white: () => level(noise(3.1, 'white'), 0.2), pink: () => level(noise(5.3, 'pink'), 0.2), brown: () => level(noise(6.1, 'brown'), 0.2),
-      small: () => level(bubbles(6.7, 2600, 900, 4200), 0.12), large: () => level(bubbles(7.9, 900, 260, 1150, 0.16), 0.12), lap: () => level(bubbles(9.1, 130, 170, 620, 0.22), 0.1),
+    // The loops are long: at the rates they are played at, none comes round again inside 12 s (the hiss was a loop of 2.75 s, the bubbling one of 7 s, the
+    // city's rumble one of 8 s, and each measured as a loop). white keeps its old strength per hertz over twice the band
+    const make = { white: () => level(noise(13.0, 'white'), 0.2 * Math.SQRT2), pink: () => level(noise(14.8, 'pink'), 0.2), brown: () => level(noise(9.0, 'brown'), 0.2),
+      small: () => level(bubbles(13.6, 11000, 450, 5000, 0.12, { pow: 1.5, tilt: -0.4, soft: 0.35 }), 0.12), large: () => level(bubbles(14.0, 3200, 240, 1300, 0.16, { pow: 1.6, tilt: 0 }), 0.12),
+      lap: () => level(bubbles(13.0, 290, 170, 620, 0.22, { pow: 1.5 }), 0.1),
       talkA: () => level(murmur(13.7, 3), 0.1), talkB: () => level(murmur(11.3, 3), 0.1) };
     if (this.alone) { delete make.talkA; delete make.talkB; }
     return this._raw = (async () => { const o = {}; for (const k in make) { o[k] = make[k](); await new Promise(r => setTimeout(r, 0)); } return o; })();
@@ -94,7 +106,7 @@ export class Sound {
     try { this.ctx = ctx || new AC({ latencyHint: 'playback' }); } catch { return; }
     this.ctx.resume?.();
     const raw = await this.prepare(), C = this.ctx;
-    this.buf = {}; for (const k in raw) { const b = C.createBuffer(1, raw[k].length, R); b.copyToChannel(raw[k], 0); this.buf[k] = b; }
+    this.buf = {}; for (const k in raw) { const b = C.createBuffer(1, raw[k].length, k === 'white' ? RW : R); b.copyToChannel(raw[k], 0); this.buf[k] = b; }
     this._graph(); this.ready = true;
     if (typeof document !== 'undefined' && !ctx) document.addEventListener('visibilitychange', () => { document.hidden ? C.suspend() : C.resume(); });
   }
@@ -104,7 +116,7 @@ export class Sound {
     this._G = G; this._F = F;
     this.master = G(0); const comp = C.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.01; comp.release.value = 0.3;
     this.master.connect(comp).connect(C.destination);
-    this.air = F('lowpass', 9000, 0.5); this.air.connect(this.master);                      // steam between the visitor and the world
+    this.air = F('lowpass', 9000, -3); this.air.connect(this.master);                       // steam between the visitor and the world. -3: no ridge below the cut-off
     this.near = G(1.0); this.near.connect(this.master);                                       // the visitor's own sounds stay clear
     this.room = C.createConvolver(); this.room.buffer = courtyardEcho(C); const wet = G(0.55); this.room.connect(wet).connect(this.air);
     const loop = (name, rate = 1) => { const s = C.createBufferSource(); s.buffer = this.buf[name]; s.loop = true; s.playbackRate.value = rate; s.start(0, rnd(0, s.buffer.duration * 0.9)); return s; };
@@ -119,7 +131,7 @@ export class Sound {
 
     const L = this.layout, st = L.statues.filter(s => /^statue/.test(s.node));
     for (const s of st) {                                                                   // jets by the two statues
-      const i = place(s.x + Math.sign(s.x) * 4.5, 0.2, s.z, { ref: 3.2, roll: 1.25, send: 0.16 }), h = G(0.42), m = G(0.30), b = G(0.8);
+      const i = place(s.x + Math.sign(s.x) * 4.5, 0.2, s.z, { ref: 3.2, roll: 1.25, send: 0.16 }), h = G(0.60), m = G(0.34), b = G(0.64);
       chain(loop('white', rnd(0.92, 1.05)), F('bandpass', 3400, 0.45), h, i); drift(h.gain, 0.10, 0.05);
       chain(loop('pink', rnd(0.9, 1.1)), F('bandpass', 760, 0.5), m, i); chain(loop('small', rnd(0.8, 1)), b, i); chain(loop('large', 1.1), G(0.32), i);
     }
@@ -157,7 +169,7 @@ export class Sound {
     // thicker steam near the hot pools swallows the high end; low over the water it is thickest
     let s = this.steam; const P = this.layout.pools, d = Math.min(...['thermal', 'leisure'].map(n => Math.hypot(p.x - P[n].cx - P[n].side * 9, p.z - P[n].cz))), low = clamp(1.6 - p.y, 0, 1);
     s = clamp(s * (0.45 + 0.75 * clamp(1.4 - d / 22, 0, 1) + 0.25 * low), 0, 1);
-    this.air.frequency.setTargetAtTime(11500 * Math.pow(0.24, s), t, 0.5);
+    this.air.frequency.setTargetAtTime(19000 * Math.pow(0.36, s), t, 0.5);
     this.windG.gain.setTargetAtTime(0.05 * (0.35 + 0.65 * this.wind) * (walker?.inWater ? 0.6 : 1), t, 0.6);
     const w = walker?.inWater ? 1 : 0, m = +walker?.moving || 0;
     this.poolG.gain.setTargetAtTime(w * 0.55, t, 0.5); this.swishG.gain.setTargetAtTime(w * m * 0.10, t, 0.25); this.swishF.frequency.setTargetAtTime(380 + 420 * m, t, 0.3);

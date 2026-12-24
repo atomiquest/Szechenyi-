@@ -3,6 +3,8 @@
 //   nets      up to three sheets of water, one over the other. They are milky at the slot, holes open in them on the way, the holes
 //             grow, what is left between them is a net of strings, and the net falls into lumps. Each net is a few centimetres
 //             thick: it is drawn as shells that lie close together, the outer ones with less water in them
+//   body      what one sees from a few metres: the white, soft mass of water broken into spray, thick at the slot, wider and thinner on its way. Some hundred
+//             long soft pieces that fly with the water, with fine streaks along the flight in them
 //   strands   jets of 3 to 6 cm with a round body that ride in the sheets and tear into clumps
 //   bits      groups of drops torn off the nets, drawn out by their own speed
 //   splashes  where all of it comes down, and the field of foam that it beats into the pool
@@ -16,6 +18,7 @@
 import * as THREE from 'three';
 import LAYOUT from './layout.js';
 import { LIGHT_GLSL, SPOT_N } from './lighting.js';
+import { FOG_APPLY_GLSL } from './fog_resolve.js';
 
 const G = 9.81;
 const f = x => { const s = String(+(+x).toFixed(5)); return /[.e]/.test(s) ? s : s + '.0'; };   // number -> GLSL float
@@ -32,6 +35,10 @@ const land = (v, e, h, r) => { const w = v * Math.sin(e); return r + v * Math.co
 { const q = lip(LAYOUT), h = q.y - LAYOUT.water_y, speed = (d, e) => { const x = d - q.off - q.r, c = Math.cos(e); return Math.sqrt(G * x * x / (2 * c * c * (h + x * Math.tan(e)))); }; FAN.v0 = speed(FAN.reach[0], FAN.e0); FAN.v1 = speed(FAN.reach[1], FAN.e1); }
 // [nearest, farthest] landing distance: for the ripples and the churned water of the pool.
 export const fanReach = L => { const q = lip(L), h = q.y - L.water_y; return [land(FAN.v0, FAN.e0, h, q.r), land(FAN.v1, FAN.e1, h, q.r)]; };
+
+// The steam of the picture before (water.js keeps it up to date): light, share that passes; world -> its place in that picture; 0 = there is none, 2 = with uSteamFar, how far it
+// reaches (Fog.auxTexture, handed on by main.js), 1 = without.
+export const STEAM_SEEN = { uSteam: { value: null }, uSteamFar: { value: null }, uSteamMat: { value: new THREE.Matrix4() }, uSteamOn: { value: 0 } };
 
 const KU = 1, KV = 2;                        // tiles of WEB per radian and per second
 
@@ -57,16 +64,59 @@ void launch(float u, float l, out vec3 o, out vec3 v, out float T){
   v = vec3(cos(a) * cos(e), sin(e), sin(a) * cos(e)) * sp;
   T = (v.y + sqrt(v.y * v.y + ${f(2 * G)} * (uLip.x + o.y))) / ${f(G)};
 }
+// Most of the water flies straight out; towards the ends of the slot the fan thins out to single strings, and the pool shows through it, most of all on the side of the
+// deck (u > 0), where evening clips show clear dark water below the slot.
+float full(float u){ return u > 0.0 ? 1.0 - 0.95 * smoothstep(0.14, 0.72, u) : 1.0 - 0.88 * smoothstep(0.26, 0.88, -u); }
 vec3 fly(vec3 o, vec3 v, float t){ return o + v * t - vec3(0.0, ${f(G / 2)} * t * t, 0.0); }
 // The skins flap: waves that grow on the way.
 float flap(float a, float t, float l){ float s = t - uTime;
   return (0.010 + 0.17 * t * t) * (n2(vec2(a * 5.0, s * 7.0 + l * 0.8)) + 0.6 * n2(vec2(a * 11.0 + 5.0, s * 15.0 + l * 2.0)) - 0.8); }
 `;
 
+// The steam is laid over the finished picture by depth, and soft water has no depth of its own: it would get all the steam that stands before whatever lies behind it, and vanish.
+// So the water takes that into account beforehand: with C its light, T and L the steam up to the thing behind, Tz and Lz the steam up to the water itself, C * k.a + k.rgb
+// comes out as C * Tz + Lz once T and L are laid over it. The steam of the picture before says how much there is and how far it reaches.
+// share: how much of the steam on the ray stands before the fan. Measured in the steam of release 24 at 16:19, once as it is and once with the fan drawn solid: the billows stand by the statue and
+// behind the fan, not before it: a fifth to a third from the water, an eighth from the deck.
+const STEAM_GLSL = /* glsl */`
+${FOG_APPLY_GLSL}
+uniform sampler2D uSteam; uniform FOG_AUX uSteamFar; uniform mat4 uSteamMat; uniform float uSteamOn;
+vec4 steamAt(vec3 p, vec3 eye){
+  vec4 r = vec4(0.0, 0.0, 0.0, 1.0), q = uSteamMat * vec4(p, 1.0);
+  if (uSteamOn > 0.5 && q.w > 0.1){
+    vec2 uv = clamp(q.xy / q.w * 0.5 + 0.5, 0.001, 0.999); ivec2 n = textureSize(uSteam, 0);
+    vec4 F = textureLod(uSteam, uv, 0.0); vec3 E = p - eye; float D = max(length(E), 0.01), T = clamp(F.a, 0.06, 1.0), down = -E.y / D, h = eye.y - ${f(LAYOUT.water_y)};
+    float far = h / max(down, 1e-3);
+    if (uSteamOn > 1.5){                        // else: not told how far the steam reaches: down to the pool
+      vec4 a = FOG_READ(uSteamFar, clamp(ivec2(uv * vec2(n)), ivec2(0), n - 1)); far = abs(a.x);
+      if (a.x < 0.0){                           // a railing or an edge stands behind the fan: a cell knows two layers there. The nearer one counts: it leaves the gaps a little dull, the other one would make the thing itself shine through the fan. Blended over four cells, so that no cell shows
+        vec2 g = uv * vec2(n) - 0.5, fr = fract(g); ivec2 b = ivec2(floor(g)); vec4 sum = vec4(0.0); float reach = 0.0;
+        for (int i = 0; i < 4; i++){
+          ivec2 e = ivec2(i & 1, i >> 1), m = clamp(b + e, ivec2(0), n - 1); vec4 A = FOG_READ(uSteamFar, m), G = texelFetch(uSteam, m, 0); vec3 z = fogSpan(A);
+          float w = (e.x == 1 ? fr.x : 1.0 - fr.x) * (e.y == 1 ? fr.y : 1.0 - fr.y); if (z.y > D && z.y < z.x) G = mix(G, fogNear(G, A), 0.85); sum += G * w; reach += min(z.x, 28.0) * w;
+        }
+        F = sum; far = reach; T = clamp(F.a, 0.06, 1.0);
+      }
+    }
+    float x = clamp(D / clamp(far, 0.1, 28.0), 0.0, 1.0), back = smoothstep(0.75, 0.98, x);
+    float share = mix(mix(0.38, 0.19, smoothstep(0.8, 1.6, h)) * pow(x, 0.4), 1.0, back), Tz = pow(T, share), k = T < 0.999 ? (1.0 - Tz) / (1.0 - T) * mix(0.6, 1.0, back) : 1.0;
+    vec4 c = vec4(F.rgb * k, Tz);
+    if (F.r + F.a > 1e-5) r = vec4((c.rgb - F.rgb) / T, c.a / T);
+  }
+  return r;
+}
+`;
+// Lays it on: P is the place of the water.
+const THROUGH_GLSL = STEAM_GLSL + /* glsl */`
+in vec3 vPlace; uniform vec3 cameraPosition;
+vec3 through(vec3 c){ vec4 k = steamAt(vPlace, cameraPosition); return max(c * k.a + k.rgb, 0.0); }
+`;
+
 // Light on water at p that is seen from V (towards the eye). amb: soft light, already radiance. key, dir: floodlights and their mean direction.
 // thru: floodlights that shine through the drops towards the eye (water drops send most of the light on within some 40 degrees).
 const SHINE_GLSL = /* glsl */`
 ${LIGHT_GLSL}
+out vec3 vPlace;
 uniform float uDay;
 uniform vec2 uFill;
 uniform vec2 uBlaze, uGlare;                 // share of the single drops that blaze, how bright; the glare around them: reach in radii of the core, share of the light
@@ -243,11 +293,7 @@ void main(){
   vec4 q = modelMatrix * vec4(p, 1.0); vP = q.xyz; vN = mat3(modelMatrix) * n; vF = mat3(modelMatrix) * normalize(w);
   float off = l * 3.0; vec2 m = vec2(a * ${f(KU)}, (t - uTime) * ${f(KV)});
   vM = vec4(m * vec2(1.0, 1.0) + vec2(off * 0.37, off * 0.61), m * vec2(1.0, 0.5) + vec2(off * 0.23, off * 0.17)); vT = vec4(t, u, l, aSheet.w);
-#ifdef DEPTH_ONLY
-  vAmb = vKey = vDir = vThru = vFlash = vLine = vec3(0.0);
-#else
-  vec3 hz = vec3(0.0); shineAll(vP, normalize(cameraPosition - vP), normalize(vF), vAmb, vKey, vDir, vThru, vFlash, vLine, hz);
-#endif
+  vec3 hz = vec3(0.0); shineAll(vP, normalize(cameraPosition - vP), normalize(vF), vAmb, vKey, vDir, vThru, vFlash, vLine, hz); vPlace = vP;
   float under = mix(0.70, 1.0, l) * (0.80 + 0.20 * aSheet.w); vKey *= under; vThru *= mix(0.8, 1.0, l); vFlash *= under; vLine *= under;      // what lies above takes light away
   gl_Position = projectionMatrix * viewMatrix * q;
 }`;
@@ -259,8 +305,8 @@ vec2 tear(vec4 w, float mark, float t, float u, float shell, float graze){
   float dev = sqrt(max(w.y - w.x * w.x, 0.0)), on = smoothstep(0.02, 0.22, t), a = 0.70 - 0.80 * exp(-t * 5.9) + on * (0.24 * (0.5 - mark) + 0.13 * shell * shell + 0.14 * graze + 0.42 * smoothstep(0.70, 1.02, abs(u)) - uMore), s = 0.06 + 1.3 * dev;
   return vec2(smoothstep(a - s, a + s, w.x), clamp((w.x - a) * 2.6, 0.0, 1.0));
 }`;
-const SHEET_FRAG = HEAD + /* glsl */`
-in vec4 vM, vT; in vec3 vP, vN, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; out vec4 o; uniform vec3 cameraPosition; uniform float uSkin, uShells, uVeil; uniform vec4 uSpark;
+const SHEET_FRAG = HEAD + THROUGH_GLSL + /* glsl */`
+in vec4 vM, vT; in vec3 vP, vN, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; out vec4 o; uniform float uSkin, uVeil, uLow; uniform vec4 uSpark;
 ` + SHEET_TEAR + SURFACE_GLSL + /* glsl */`
 void main(){
   vec4 w = texture(uWeb, vM.xy); vec2 mk = texture(uMarks, vM.zw).xy; float t = vT.x, mark = mix(mk.x, 0.5, 0.65 * smoothstep(0.10, 0.38, t)), dash = mk.y * smoothstep(0.02, 0.28, t);
@@ -269,9 +315,7 @@ void main(){
   float deep = uSkin * mix(0.75, 1.5, smoothstep(0.02, 0.35, t)) * (0.35 + 1.3 * mark) * (0.30 + 1.6 * c.y);
   deep += 0.45 * dash; float a = max(c.x, 0.65 * dash) * (1.0 - exp(-deep * slant));
   a *= smoothstep(0.0, 0.012, t) * smoothstep(-0.01, 0.07, vP.y - uWater) * smoothstep(0.25, 1.1, D) * (1.0 - smoothstep(0.90, 1.0, abs(vT.y) + 0.22 * (0.6 - w.x)));
-#ifdef DEPTH_ONLY
-  if (pow(1.0 - a * uVeil, uShells) > 0.22) discard; o = vec4(0.0);          // only where one net alone hides most of what is behind it
-#else
+  a *= vT.y > 0.0 ? 1.0 - 0.95 * smoothstep(0.14, 0.72, vT.y) : 1.0 - 0.88 * smoothstep(0.26, 0.88, -vT.y); a *= mix(uLow, 1.0, vT.z);      // the lowest skin is the thinnest: the pool shows below the fan
   if (a < 0.003) discard;
   vec2 g = vec2(w.z, w.w) * 22.0; g /= max(1.0, length(g)); vec3 m = normalize(n - cross(vN, vF) * g.x - vF * g.y);
   float white = clamp(0.75 - 0.5 * t + 0.4 * c.y, 0.0, 1.0);
@@ -280,8 +324,36 @@ void main(){
   float knot = smoothstep(0.35, 0.90, c.y) * smoothstep(0.10, 0.40, t);
   float tw = 0.5 + 0.5 * cos(6.2832 * (3.0 * n2(vM.zw * vec2(26.0, 20.0)) + 1.7 * t)); tw *= tw; tw *= tw; tw *= tw;      // each of them flashes for a moment on its way; the pattern rides with the water
   col += vFlash * (uSpark.x * ((1.2 + 9.0 * tw) * dash * dash + 0.4 * knot * mark)) + vLine * (uSpark.y * 0.55 * knot);
-  o = vec4(col * a, a * uVeil);                // water does not swallow light: some of what lies behind comes through
-#endif
+  o = vec4(through(col) * a, a * uVeil);                // water does not swallow light: some of what lies behind comes through
+}`;
+
+// ================================================================== body
+
+// Each piece leaves the slot, flies down to the pool and starts again somewhere else in the fan: it is born behind the lip and dies in the water, so nothing pops.
+const BODY_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
+in vec3 position; in float aId; uniform vec4 uBody; uniform float uKey, uThru;
+out vec4 vQ, vR; out vec3 vC;                // vQ: place in the piece -1..1, height above the water, how torn; vR: place in the tile of marks (own, coarse)
+void main(){
+  vec3 r0 = h3(vec2(aId, 23.0)); float life = ${f(512 / 640)}, ph = uTime / life + r0.x, cyc = mod(floor(ph), 919.0), t = fract(ph) * life; vec3 r = h3(vec2(aId + 0.25, cyc)), q = h3(vec2(aId + 0.75, cyc + 3.0));
+  float u = (r.x * 2.0 - 1.0) * 0.98, l = mix(r.y, 0.5 * (r.y + q.y), 0.6), T = 0.0; vec3 o = vec3(0.0), v = vec3(0.0); launch(u, mix(uBody.w, 1.08, l), o, v, T);
+  vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0); p.y += 0.7 * flap(u * ${f(FAN.half)}, t, l);
+  vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D;
+  vec3 F = normalize(mat3(modelMatrix) * w), A = F - V * dot(F, V); float sl = length(A); A = sl > 1e-3 ? A / sl : vec3(0.0, 1.0, 0.0); vec3 S = cross(A, V);
+  float Rw = (0.030 + 0.30 * t) * (0.65 + 0.7 * q.x) * uBody.z, Rl = max((0.16 + 0.55 * t) * (0.75 + 0.5 * q.z) * sl, Rw);
+  vec3 e = S * (position.x * Rw) + A * (position.y * Rl), amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0);
+  shine(c.xyz, V, amb, key, dir, thru); vPlace = c.xyz + e * 0.6;
+  vec3 C = amb * 1.6 + (key * uKey + thru * uThru) * (uBody.x * mix(0.30, 1.0, 0.5 + 0.5 * dot(dir / max(length(dir), 1e-5), V))); vC = mix(C, vec3(dot(C, vec3(0.3, 0.6, 0.1))), 0.5) * mix(1.15, 0.80, smoothstep(0.05, 0.65, t));        // light that has gone through many drops is whiter than the lamp
+  float a = uBody.y * mix(0.62, 0.26, smoothstep(0.02, 0.45, t)) * (1.0 - 0.75 * smoothstep(0.45, 0.80, t)) * full(u) * full(u) * smoothstep(0.0, 0.02, t) * mix(0.45, 1.0, smoothstep(1.0, 5.0, D)) * smoothstep(0.35, 1.5, D);
+  c.xyz += e; vQ = vec4(position.xy, c.y - (modelMatrix[3].y - uLip.x), smoothstep(0.02, 0.40, t)); vR = vec4(r.z * 7.0 + position.x * Rw * 0.55, r.y * 5.0 + position.y * Rl * 0.16, a, r0.y);
+  gl_Position = a > 0.002 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+const BODY_FRAG = HEAD + THROUGH_GLSL + /* glsl */`
+in vec4 vQ, vR; in vec3 vC; out vec4 o; uniform sampler2D uMarks;
+void main(){
+  float m = texture(uMarks, vR.xy).x, y = abs(vQ.y), g = max(exp(-2.6 * vQ.x * vQ.x) - 0.0743, 0.0) * 1.08 * (1.0 - smoothstep(0.25, 1.0, y));
+  float s = mix(1.0, smoothstep(0.22, 0.80, m) * 1.7, 0.35 + 0.55 * vQ.w), a = min(vR.z * g * s, 0.95) * smoothstep(-0.02, 0.16, vQ.z);
+  if (a < 0.002) discard;
+  o = vec4(through(vC * (0.72 + 0.56 * m)) * a, a * 0.95);
 }`;
 
 // ================================================================== strands
@@ -296,11 +368,11 @@ void main(){
   vec4 q = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - q.xyz; float D = length(V); V /= D; vF = normalize(mat3(modelMatrix) * w); vS = cross(vF, V); float sl = length(vS); vS = sl > 1e-3 ? vS / sl : vec3(0.0, 1.0, 0.0);
   float R = aSeed.z * (0.75 + 0.5 * n2(vec2(s * 11.0, id * 2.3))) * (1.0 + 1.1 * t); float R1 = max(R, 1.2 * D / (projectionMatrix[1][1] * uViewH)); vL = R / R1; R = R1;
   vec3 hz = vec3(0.0); shineAll(q.xyz, V, vF, vAmb, vKey, vDir, vThru, vFlash, vLine, hz);
-  vR = vec4(position.x, t, s * ${f(KV)} + r.y, r.z + id * 0.0713); vL *= smoothstep(0.2, 0.9, D);
+  vR = vec4(position.x, t, s * ${f(KV)} + r.y, r.z + id * 0.0713); vL *= smoothstep(0.2, 0.9, D) * full(u); vPlace = q.xyz;
   q.xyz += vS * (position.x * R); vP = q.xyz; gl_Position = projectionMatrix * viewMatrix * q;
 }`;
-const STRAND_FRAG = HEAD + /* glsl */`
-in vec4 vR; in vec3 vP, vS, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; in float vL; out vec4 o; uniform vec3 cameraPosition; uniform sampler2D uWeb; uniform float uWater, uVeil; uniform vec4 uSpark;
+const STRAND_FRAG = HEAD + THROUGH_GLSL + /* glsl */`
+in vec4 vR; in vec3 vP, vS, vF, vAmb, vKey, vDir, vThru, vFlash, vLine; in float vL; out vec4 o; uniform sampler2D uWeb; uniform float uWater, uVeil; uniform vec4 uSpark;
 ` + SURFACE_GLSL + /* glsl */`
 void main(){
   // h: thickness of the water across the strand. Round at first; the tearing tile eats into it, so its edge is ragged and in the end only clumps are left.
@@ -319,7 +391,7 @@ void main(){
   float lit = exp(-dx * dx) * smoothstep(0.10, 0.55, h), clump = smoothstep(0.62, 1.05, h + 0.5 * (w.x - 0.5));
   float tw = 0.5 + 0.5 * cos(6.2832 * (2.0 * n2(vec2(vR.w * 37.0, vR.z * 3.0)) + 1.5 * t)); tw *= tw; tw *= tw; tw *= tw;
   col += vLine * (uSpark.y * 1.5 * lit * (0.35 + 1.3 * w.x)) + vFlash * (uSpark.x * (0.6 + 6.0 * tw) * clump);
-  o = vec4(col * a, a * uVeil * 0.85);
+  o = vec4(through(col) * a, a * uVeil * 0.85);
 }`;
 
 // ================================================================== bits and splashes
@@ -329,43 +401,43 @@ in vec3 position; in float aId;
 out vec2 vQ; out vec3 vC, vG; out float vA;
 void main(){
   vec3 r0 = h3(vec2(aId, 17.0)); float life = ${f(512 / 692)}, ph = uTime / life + r0.x, cyc = mod(floor(ph), 911.0), k = fract(ph); vec3 r = h3(vec2(aId, cyc)), q = h3(vec2(aId + 0.5, cyc + 3.0)) - 0.5, z = h3(vec2(aId + 0.25, cyc + 9.0));
-  float u = r.x * 2.0 - 1.0, l = r.y * 1.2 - 0.05, T; u = r0.z < 0.012 ? sign(u) * (1.03 + 0.22 * abs(u)) : u * 0.99; vec3 o, v; launch(u, l, o, v, T); v += q * vec3(0.42, 0.70, 0.42);
+  float u = r.x * 2.0 - 1.0, l = r.y * 1.2 - 0.05, T; u *= 0.99; vec3 o, v; launch(u, l, o, v, T); v += q * vec3(0.42, 0.55, 0.42);
   float t = k * life; vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0); p.y += flap(u * ${f(FAN.half)}, t, l);
   vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D; vec3 F = normalize(mat3(modelMatrix) * w), S = cross(F, V); float sl = length(S); S = sl > 1e-3 ? S / sl : vec3(1.0, 0.0, 0.0); vec3 U = cross(V, S);
   float size = mix(0.075, 0.190, z.x * z.x) * (0.55 + 1.1 * t), len = size * mix(0.85, 1.7, smoothstep(0.1, 0.9, sl));
-  vA = smoothstep(0.08, 0.28, t) * smoothstep(0.0, 0.03, p.y + uLip.x) * smoothstep(0.35, 1.3, D) * mix(1.0, 0.65, r0.y);
+  vA = smoothstep(0.08, 0.28, t) * smoothstep(0.0, 0.03, p.y + uLip.x) * smoothstep(0.35, 1.3, D) * mix(1.0, 0.65, r0.y) * full(u); vPlace = c.xyz;
   vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), hz = vec3(0.0); shineAll(c.xyz, V, vec3(0.0), amb, key, dir, thru, flash, line, hz);
   vC = foamy(normalize(vec3(0.0, 0.8, 0.0) + V * 0.9), V, amb, key, dir, thru, 0.75) * (0.85 + 0.65 * z.y * z.y);
   float turn = 0.5 + 0.5 * cos(6.2832 * (t * (1.1 + 1.5 * z.y) + r.z)); turn *= turn; turn *= turn; turn *= turn; turn *= turn;      // a lump of water wobbles as it flies: its glint comes and goes with it, less than a tenth of a second at a time
-  vG = flash * (uSpark.x * (0.25 + 9.0 * turn));
+  vG = flash * (uSpark.x * (0.25 + 5.0 * turn));
   vec2 e = position.xy; if (z.z > 0.5) e.x = -e.x; vQ = (floor(vec2(fract(r.z * 7.0), r.z) * 3.999) + 0.5 + 0.5 * e) * 0.25;
   c.xyz += S * (position.x * size) + U * (position.y * len); gl_Position = vA > 0.002 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);
 }`;
-const BIT_FRAG = HEAD + /* glsl */`
+const BIT_FRAG = HEAD + THROUGH_GLSL + /* glsl */`
 in vec2 vQ; in vec3 vC, vG; in float vA; out vec4 o; uniform sampler2D uDrops;
-void main(){ vec2 d = texture(uDrops, vQ).xy; float a = d.x * vA; if (a < 0.004) discard; o = vec4((vC * (0.74 + 0.80 * d.y) + vG * smoothstep(0.40, 0.90, d.y)) * a, a * 0.75); }`;
+void main(){ vec2 d = texture(uDrops, vQ).xy; float a = d.x * vA; if (a < 0.004) discard; o = vec4(through((vC * (0.74 + 0.80 * d.y) + vG * smoothstep(0.40, 0.90, d.y))) * a, a * 0.75); }`;
 
 const SPLASH_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
 in vec3 position; in float aId;
 out vec4 vQ; out vec3 vC; out float vA, vB;
 void main(){
   vec3 r0 = h3(vec2(aId, 61.0)); float life = 512.0 / floor(512.0 / (0.34 + 0.22 * r0.y)), ph = uTime / life + r0.x, cyc = mod(floor(ph), 883.0), k = fract(ph); vec3 r = h3(vec2(aId + 0.25, cyc)), q = h3(vec2(aId + 0.75, cyc + 5.0));
-  float u = r.x * 2.0 - 1.0, T; if (r0.y > 0.93) u = sign(u) * (1.05 + 0.18 * abs(u)); vec3 o, v; launch(u, r.y, o, v, T); vec3 p = fly(o, v, T); p.y = -uLip.x;
+  float u = r.x * 2.0 - 1.0, T; vec3 o, v; launch(u, r.y, o, v, T); vec3 p = fly(o, v, T); p.y = -uLip.x;
   vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D; vec3 S = normalize(vec3(V.z, 0.0, -V.x)), U = normalize(mix(vec3(0.0, 1.0, 0.0), cross(V, S), 0.35));
   float w = mix(0.15, 0.36, q.x * q.x), h = w * mix(0.9, 1.4, q.y); vec3 amb, key, dir, thru; shine(c.xyz + vec3(0.0, 0.08, 0.0), V, amb, key, dir, thru);
-  vC = amb * 1.3 + key * 0.20 + thru * 0.9; vA = 0.85 * smoothstep(0.4, 1.4, D); float fr = k * 8.0 - 0.5; float row = floor(q.z * 3.999); vec2 e = vec2(position.x * 0.5 + 0.5, position.y); if (r0.z > 0.5) e.x = 1.0 - e.x; e = clamp(e, 0.01, 0.99);
+  vC = amb * 1.3 + key * 0.20 + thru * 0.9; vPlace = c.xyz + vec3(0.0, 0.08, 0.0); vA = 0.85 * full(u) * smoothstep(0.4, 1.4, D); float fr = k * 8.0 - 0.5; float row = floor(q.z * 3.999); vec2 e = vec2(position.x * 0.5 + 0.5, position.y); if (r0.z > 0.5) e.x = 1.0 - e.x; e = clamp(e, 0.01, 0.99);
   vQ = vec4((clamp(floor(fr), 0.0, 7.0) + e.x) / 8.0, (row + e.y) / 4.0, (clamp(floor(fr) + 1.0, 0.0, 7.0) + e.x) / 8.0, clamp(fr - floor(fr), 0.0, 1.0)); vB = 1.0 - smoothstep(0.8, 1.0, k);
   vec3 H = vec3(V.x, 0.0, V.z) / max(length(V.xz), 0.05); c.xyz += S * (position.x * w) + V * 0.03 + (position.y > 0.5 ? U * (h * 0.8333) : H * min(h * 0.1667 / max(V.y, 0.10), 0.30) + vec3(0.0, 0.004, 0.0)); gl_Position = projectionMatrix * viewMatrix * c;
 }`;
-const SPLASH_FRAG = HEAD + /* glsl */`
+const SPLASH_FRAG = HEAD + THROUGH_GLSL + /* glsl */`
 in vec4 vQ; in vec3 vC; in float vA, vB; out vec4 o; uniform sampler2D uCrown;
-void main(){ vec2 a = texture(uCrown, vQ.xy).xy, b = texture(uCrown, vec2(vQ.z, vQ.y)).xy, c = mix(a, b, vQ.w); float k = c.x * vA * vB; if (k < 0.004) discard; o = vec4(vC * (0.55 + 0.6 * c.y) * k, k); }`;
+void main(){ vec2 a = texture(uCrown, vQ.xy).xy, b = texture(uCrown, vec2(vQ.z, vQ.y)).xy, c = mix(a, b, vQ.w); float k = c.x * vA * vB; if (k < 0.004) discard; o = vec4(through(vC * (0.55 + 0.6 * c.y)) * k, k); }`;
 
 // ================================================================== sparkle: single drops in the floodlights, and the mist around the fall
 
 // Drops too small to be seen for themselves: each is a point of light while it crosses a beam, drawn out along its flight as the eye and a camera see it (uSpark.w seconds),
 // never thinner than a good pixel (then weaker instead). The light belongs to the drop and travels with it; in the statue's shadow it is out.
-const GLINT_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
+const GLINT_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + STEAM_GLSL + /* glsl */`
 in vec3 position; in float aId;
 out vec4 vQ; out vec3 vC; out float vA;      // vQ: place in the piece in radii of its core, half length of the core, strength of the glare
 // Two kinds in one layer. Most pieces are the fine spray: a drop on its whole way, a faint thread of light that wobbles. The others blaze: the small image of the lamp on a drop
@@ -376,9 +448,9 @@ void main(){
   float life = 512.0 / floor(512.0 / (blaze ? 0.26 + 0.16 * r0.y : 0.62 + 0.30 * r0.y)), ph = uTime / life + r0.x, cyc = mod(floor(ph), 947.0), k = fract(ph);      // divides the 512 s of uTime
   vec3 r = h3(vec2(aId, cyc + 0.5)), q = h3(vec2(aId + 0.5, cyc + 7.0)) - 0.5, z = h3(vec2(aId + 0.25, cyc + 13.0));
   float len = 0.07 + 0.07 * z.y, e = clamp(1.0 - abs(k - 0.5) * life / (0.5 * len), 0.0, 1.0); e = e * e * (3.0 - 2.0 * e);      // the flash: seconds it lasts; 1 in its middle, 0 before and after
-  vec4 pos = vec4(2.0, 2.0, 2.0, 1.0); vC = vec3(0.0); vA = 0.0; vQ = vec4(position.xy, 1.0, 0.0);
+  vec4 pos = vec4(2.0, 2.0, 2.0, 1.0); vC = vec3(0.0); vA = 0.0; vPlace = vec3(0.0); vQ = vec4(position.xy, 1.0, 0.0);
   if (!blaze || e > 0.0){                                   // between its flashes a blazing piece is nowhere: nothing to work out, nothing to draw
-    float u = (r.x * 2.0 - 1.0) * 1.03, l = r.y * 1.25 - 0.10, T = 0.0; vec3 o = vec3(0.0), v = vec3(0.0); launch(u, l, o, v, T); v += q * vec3(0.60, 0.95, 0.60);
+    float u = (r.x * 2.0 - 1.0) * 1.03, l = r.y * 1.10 - 0.05, T = 0.0; vec3 o = vec3(0.0), v = vec3(0.0); launch(u, l, o, v, T); v += q * vec3(0.45, 0.60, 0.45);
     float t = blaze ? T * (0.14 + 0.82 * z.z) + (k - 0.5) * life : k * life; vec3 p = fly(o, v, t), w = v - vec3(0.0, ${f(G)} * t, 0.0); p.y += 0.6 * flap(u * ${f(FAN.half)}, t, l);
     vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D;
     vec3 F = mat3(modelMatrix) * w; float sp = length(F); F /= max(sp, 1e-3);
@@ -387,7 +459,7 @@ void main(){
     vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), hz = vec3(0.0); shineAll(c.xyz, V, vec3(0.0), amb, key, dir, thru, flash, line, hz);
     float turn = 0.5 + 0.5 * cos(6.2832 * (t * (1.2 + 1.6 * z.y) + r.z)); turn *= turn; turn *= turn; turn *= turn;      // the fine spray wobbles: its thread of light comes and goes
     vC = flash * (uSpark.x * (blaze ? uBlaze.y * e * (0.45 + 1.55 * z.x) : 420.0 * (0.20 + 1.0 * turn) * (0.5 + 1.5 * z.z)) * R * R / (R1 * Lh));
-    vA = smoothstep(0.03, 0.12, t) * smoothstep(0.0, 0.04, p.y + uLip.x) * smoothstep(0.3, 1.0, D);
+    vA = smoothstep(0.03, 0.12, t) * smoothstep(0.0, 0.04, p.y + uLip.x) * smoothstep(0.3, 1.0, D) * full(u); vPlace = c.xyz; vC *= steamAt(vPlace, cameraPosition).a;
     float wide = blaze ? uGlare.x : 1.0; vQ = vec4(position.x * wide, position.y * (Lh / R1 + wide), Lh / R1, blaze ? uGlare.y : 0.0);
     c.xyz += S * (position.x * R1 * wide) + A * (position.y * (Lh + wide * R1)); if (vA * max(vC.r, vC.g) > 0.004) pos = projectionMatrix * viewMatrix * c;      // without a floodlight on it there is nothing to draw
   }
@@ -405,7 +477,7 @@ void main(){
 // Mist: where the water comes down the finest droplets hang over the pool as a low, uneven veil along the ring of the landing, thinning out within a metre above the water and
 // drifting on outwards. Too fine to be seen except where a floodlight shines through it towards the eye. Many flat, wide, weak pieces that overlap several times: none of them shows
 // for itself. Each is lit at its corners, so the edge of a shadow goes through the veil.
-const MIST_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
+const MIST_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + STEAM_GLSL + /* glsl */`
 in vec3 position; in float aId; uniform float uWater;
 out vec3 vQ, vC;
 void main(){
@@ -419,7 +491,7 @@ void main(){
   vec4 c = modelMatrix * vec4(p, 1.0); vec3 V = cameraPosition - c.xyz; float D = length(V); V /= D; vec3 S = normalize(vec3(V.z, 0.0, -V.x) + 1e-5), e = S * (position.x * Rw) + vec3(0.0, position.y * Rh, 0.0);
   vec3 amb = vec3(0.0), key = vec3(0.0), dir = vec3(0.0), thru = vec3(0.0), flash = vec3(0.0), line = vec3(0.0), haze = vec3(0.0); shineAll(c.xyz + e * 0.6, V, vec3(0.0), amb, key, dir, thru, flash, line, haze);
   float env = smoothstep(0.0, 0.15, k) * (1.0 - smoothstep(0.45, 1.0, k)) * smoothstep(1.2, 3.5, D);
-  vC = haze * (uSpark.z * 0.55 * env * (0.35 + 1.3 * q.z * r0.z + 0.5 * n2(vec2(aId * 0.37, uTime * 0.25))));      // uneven: thick in one place, thin in the next, and never the same for long
+  vPlace = c.xyz + e * 0.6; vC = haze * (steamAt(vPlace, cameraPosition).a * uSpark.z * 0.55 * env * full(u) * (0.35 + 1.3 * q.z * r0.z + 0.5 * n2(vec2(aId * 0.37, uTime * 0.25))));      // uneven: thick in one place, thin in the next, and never the same for long
   c.xyz += e; vQ = vec3(position.xy, c.y - uWater);
   gl_Position = max(vC.r, vC.g) > 0.002 ? projectionMatrix * viewMatrix * c : vec4(2.0, 2.0, 2.0, 1.0);      // unlit mist is not seen: nothing is drawn
 }`;
@@ -433,7 +505,7 @@ const FOAM_VERT = HEAD + FLIGHT_GLSL + SHINE_GLSL + /* glsl */`
 in vec3 position; out vec3 vP, vL, vSoft, vHard;     // angle, distance
 void main(){
   vec4 q = modelMatrix * vec4(cos(position.x) * position.y, -uLip.x + 0.006, sin(position.x) * position.y, 1.0); vL = position; vP = q.xyz;
-  vec3 amb, key, dir, thru, p = vP + vec3(0.0, 0.05, 0.0); shine(p, normalize(cameraPosition - vP), amb, key, dir, thru); float len = length(dir);
+  vec3 amb, key, dir, thru, p = vP + vec3(0.0, 0.05, 0.0); shine(p, normalize(cameraPosition - vP), amb, key, dir, thru); vPlace = vP; float len = length(dir);
   vSoft = 0.5 * (ambientSH(vP + vec3(0.0, 0.25, 0.0), vec3(0.0, 1.0, 0.0)) * 0.3183 + lampLight(p) * 0.0796); vHard = key * (0.3183 * (0.25 + 0.75 * max(dir.y / max(len, 1e-5), 0.0)));      // froth is rough: slanting light finds many faces
   gl_Position = projectionMatrix * viewMatrix * q;
 }`;
@@ -451,7 +523,7 @@ float hits(vec2 p, float cell, float life, float seed){
   return r;
 }
 void main(){
-  float r = vL.y, u = abs(vL.x) / ${f(FAN.half)}, wob = 0.9 * (n2(vec2(vL.x * 6.0, r * 1.4 - uTime * 0.6)) - 0.5) + 0.4 * (n2(vec2(vL.x * 15.0, r * 3.1 - uTime * 0.9)) - 0.5), side = 1.0 - smoothstep(0.86, 1.22, u + wob * 0.3);
+  float r = vL.y, u = abs(vL.x) / ${f(FAN.half)}, wob = 0.9 * (n2(vec2(vL.x * 6.0, r * 1.4 - uTime * 0.6)) - 0.5) + 0.4 * (n2(vec2(vL.x * 15.0, r * 3.1 - uTime * 0.9)) - 0.5), side = (1.0 - smoothstep(0.86, 1.22, u + wob * 0.3)) * (vL.x > 0.0 ? 1.0 - 0.9 * smoothstep(0.14, 0.72, u) : 1.0 - 0.8 * smoothstep(0.26, 0.88, u));
   float hit = side * smoothstep(uReach.x - 1.2, uReach.x + 0.3, r + wob) * (1.0 - smoothstep(uReach.y - 1.1, uReach.y + 0.5, r + wob)), drift = side * smoothstep(uReach.x - 2.2, uReach.x - 0.2, r) * (1.0 - smoothstep(uReach.y - 0.5, uReach.y + 2.6, r + wob));
   if (drift < 0.004) discard;
   vec2 p = vP.xz, out_ = normalize(vec2(cos(vL.x), sin(vL.x)) + 1e-4);
@@ -471,12 +543,12 @@ void main(){
 
 // ================================================================== the object
 
-const KINDS = ['foam', 'sheet', 'strand', 'bit', 'splash', 'sheetDepth', 'mist', 'glint'];
-const ORDER = { foam: 6.0, sheet: 6.1, strand: 6.2, bit: 6.3, splash: 6.4, mist: 6.43, glint: 6.46, sheetDepth: 6.5 };      // the order in which they are drawn
+const KINDS = ['foam', 'sheet', 'body', 'strand', 'bit', 'splash', 'mist', 'glint'];
+const ORDER = { foam: 6.0, sheet: 6.1, body: 6.15, strand: 6.2, bit: 6.3, splash: 6.4, mist: 6.43, glint: 6.46 };      // the order in which they are drawn
 const N = {                                  // what each quality level draws per fountain
-  low: { nets: [0.5], shells: [-0.6, 0.6], across: 48, along: 14, strands: 26, bits: 120, splashes: 40, web: 512, glints: 220, mist: 24 },
-  medium: { nets: [0.15, 0.9], shells: [-0.6, 0.6], across: 64, along: 18, strands: 40, bits: 280, splashes: 90, web: 1024, glints: 650, mist: 56 },
-  high: { nets: [0.05, 0.5, 0.95], shells: [-1, 0, 1], across: 112, along: 30, strands: 60, bits: 900, splashes: 320, web: 1024, glints: 1500, mist: 110 },
+  low: { nets: [0.5], shells: [-0.6, 0.6], across: 48, along: 14, strands: 26, bits: 80, splashes: 40, web: 512, glints: 110, mist: 24, body: 200 },
+  medium: { nets: [0.15, 0.9], shells: [-0.6, 0.6], across: 64, along: 18, strands: 40, bits: 180, splashes: 90, web: 1024, glints: 320, mist: 56, body: 420 },
+  high: { nets: [0.05, 0.5, 0.95], shells: [-1, 0, 1], across: 112, along: 30, strands: 60, bits: 560, splashes: 320, web: 1024, glints: 800, mist: 110, body: 720 },
 };
 N.max = N.high;
 
@@ -484,23 +556,22 @@ export class Fountains {
   constructor(lighting, layout, { quality = 'high' } = {}) {
     this.layout = layout; this.object = new THREE.Group(); this.object.name = 'fountains'; this.fans = fans(layout);
     const t = () => ({ value: null });
-    this.uniforms = { ...lighting.uniforms, uTime: { value: 0 }, uLip: { value: new THREE.Vector2(this.fans[0].y - layout.water_y, this.fans[0].r) }, uReach: { value: new THREE.Vector2(...fanReach(layout)) }, uViewH: { value: 1000 }, uWater: { value: layout.water_y }, uMore: { value: 0 }, uVeil: { value: 0.85 }, uDay: { value: 1 }, uSkin: { value: 0.3 }, uShells: { value: 3 }, uLook: { value: new THREE.Vector4(0.73, 2.0, 1.3, 1.2) }, uSpark: { value: new THREE.Vector4(1, 1, 1, 0.022) }, uBlaze: { value: new THREE.Vector2(0.3, 2400) }, uGlare: { value: new THREE.Vector2(4, 0.06) }, uFill: { value: new THREE.Vector2(0.5, 0.12) },
-      uWeb: t(), uMarks: t(), uDrops: t(), uCrown: t(), uFoam: t() };
+    this.uniforms = { ...lighting.uniforms, uTime: { value: 0 }, uLip: { value: new THREE.Vector2(this.fans[0].y - layout.water_y, this.fans[0].r) }, uReach: { value: new THREE.Vector2(...fanReach(layout)) }, uViewH: { value: 1000 }, uWater: { value: layout.water_y }, uMore: { value: 0 }, uVeil: { value: 0.85 }, uDay: { value: 1 }, uSkin: { value: 0.3 }, uLow: { value: 0.1 }, uLook: { value: new THREE.Vector4(0.73, 2.0, 1.3, 1.2) }, uSpark: { value: new THREE.Vector4(1, 1, 0.5, 0.011) }, uBlaze: { value: new THREE.Vector2(0.18, 1200) }, uGlare: { value: new THREE.Vector2(4, 0.06) }, uFill: { value: new THREE.Vector2(0.5, 0.12) },
+      uBody: { value: new THREE.Vector4(5.5, 1.25, 0.82, 0.5) },      // the white body: how bright in the floodlights, how dense, how thick its pieces are, the lowest skin it rides on
+      uKey: { value: 0.36 }, uThru: { value: 0.4 },      // light on it, light through it: so many drops send it to all sides
+      ...STEAM_SEEN, uWeb: t(), uMarks: t(), uDrops: t(), uCrown: t(), uFoam: t() };
     const mat = (name, vertexShader, fragmentShader, more = {}) => new THREE.RawShaderMaterial({ name, glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms: this.uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
       // premultiplied. The alpha of the picture tells the temporal upscaler where something flies (1 still, 0 moving), so every layer takes its share away from it
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquationAlpha: THREE.ReverseSubtractEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor, ...more });
-    this.mats = { foam: mat('foam', FOAM_VERT, FOAM_FRAG), sheet: mat('sheet', SHEET_VERT, SHEET_FRAG), strand: mat('strand', STRAND_VERT, STRAND_FRAG), bit: mat('bit', BIT_VERT, BIT_FRAG), splash: mat('splash', SPLASH_VERT, SPLASH_FRAG),
-      mist: mat('mist', MIST_VERT, MIST_FRAG, { blendDst: THREE.OneFactor }), glint: mat('glint', GLINT_VERT, GLINT_FRAG, { blendDst: THREE.OneFactor }),      // glints only add light; their alpha still says: something flies here
-      // drawn last, without colour: the steam is laid over the picture by depth, so it has to know where dense water is. And there the
-      // alpha becomes 0, or the upscaler would take the water for something that stands still in one pixel and flies in the next
-      sheetDepth: mat('sheetDepth', SHEET_VERT, SHEET_FRAG, { defines: { DEPTH_ONLY: 1 }, depthWrite: true, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneFactor, blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.ZeroFactor }) };
+    this.mats = { foam: mat('foam', FOAM_VERT, FOAM_FRAG), sheet: mat('sheet', SHEET_VERT, SHEET_FRAG), body: mat('body', BODY_VERT, BODY_FRAG), strand: mat('strand', STRAND_VERT, STRAND_FRAG), bit: mat('bit', BIT_VERT, BIT_FRAG), splash: mat('splash', SPLASH_VERT, SPLASH_FRAG),
+      mist: mat('mist', MIST_VERT, MIST_FRAG, { blendDst: THREE.OneFactor }), glint: mat('glint', GLINT_VERT, GLINT_FRAG, { blendDst: THREE.OneFactor }) };      // glints only add light; their alpha still says: something flies here. Nothing here writes a depth: see steamAt()
     this.quality = null; this.ready = false; this.setQuality(quality);
   }
 
   setQuality(quality = 'high') {
     if (quality === this.quality) return; const q = N[quality] || N.high; if (this.q && this.q.web !== q.web) this.ready = false; this.quality = quality; this.q = q; const lip = { drop: this.uniforms.uLip.value.x, r: this.uniforms.uLip.value.y };
-    const geo = { foam: foamGrid(), sheet: sheetGrid(q, lip), strand: strandGrid(q), bit: cards(q.bits), splash: cards(q.splashes, true), mist: cards(q.mist), glint: cards(q.glints) }, ball = new THREE.Sphere(new THREE.Vector3(2.9, -0.35, 0), 6.3); this.uniforms.uShells.value = q.shells.length; this.uniforms.uMore.value = [0.13, 0.05, 0][q.nets.length - 1]; this.uniforms.uSkin.value = 1.5 / (q.shells.length * Math.sqrt(q.nets.length));
-    geo.sheetDepth = middle(geo.sheet, q); for (const k in geo) geo[k].boundingSphere = k === 'foam' ? new THREE.Sphere(new THREE.Vector3(3.5, -1.2, 0), 8.6) : ball;
+    const geo = { foam: foamGrid(), sheet: sheetGrid(q, lip), strand: strandGrid(q), body: cards(q.body), bit: cards(q.bits), splash: cards(q.splashes, true), mist: cards(q.mist), glint: cards(q.glints) }, ball = new THREE.Sphere(new THREE.Vector3(2.9, -0.35, 0), 6.3); this.uniforms.uMore.value = [0.13, 0.05, 0][q.nets.length - 1]; this.uniforms.uSkin.value = 1.5 / (q.shells.length * Math.sqrt(q.nets.length));
+    for (const k in geo) geo[k].boundingSphere = k === 'foam' ? new THREE.Sphere(new THREE.Vector3(3.5, -1.2, 0), 8.6) : ball;
     const old = new Set(this.object.children.map(o => o.geometry));
     if (!this.object.children.length) for (const a of this.fans) KINDS.forEach((k, i) => {
       const o = new THREE.Mesh(geo[k], this.mats[k]); o.name = 'fountain_' + k; o.userData.kind = k; o.position.set(a.x, a.y, a.z); o.rotation.y = a.side > 0 ? 0 : Math.PI; o.layers.set(0); o.renderOrder = ORDER[k]; o.updateMatrix(); o.matrixAutoUpdate = false;
@@ -513,6 +584,7 @@ export class Fountains {
   // Draws the tiles. Call it once with the renderer while the page loads; otherwise it happens with the first picture.
   prepare(renderer) {
     if (!this.watched) { this.watched = true; renderer.domElement.addEventListener?.('webglcontextrestored', () => { this.ready = false; }); }      // they are lost with the graphics context
+    if (!renderer.extensions.has('EXT_color_buffer_float')) { STEAM_SEEN.uSteamFar.value ||= Object.assign(new THREE.DataTexture(new Uint32Array(4), 1, 1, THREE.RGBAIntegerFormat, THREE.UnsignedIntType), { needsUpdate: true }); for (const m of Object.values(this.mats)) if (!m.defines?.FOG_INT) { m.defines = { ...m.defines, FOG_INT: 1 }; m.needsUpdate = true; } }      // some phones: fog_resolve.js, BITS
     this.ready = true; const n = this.q.web, target = (w, h, type, opt = {}) => new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, ...opt });
     const H = THREE.HalfFloatType, B = THREE.UnsignedByteType, plain = { generateMipmaps: false, minFilter: THREE.LinearFilter }, edge = { wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping };
     this.rt?.forEach(t => t.dispose()); const a = target(n, n, H, plain), b = target(n, n, H, plain), web = target(n, n, H), marks = target(n, n, B), crown = target(n, n / 2, B, edge), foam = target(n, n, B), drops = target(n, n, B, edge);
@@ -540,11 +612,9 @@ function sheetGrid({ nets, shells, across, along }, { drop, r }) {
     for (let i = 0; i < across; i++) for (let j = 0; j < along; j++) { const k = b + j * (across + 1) + i; ix.push(k, k + 1, k + across + 1, k + 1, k + across + 2, k + across + 1); } }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aSheet', new THREE.Float32BufferAttribute(q, 4)); g.setIndex(ix); return g;
 }
-// The shell in the middle alone, over the same points.
-function middle(g, { nets, shells, across, along }) { const n = across * along * 6, k = nets.length * shells.length >> 1, m = new THREE.BufferGeometry(); m.setAttribute('position', g.attributes.position); m.setAttribute('aSheet', g.attributes.aSheet); m.setIndex(new THREE.BufferAttribute(g.index.array.slice(k * n, (k + 1) * n), 1)); return m; }
 function strandGrid({ strands: n, along }) {
   const p = [], s = [], ix = [], m = along + 4; let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  for (let k = 0; k < n; k++) { const b = p.length / 3, x = (k + 0.15 + 0.7 * rnd()) / n * 2 - 1, u = Math.sign(x) * (Math.abs(x) > 0.95 ? 1.04 + 3 * (Math.abs(x) - 0.95) : Math.abs(x) ** 0.75 * 1.04), l = rnd(), w = (Math.abs(x) > 0.95 ? 0.6 : 1) * (0.013 + 0.032 * rnd() ** 2);     // closer together at the sides, a few in the dribble
+  for (let k = 0; k < n; k++) { const b = p.length / 3, x = (k + 0.15 + 0.7 * rnd()) / n * 2 - 1, u = Math.sign(x) * Math.abs(x) ** 0.85, l = rnd(), w = (0.013 + 0.032 * rnd() ** 2);     // closer together at the sides
     for (let j = 0; j <= m; j++) for (const x of [-1, 1]) { p.push(x, j / m, 0); s.push(u, l, w, k + 1); }
     for (let j = 0; j < m; j++) { const q = b + j * 2; ix.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); } }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aSeed', new THREE.Float32BufferAttribute(s, 4)); g.setIndex(ix); return g;
