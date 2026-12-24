@@ -26,6 +26,10 @@ TAKES={
  'you2':  ( 7.0,[29.05,1.68,-5.3],[29.22,1.68,-5.42],[37.2,4.5,-11],[37.2,4.8,-11],70.0,988,990,'wave',None),
  'lamp2': ( 6.0,[39.0,0.23,4.5],[38.6,0.23,4.3],[28.75,4.0,11.5],[28.75,4.6,11.5],60.0,1012,1014,'',None),
  'night2':( 8.0,[52.3,1.68,2.6],[52.1,1.68,1.2],[34.1,3.9,0],[34.1,4.3,0],58.0,1034,1034,'',None),
+ # night falls (key N, from 16:20 to 17:15), at half the page's length: for looking at outlines while the light goes
+ 'fall_leda': (14.0,[29.9,1.68,5.4],[29.9,1.68,5.4],[36.6,3.9,-2],[36.6,3.9,-2],62.0,980,1035,'',None),
+ 'fall_lamp': (14.0,[36.5,0.23,6.2],[36.5,0.23,6.2],[28.75,3.9,11.5],[28.75,3.9,11.5],62.0,980,1035,'',None),
+ 'fall_far':  (14.0,[52.2,1.68,1.89],[52.2,1.68,1.89],[34.1,3.7,0],[34.1,3.7,0],62.0,980,1035,'',None),
  # for measuring, not for the film: the camera of his video 4089 held still (share of the upper half that changes within 3.2 s; shoot upright)
  'm_leda':( 5.0,[28.1985,1.6796,7.9867],[28.1985,1.6796,7.9867],[40.67,2.828,-7.607],[40.67,2.828,-7.607],30.541,None,None,'',None)}
 K=float(os.environ.get('SPEED','1'))          # SPEED=4: a quarter of the pictures, for trying the cuts

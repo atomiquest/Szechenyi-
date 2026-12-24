@@ -148,7 +148,7 @@ export class Post {
       white: [0.945, 1.015, 1.01], saturation: 1.08, hue: 0.7, toe: 0.14, warmth: 0.5, vignette: 0.16, grain: 0.006, sharp: 0.55,
     };
     this.q = { taps: 9 };
-    this.wet = 0; this.snap = 2; this.flip = 0; this.w = this.h = this.cw = this.ch = 0;
+    this.wet = 0; this.turn = 0; this.snap = 2; this.flip = 0; this.w = this.h = this.cw = this.ch = 0;
 
     const u = v => ({ value: v }), v3 = () => ({ value: new THREE.Vector3() }), v4 = () => ({ value: new THREE.Vector4() });
     this.exposureUniforms = { tAdapt: u(this.adapt[0].texture), uExpo: v4() };
@@ -204,9 +204,11 @@ export class Post {
   }
 
   // The whole way from the scene target to the screen.
+  // clock: the time of the courtyard in minutes (evening.js). While it moves, the temporal filter remembers less beside the sky.
   // resolve (photo mode): (renderer, hdrTexture, w, h) -> an averaged picture of canvas size that takes the place of the temporal one, or null: draw nothing this time.
-  render(renderer, { fogTexture = null, fogAux = null, fogApplyGLSL = null, camera, time = 0, dt = 1 / 60, exposure = 1, resolve = null } = {}) {
+  render(renderer, { fogTexture = null, fogAux = null, fogApplyGLSL = null, camera, time = 0, dt = 1 / 60, exposure = 1, resolve = null, clock = this.clock } = {}) {
     this.renderer = renderer; const keep = this._enter(renderer), T = this.temporal;
+    this.turn = clock !== this.clock && this.clock !== undefined ? 0.25 : Math.max(this.turn - Math.max(dt, 1 / 60), 0); this.clock = clock; T.turning = !resolve && this.turn > 0;      // and a quarter of a second after: the slider moves it by jerks
     if (!T.jittered && !resolve && !FRAME.photo) T.begin(camera, FRAME.index + 1, dt, false);      // the caller did not use begin(): works, without the subpixel shift
     this._exposure(exposure); this.mMoments.uniforms.uUnproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
     const m = this._composite(fogApplyGLSL, !!fogTexture, fogAux); m.uniforms.uShifted.value = FRAME.photo ? 0 : 1;

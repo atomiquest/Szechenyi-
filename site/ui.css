@@ -80,7 +80,7 @@
 .ui .act:active, .ui .act[aria-pressed="true"] { background: var(--lamp); color: #1b1207; }
 .ui .act[aria-pressed="true"] kbd { background: rgb(27 18 7 / 0.16); }
 .is-idle .act { opacity: 0.78; }
-.act.dusk span { min-width: 8.4em; text-align: center; font-variant-numeric: tabular-nums; } .is-idle .act.dusk[aria-pressed="true"] { opacity: 1; }
+.act.dusk span { min-width: 6.2em; text-align: center; font-variant-numeric: tabular-nums; } .is-idle .act.dusk[aria-pressed="true"] { opacity: 1; }
 
 /* The strip has the plan of the pools: a long basin with two round ends. */
 .views { grid-column: 1 / -1; justify-self: center; position: relative; max-width: 100%; height: 48px; display: grid; justify-items: center; }
@@ -188,6 +188,8 @@
 
 @media (min-width: 1000px) { .has-panel .dock { right: 356px; } }
 @media (max-width: 999px) { .has-panel .dock { display: none; } }
+/* The visitor starts in the water, so there are four buttons at first: in a window of this width they would squeeze the caption into a thin column. */
+@media (min-width: 641px) and (max-width: 1120px) { .dock { grid-template-columns: minmax(0, 1fr); row-gap: 10px; } .acts { grid-column: 1; } }
 
 /* ------------------------------------------------------------ touch */
 html.touch, html.touch body { overscroll-behavior: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

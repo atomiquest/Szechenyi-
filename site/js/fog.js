@@ -35,7 +35,7 @@ const STEPS_MAX = 96;                // most steps a quality may ask for (photo 
 const LOOP_MAX = Math.ceil(1.34 * 0.9 * STEPS_MAX) + 6;      // steps over the near half pool (a ray through its whole space needs 1.14 times the count for 46 m, and one cut at the nearest surface), a fifth as many over the far one, one for the sheet of mist
 const PLACES = 7;                   // places on a ray where the light of the air is looked up
 const RAYS = 400000;                // most rays the march sends: steam is soft, on a large screen its picture need not grow with the screen (but a cell never covers more than 4 x 4 pixels of the depth picture: the march looks at no more)
-const START = 130;                  // seconds into the pattern at which the page begins: billows stand beside Leda as they do in the photographs
+const START = 166;                  // seconds into the pattern at which the page begins: the thickest billows stand before the lamp while the visitor arrives in the water
 const LAMP_COLOR = [1.0, 0.70, 0.40], LAMP_POWER = 5.2;   // same numbers as in lighting.js buildLampVolume
 const STEAM = {                     // floodlights in the steam: strength, colour, colour of the round glow about them; seen from the far side: cosine at which its veil begins, share and narrowness of the glow's skirt, how much fuller than life a shadow reads that comes towards the viewer
   roof: [1140, [1.0, 0.69, 0.42], [1.0, 0.64, 0.20], [0.90, 0.20, 45, 0.6]], wing_r: [1800, [1.0, 0.65, 0.31], [1.0, 0.60, 0.045], [0.985, 0.04, 200, 0]], wing_l: [1800, [1.0, 0.65, 0.31], [1.0, 0.60, 0.36], [0.985, 0.04, 200, 0]],

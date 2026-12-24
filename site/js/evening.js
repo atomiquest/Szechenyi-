@@ -3,7 +3,8 @@
 //
 //   evening.set(975)   evening.play()   evening.stop()   evening.on(fn)      clock: minutes after midnight, 979 = 16:19
 //   on(fn): fn(evening) is called whenever the clock was set, about 15 times a second while it runs, and when the light for other hours has arrived.
-//   play() (key N): the lights come on, from dusk at 15:50 to 16:19 in 46 seconds. set(): any time, for the slider.
+//   play() (key N): night falls, from 16:20 with every lamp lit to a black sky at 17:15, in 32 seconds. set(): any time; the slider begins at 16:19.
+//   Daylight and the lights coming on (15:09 to 16:19) are still here for set(), begin() and ?time=15:40, but nothing in the page starts there.
 //   For films: await evening.load(), evening.begin(909, 75), then one frame(dt) after the other. It knows no other time than the page's own.
 //   Several places in a row: go there, evening.begin(from, seconds, until), frames until evening.playing is false, next place. The clouds
 //   depend on the clock alone, so one take goes on where the last one ended. until may be as late as 1050 (17:30).
@@ -58,7 +59,9 @@ const COLOUR_DAY = [[/:plaster_yellow$/, [1.50, 1.33, 1.03]], [/^(walls|ground):
 const WATER_DAY = [0.70, 1.20, 0.99], STEAM_DAY = 0.45;
 // How much each floodlight adds to the light that hangs about in the courtyard: walls all around, the wall behind Venus, what comes back from the ground.
 const SHARE = { ring: { wing_l: 0.25, wing_r: 0.25, roof_l: 0.2, roof_r: 0.2, fence: 0.05, leda: 0.05 }, apse: { roof_l: 0.8, roof_r: 0.2 }, floods: { roof_l: 0.35, roof_r: 0.25, wing_l: 0.15, wing_r: 0.15, fence: 0.05, leda: 0.05 } };
-// The time-lapse: [seconds, clock]. Slow where something happens. The lights come on (play, key N) from SHOW: 42 seconds for the dusk and the house (6 s),
+// Night falls (play, key N): from EVE to DARK in EVENING seconds. The sky loses most of its light in the first ten minutes, so the clock begins slowly (EASE).
+const EVE = 980, DARK = 1035, EVENING = 32, EASE = 1.8;
+// The time-lapse of the hour before, for films (begin): [seconds, clock]. Slow where something happens. The lights come on from SHOW: 42 seconds for the dusk and the house (6 s),
 // the lamps (one beat, then 3 s), fairy lights, pools and gates (4 s), the six floodlights (24 s), each with its own moment, and a rest (5 s). The last
 // floodlight is the one behind Leda: shortly before it strikes (FINALE) the page takes the visitor round to the far side, where her shadow rises in the steam (ui.js).
 const HURRY = 7;                                   // clouds move this many times faster meanwhile, and slow down over the last 9 seconds
@@ -115,7 +118,7 @@ export class Evening {
   // cut(fn): calls fn while the picture is hidden for a moment; environment(): the environment map of 16:19; hear([x, y, z], big, seconds): a lamp comes on;
   // mapSize: longest side of the mixed light maps, for weak graphics cards
   constructor(parts) {
-    Object.assign(this, parts); this.clock = REFERENCE; this.playing = false; this.t = 0; this.time = 0; this.drift = 0; this.wait = 0; this.calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches; this.list = new Set();
+    Object.assign(this, parts); this.clock = REFERENCE; this.playing = false; this.t = 0; this.glide = -1; this.time = 0; this.drift = 0; this.wait = 0; this.calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches; this.list = new Set();
     this.light = Object.fromEntries(['lamps', 'sky', 'windows', 'pools', 'apse', 'ring', 'attic', 'floods'].map(g => [g, [1, 1, 1]])); this.light.cover = 0;
     this.spots = Array(SPOT_N).fill(1); this.soft = Array(SPOT_N).fill(1); this.tint = this.spots.map(() => new THREE.Vector3(1, 1, 1)); this.glow = { globes: 1, windows: 1, lenses: 1, fairy: 1, poolLamps: 1 };
     this.lamps = null; this.layers = null; this.row = REF; this.away = false; this.ev0 = this.post?.look.ev; this.glow0 = WINDOW_GLOW.value.clone(); this.lighting.spots.forEach((s, i) => { s.tint = this.tint[i]; }); this.lighting.evening = this; this.finale = FINALE; this.farSide = VIEWS.findIndex(v => /^Shadow in the steam/.test(v.name)); this.farAt = VIEWS[this.farSide]?.pos;      // finale, farSide, farAt: when the visitor is taken round, to which viewpoint, and where that is
@@ -147,9 +150,9 @@ export class Evening {
     if (!this.away) { this.away = true; this.painted = null; this.lamps ||= this.findLamps(); this.load(); this.surroundings ||= new Surroundings(this); this.surroundings.begin(); }
     const before = this.heard; this.heard = clock; this.work(clock); if (this.layers || this.plain) this.apply(); if (this.playing && this.hear) this.listen(before, clock); if (jump > 1.5) this.post?.touch();
   }
-  // The lights come on: from dusk at 15:50 to 16:19 in 46 seconds. Goes on from the present time when that lies in between, else it starts at 15:50.
+  // Night falls. Goes on from the present time when that lies in between, else it starts at 16:20.
   async play() {
-    if (this.playing) return; const from = this.clock >= SHOW && this.clock < 974 ? this.clock : SHOW, jump = from !== this.clock, cut = jump && !!this.cut, start = () => { this.begin(from, 0, REFERENCE, jump); this.every = 0.033; };
+    if (this.playing) return; const from = this.clock > EVE && this.clock < DARK - 5 ? this.clock : EVE, jump = Math.abs(from - this.clock) > 1.5, cut = jump && !!this.cut, start = () => { this.begin(from, 0, DARK, jump); this.every = 0.033; this.glide = ((from - EVE) / (DARK - EVE)) ** (1 / EASE); };
     this.waiting = true; this.tell(); this.load(); await Promise.race([this.loading, new Promise(f => setTimeout(f, 20000))]); if (!this.waiting) return;
     const go = () => { if (!this.waiting) return; this.waiting = false; start(); };      // N again, or the slider, while the picture is hidden: nothing starts
     if (cut) await this.cut(go); else go();
@@ -157,7 +160,7 @@ export class Evening {
   // The same at once, from one clock to another. seconds: how long it takes (0: as long as in play()). fresh: a cut, so the clouds may jump to where they belong
   // and the whole steam volume is drawn anew (fog.restore()): the first picture after the cut is right.
   begin(from = DAY, seconds = 0, until = REFERENCE, fresh = true) {
-    this.waiting = this.playing = false; this.t = second(from); this.end = second(this.until = clamp(until, from, NIGHT)); this.rate = seconds > 0 ? (this.end - this.t) / seconds : 1; this.every = 0; this.go(from);
+    this.waiting = this.playing = false; this.glide = -1; this.t = second(from); this.end = second(this.until = clamp(until, from, NIGHT)); this.rate = seconds > 0 ? (this.end - this.t) / seconds : 1; this.every = 0; this.go(from);
     if (fresh) { this.drift = -this.time - cloudsLeft(this.t); if (this.away) this.surroundings.step(true); if (this.fog?.restore) this.fog.restore(); else this.fog?.reset?.(); this.post?.resetHistory?.(); } this.playing = this.end > this.t; this.tell();
   }
   stop() { this.waiting = false; if (this.playing) { this.playing = false; if (this.late) this.mixLight(); } this.tell(); }
@@ -165,7 +168,8 @@ export class Evening {
   update(dt) {
     this.time += dt;
     if (this.playing) {
-      const s = this.t; this.t = Math.min(s + dt * this.rate, this.end); this.drift += cloudsLeft(s) - cloudsLeft(this.t) - dt; const over = this.t > this.end - 1e-6; this.go(over ? this.until : pace(this.t));
+      const s = this.t; if (this.glide >= 0) this.glide = Math.min(this.glide + dt / EVENING, 1);
+      this.t = Math.min(this.glide >= 0 ? second(EVE + (DARK - EVE) * this.glide ** EASE) : s + dt * this.rate, this.end); this.drift += cloudsLeft(s) - cloudsLeft(this.t) - dt; const over = this.t > this.end - 1e-6; this.go(over ? this.until : pace(this.t));
       if (over) { this.playing = false; if (this.late) this.mixLight(); } this.wait -= dt; if (this.wait <= 0 || over) this.tell();
     }
     if (this.away && (this.layers || this.plain)) this.surroundings.step(false, dt);

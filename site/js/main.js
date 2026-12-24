@@ -185,7 +185,7 @@ async function boot() {
   walker.on('step', s => sound.step?.(s)); walker.on('enterWater', p => sound.splash?.(p)); walker.on('leaveWater', e => { if (!e?.silent) post.wetLens(1); sound.splash(e); }); walker.on('splash', e => sound.splash(e));
   applyQuality();
   if (TEST) addEventListener('resize', resize);     // the live loop looks at the window size itself
-  walker.teleport({ pos: VIEWS[0].pos, look: VIEWS[0].look, water: VIEWS[0].water });
+  { const v = VIEWS[0], u = coarse && innerWidth < innerHeight && v.tall || {}; walker.teleport({ pos: u.pos || v.pos, look: u.look || v.look, zoom: u.zoom || 0, water: v.water ?? false }); }
   scene.updateMatrixWorld();
   mirrorList(scene);
   const blank = blankEnvironment(); scene.environment = blank.texture; scene.environmentIntensity = 0.55;
@@ -293,7 +293,7 @@ function frame(dt, force) {
   rt?.render(renderer, { camera, dt });
   renderer.setRenderTarget(post.sceneTarget); renderer.clear(); rt?.begin(); renderer.render(scene, camera); rt?.end(); renderer.setRenderTarget(null);
   fog.render(renderer, { depthTexture: post.sceneTarget.depthTexture, camera, time, dt, density: state.density, wind: [-0.2 * state.wind, 0.1 * state.wind] });
-  post.render(renderer, { fogTexture: fog.texture, fogAux: fog.auxTexture, fogApplyGLSL: FOG_APPLY_GLSL, camera, time, dt, exposure: state.exposure });
+  post.render(renderer, { fogTexture: fog.texture, fogAux: fog.auxTexture, fogApplyGLSL: FOG_APPLY_GLSL, camera, time, dt, exposure: state.exposure, clock: evening?.clock });
   if (sound) { sound.steam = Math.min(1, state.density * 0.5); sound.wind = state.wind; sound.update(camera, walker); }
 }
 

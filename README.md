@@ -6,15 +6,17 @@ air, and you can walk right through them.
 
 **[Open the courtyard](https://atomiquest.github.io/Szechenyi/)**
 
-![Leda stands on her fountain before a floodlight; her shadow hangs above her as a dark wedge in the glowing steam](docs/shadow-in-the-steam.jpg)
+![The view from the water at the start: a twin lamp stands before a floodlight, and its post and arms draw dark lines through the glowing steam](docs/a-lamp-in-the-steam.jpg)
+
+You start in the warm water at 16:20, facing this lamp post.
 
 | ![The statue of Leda on her fountain, a floodlight glows in the steam behind her](docs/leda-by-floodlight.jpg) | ![Dark stripes hang in the steam where the bars of the railing block the light](docs/shadow-of-the-railing.jpg) | ![Your own shadow stands in the steam above the pool, taller than the houses](docs/your-shadow-in-the-steam.jpg) |
 | :---: | :---: | :---: |
 | Leda by floodlight | The railing's shadow in the steam | Your own shadow |
 
-| ![A twin lamp stands before a floodlight; its post and arms draw dark lines through the glowing steam](docs/a-lamp-in-the-steam.jpg) | ![Venus and her companions on the cascade of the swimming pool, before the round yellow wall](docs/venus-on-the-wall.jpg) |
+| ![Leda stands on her fountain before a floodlight; her shadow hangs above her as a dark wedge in the glowing steam](docs/shadow-in-the-steam.jpg) | ![Venus and her companions on the cascade of the swimming pool, before the round yellow wall](docs/venus-on-the-wall.jpg) |
 | :---: | :---: |
-| A lamp in the steam | Venus on the cascade |
+| Leda's shadow in the steam | Venus on the cascade |
 
 All pictures were rendered by the page itself.
 
@@ -45,10 +47,10 @@ newer have everything it uses, but nobody has tried them yet.
 | Mouse | look around |
 | Right mouse button | look closer |
 | <kbd>Shift</kbd> | walk faster |
-| <kbd>E</kbd> | get into the water and out again (near a pool) |
+| <kbd>E</kbd> | get out of the water, where you start, and back in (near a pool) |
 | <kbd>F</kbd> | raise your arms; your shadow in the steam does the same |
 | <kbd>1</kbd> to <kbd>9</kbd> | places in the courtyard |
-| <kbd>N</kbd> | nightfall: 75 seconds from daylight at 15:09 to the lamps and the shadows in the steam at 16:19; again to stop |
+| <kbd>N</kbd> | night falls: 32 seconds from the last blue in the sky at 16:20 to the dark at 17:15; again to stop |
 | <kbd>L</kbd> | panel: time of day, steam, wind, each floodlight, exposure, picture quality, ray tracing |
 | <kbd>P</kbd> | ray-traced photo: time stands still while the picture becomes clean, then you can save it |
 | <kbd>H</kbd> | show the controls |
@@ -60,7 +62,7 @@ lighter models and pictures (about 6 MB before the start, 14 MB in all, compress
 been tried yet.
 
 The address can choose the quality for a start: `?q=low`, `medium`, `high` or `max`, and `rt=off`, `reflections` or `full` for ray
-tracing, for example `?q=high&rt=off`. `?time=15:40` opens the courtyard at another time of day.
+tracing, for example `?q=high&rt=off`. The courtyard opens at dusk with every lamp lit; `?time=15:40` still opens it in daylight.
 
 ## Laptops with two graphics cards
 
@@ -94,10 +96,10 @@ ray-traced photo nothing is filtered: pictures are averaged until the result is 
 **Sharpness.** The scene is drawn smaller than the screen and with a slightly different offset each time. Together with the
 pictures before it, this makes a sharp picture at full size (`js/taa.js`).
 
-**Nightfall.** The courtyard can be seen at any time between 15:09 and 17:30. The baked light is split into layers (sky, lamps,
-windows, pools, the floodlights' bounce) that the graphics card mixes anew whenever the clock moves; windows, globe lamps, fairy
-lights, pool lamps and at last the floodlights come on one after another, each floodlight striking dim and red and warming up
-(`js/evening.js`, `js/light_layers.js`). At 16:19, the hour of the photographs, the original maps are used unchanged.
+**Nightfall.** The page opens at 16:19, the hour of the photographs, when every lamp is lit. From there the clock can run on to
+17:15 by itself (<kbd>N</kbd>), or to 17:30 with the slider in the panel. The baked light is split into layers (sky, lamps,
+windows, pools, the floodlights' bounce) that the graphics card mixes anew whenever the clock moves: the light of the sky fades,
+the light of the lamps stays (`js/evening.js`, `js/light_layers.js`). At 16:19 the original maps are used unchanged.
 
 **Nobody else.** The courtyard is empty: you are the only person there, and the only shadow that moves in the steam is your
 own. Earlier versions had about 160 bathers and nine guests who walked and swam; the scripts that made them are still in

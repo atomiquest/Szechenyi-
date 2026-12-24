@@ -1,7 +1,7 @@
 // Title screen, captions, viewpoints, panel "Light and steam", touch controls. Plain DOM over the canvas; styles in ui.css, words in text.js.
 import layout from './layout.js';
 import { T, lang, onLang, t, say, both, num } from './text.js';
-import { DAY, REFERENCE, NIGHT, hhmm } from './evening.js';
+import { REFERENCE, NIGHT, hhmm } from './evening.js';
 
 const FONTS = 'https://fonts.googleapis.com/css2?family=Forum&family=Golos+Text:wght@400;500&display=swap';
 const TITLE_FONT = 'Forum, "Cormorant", "Palatino Linotype", Palatino, Georgia, serif';
@@ -170,7 +170,7 @@ export class UI {
     if (full) { const f = () => { full.textContent = t(document.fullscreenElement ? 'fullOff' : 'fullOn'); }; this._word(f); document.addEventListener('fullscreenchange', f); }
     this.panel = el('section', { class: 'panel plate', id: 'bath-panel', hidden: true },
       el('header', {}, this._t(el('h2'), 'panel'), this._t(el('button', { class: 'close', type: 'button', onclick: () => this.togglePanel(false) }, el('i', { 'aria-hidden': 'true' })), 'close', 'aria-label')),
-      slider('clock', DAY, NIGHT, 0.25, hhmm, { home: REFERENCE }), slider('density', 0, 2.5, 0.05, pct), slider('wind', 0, 3, 0.05, pct), slider('beams', 0, 2.5, 0.05, pct),
+      slider('clock', REFERENCE, NIGHT, 0.25, v => hhmm(Math.max(v, REFERENCE + 1)), { home: REFERENCE }), slider('density', 0, 2.5, 0.05, pct), slider('wind', 0, 3, 0.05, pct), slider('beams', 0, 2.5, 0.05, pct),
       slider('exposure', -2, 2, 0.1, ev, { get: v => Math.log2(v || 1), set: v => 2 ** v }),
       el('fieldset', { class: 'lamps' }, this._t(el('legend'), 'lamps'), el('div', { class: 'grid' }, lamps)),
       check('sources', !!S.showSources, v => P('showSources', v), 'plain'), this.rayBox, q,
@@ -230,7 +230,9 @@ export class UI {
     const make = () => el('div', { class: 'gpu-note' }, el('b', { textContent: t('gpuTitle', name) }), el('p', { textContent: t('gpuNote') }));
     this.title.querySelector('.title-text').append(make()); this.panel.insertBefore(make(), this.fps);
   }
-  showHints(ms = 12000) { this.hints.classList.add('is-on'); clearTimeout(this.timers.hints); if (ms) this._later('hints', ms, () => this.hideHints()); }
+  showHints(ms = 12000) {
+    if (this.coarse) { const top = this.btnDusk.parentNode.getBoundingClientRect().top; if (top > 0) this.hints.style.bottom = `${innerHeight - top + 16}px`; }      // above the buttons: in the water there is one more, on a narrow phone in a second row
+    this.hints.classList.add('is-on'); clearTimeout(this.timers.hints); if (ms) this._later('hints', ms, () => this.hideHints()); }
   hideHints() { this.hints.classList.remove('is-on'); clearTimeout(this.timers.hints); if (this._held) { this._held = false; this._recap(); } }
   _wake(ms = 6000) { this.viewsNav.classList.remove('is-away'); this.root.classList.remove('is-idle'); this.places.setAttribute('aria-expanded', 'true'); this._later('views', ms, () => { if (this.dock.contains(document.activeElement) && document.activeElement?.matches(':focus-visible')) return this._wake(ms); this.viewsNav.classList.add('is-away'); this.root.classList.add('is-idle'); this.places.setAttribute('aria-expanded', 'false'); }); }
   _current(i) { this.current = i; this.viewBtns.forEach((b, k) => k === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')); const b = this.viewBtns[i]; if (b) this.strip.scrollTo?.({ left: b.offsetLeft - (this.strip.clientWidth - b.offsetWidth) / 2, behavior: this.reduced ? 'auto' : 'smooth' }); }
@@ -281,7 +283,7 @@ export class UI {
   bindEvening(e) {
     this.evening = e; let on = false, said = -1, playing = false, stood = null, led = true; const show = () => {
       const run = e.playing || e.waiting, now = hhmm(e.clock); this.sync.clock?.(e.clock); this.state.clock = e.clock; this.duskText.textContent = e.waiting ? t('nightfallWait') : run ? now : t('nightfall'); this.btnDusk.setAttribute('aria-pressed', !!run);
-      if (e.playing) { const i = T.en.dusk.findLastIndex(([from]) => e.clock >= from); if (i !== said) { said = i; if (i >= 0) { const keep = this._text; this.caption(T.en.dusk[i][1], 7000); this._text = keep; } } } else if (on) { said = -1; if (!run) this.cap.classList.remove('is-on'); }
+      if (e.playing) { const i = T.en.dusk.findLastIndex(([from]) => e.clock >= from); if (i !== said) { said = i; if (i >= 0) { const keep = this._text; this.caption(T.en.dusk[i][1], 7000); this._text = keep; } } } else if (on) { said = -1; if (!run && e.clock !== e.until) this.cap.classList.remove('is-on'); }      // stopped: the words go at once; at the end the last ones stay until they are read
       // The last floodlight stands behind Leda. Who has watched the show from one place is taken round to the far side, where her shadow rises in the steam.
       if (e.playing && !playing) { stood = this.walker?.position?.clone?.() || null; led = e.clock >= e.finale; }
       else if (e.playing && !led && e.clock >= e.finale) { led = true; const i = e.farSide ?? -1, p = this.walker?.position;

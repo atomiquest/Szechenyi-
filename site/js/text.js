@@ -19,11 +19,10 @@ export const T = {
     places: 'Places', placesAll: 'Places in the courtyard', placeKey: n => `Key ${n}`,
 
     panel: 'Light and steam', close: 'Close', clock: 'Time of day',
-    nightfall: 'The lights come on', nightfallTip: 'Watch the lights come on: from dusk at 15:50 to the shadows in the steam at 16:19', nightfallStop: 'Stop', nightfallWait: 'One moment', hintNightfall: 'the lights come on, again to stop',
+    nightfall: 'Night falls', nightfallTip: 'Watch night fall: from a blue sky at 16:20 to a dark one at 17:15', nightfallStop: 'Stop', nightfallWait: 'One moment', hintNightfall: 'night falls, again to stop',
     // said while the clock runs: [from this minute after midnight, words]
-    dusk: [[950, '15:50. Dusk. The sun is setting behind the gate.'], [960, '16:00. The lamps come on.'], [964, '16:04. Fairy lights in the firs, then the lamps in the pools.'],
-      [967, '16:07. The floodlights strike: weak and pale at first, they need a few minutes.'], [973, '16:13. The last one strikes behind Leda. From the far side her shadow rises in the steam.'],
-      [976, '16:16. Now the light is strong enough: shadows hang in the steam.']],
+    dusk: [[980, '16:20. Every lamp is lit, and the sky is still blue.'], [990, '16:30. The blue is fading, and the steam glows brighter against the dark sky.'],
+      [1008, '16:48. Only the lamps are left, and the shadows hang in their light.'], [1028, '17:08. Night over the courtyard.']],
     density: 'Steam density', wind: 'Wind', beams: 'Floodlight brightness', exposure: 'Exposure',
     lamps: 'Floodlights', spot: { wing_r: 'Right wing', roof_r: 'Leda from the roof', roof_l: 'Venus from the roof', fence: 'By the fence', leda: 'Behind Leda', wing_l: 'Left wing' },
     sources: 'Show where the floodlights are',

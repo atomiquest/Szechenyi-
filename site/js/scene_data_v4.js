@@ -2,14 +2,14 @@
 import { FR } from './instances_fr.js';
 // tall: for a phone held upright; zoom 0..1: how far the view is zoomed in at first
 export const VIEWS = [
+  { name: 'A lamp in the steam', pos: [36.5, 0.23, 6.2], look: [28.75, 3.9, 11.5], water: 'thermal', tall: { look: [28.75, 4.7, 11.5] },      // the page opens here (VIEWS[0])
+    text: 'A twin lamp stands exactly between you and a floodlight on the roof behind it. Its post draws a dark line up through the glowing steam and down to the water.' },
   { name: 'Leda by floodlight', pos: [29.9, 1.68, 5.4], look: [36.6, 3.9, -2.0],
     text: 'Two yellow floodlights shine from the roof of the wing behind Leda. Droplets in the steam scatter their light, so a glow hangs around them.' },
   { name: 'Shadow in the steam', pos: [52.2, 1.68, 1.89], look: [34.1, 3.7, 0], tall: { look: [34.1, 4.3, -0.15], zoom: 0.58 },
     text: 'Leda stands between you and the lamp. The steam around her is lit, and where she blocks the light her shadow reaches towards you through the air.' },
   { name: 'Fence shadows', pos: [26.85, 1.68, -4.15], look: [37.7, 1.9, -9.5],
     text: 'The floodlight stands low beside you and shines through the railing. Each bar blocks a little of the light and leaves a dark stripe in the steam.' },
-  { name: 'A lamp in the steam', pos: [39.0, 0.23, 4.5], look: [28.75, 4.0, 11.5], water: 'thermal',
-    text: 'A twin lamp stands exactly between you and a floodlight on the roof behind it. Its post draws a dark line up through the glowing steam and down to the water.' },
   { name: 'Your shadow', pos: [29.05, 1.68, -5.3], look: [37.2, 4.0, -11.0], tall: { look: [37.75, 4.7, -10.1] },
     text: 'The floodlight is behind you, so your shadow falls on the steam ahead. Raise your arms (F) and it does the same.' },
   { name: 'Venus on the wall', pos: [9, 1.68, 12.6], look: [-2.5, 5, -15], tall: { look: [0.2, 4.9, -12.5], zoom: 0.5 },

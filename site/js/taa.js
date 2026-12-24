@@ -63,7 +63,7 @@ uniform vec4 uPrev;                       // size of the helper picture before (
 uniform vec4 uWorldY;                     // height of a point: dot(uWorldY, vec4(ndc * z, z, 1))
 uniform vec2 uJitter, uNearFar;
 uniform mat4 uToPrev, uProjInv;
-uniform float uWaterTop, uRate, uShifted, uMovers, uRim; // uMovers: 1 = somebody moves in this picture or the one before; uRim: 1 = outlines are followed with their steam
+uniform float uWaterTop, uRate, uShifted, uMovers, uRim, uTurn; // uTurn: 1 = the clock moves; uMovers: 1 = somebody moves in this picture or the one before; uRim: 1 = outlines are followed with their steam
 uniform vec4 uWater;                      // height of the eye, size of a ripple times the focal length in pixels, the least that water moves, metres over which uWaterTop fades
 uniform vec4 uPace;                       // seconds per picture, seconds that near water remembers, seconds per metre of distance that far water remembers, share of spray that is new in each picture
 float D(ivec2 p){ return texelFetch(tDepth, clamp(p, ivec2(0), ivec2(uSize.xy) - 1), 0).r; }
@@ -77,6 +77,7 @@ void main(){
   ${call}
   if (bad(c)) c = vec3(0.0);
   oColor = vec4(clamp(c, 0.0, 4000.0), clamp(T, 0.0, 1.0));
+  if (uTurn > 0.5 && d0 >= 1.0) oColor.a = -max(oColor.a, 1e-3);             // the minus sign says: sky (see turn in RESOLVE)
 
   vec4 k = vec4(D(p + ivec2(-1, -1)), D(p + ivec2(1, -1)), D(p + ivec2(-1, 1)), D(p + ivec2(1, 1))); float d = min(d0, min(min(k.x, k.y), min(k.z, k.w)));
   float z0 = lin(d0), z = lin(d);
@@ -134,6 +135,7 @@ const RESOLVE = taps => PREC + ENCODE + MOTION + /* glsl */`
 in vec2 vUv;
 layout(location = 0) out vec4 oHist;
 uniform sampler2D tCur, tAux, tHist, tFog, tFogPrev;
+uniform float uTurn, uBrief;              // 1 = the clock of the courtyard moves; pictures that count beside the sky meanwhile
 uniform vec4 uSize, uOut;                 // W, H, 1/W, 1/H and cw, ch, 1/cw, 1/ch
 uniform vec2 uJitter;
 uniform vec4 uMode;                       // history usable, camera has not moved, refresh (a light was switched), pictures per sixtieth of a second (1 to 3): so many times more are kept while the camera stands
@@ -149,7 +151,7 @@ void main(){
   ivec2 lim = ivec2(uSize.xy) - 1, b = clamp(ivec2(floor(pr)), ivec2(0), lim);
   vec2 f = pr - vec2(b) - 0.5; ivec2 s = ivec2(f.x < 0.0 ? -1 : 1, f.y < 0.0 ? -1 : 1);
   // Over the pictures the samples of one texel are spread over that texel's area, so its statistics belong to the area, not to the shifted sample.
-  ivec2 at = ivec2(uv * uSize.xy); vec4 aux = texelFetch(tAux, at, 0), now = texelFetch(tCur, b, 0);
+  ivec2 at = ivec2(uv * uSize.xy); vec4 aux = texelFetch(tAux, at, 0), now = texelFetch(tCur, b, 0); now.a = abs(now.a);
   // seen: what this place has shown lately (running variance). An output pixel collects the samples of every texel around it, not only of its own:
   // beside a thin bar its own texel may never meet the bar while the neighbour's samples keep bringing it in. Then the history held the bar, the
   // statistics said that nothing ever changes here, the history was cut back in every picture without the bar and rose again in the next one with
@@ -203,6 +205,12 @@ void main(){
     ${TAPS[taps].map((t, i) => `o = ivec2(${t}); d = vec2(o) - f; c = toY(enc(${i ? 'texelFetch(tCur, clamp(b + o, ivec2(0), lim), 0)' : 'now'}.rgb)); w = exp(-dot(d * d, K)); sum += c * w; ws += w; wm = max(wm, w); m1 += c; m2 += c * c;`).join('\n    ')}
   }
   vec3 cur = sum / max(ws, 1e-6); m1 /= ${taps}.0;
+  // turn: when night falls the sky loses its light within seconds. Beside a roof the limits below are wide (sky and roof both lie within them), so there the
+  // past of forty pictures stayed: a blue line along every outline. While the clock moves, whatever has sky beside it remembers 0.12 seconds only.
+  if (uTurn > 0.5){
+    float open = 0.0; for (int i = 0; i < 9; i++) if (texelFetch(tCur, clamp(b + ivec2(i % 3, i / 3) - 1, ivec2(0), lim), 0).a < 0.0) open = 1.0;
+    if (open > 0.5) n = min(n, uBrief);
+  }
   vec3 sd = sqrt(max(m2 / ${taps}.0 - m1 * m1, 0.0));
   // ---- the history may differ from the current neighbourhood by its spread, plus what this place has shown lately: a bar thinner
   // than a sample is missing from most pictures, yet it is there
@@ -241,6 +249,7 @@ export class Temporal {
     this.around = true;                                                               // the texels around an output pixel count for it, too (RESOLVE: seen, calm)
     this.rim = true;                                                                  // at outlines the brightness with the steam is followed (COMPOSITE: rim)
     this.slowCurve = 0.5;                                                             // sharpness of the history filter while the view moves slowly: 0.5 is exact
+    this.turning = false;                                                             // the clock moves: less of the past beside the sky (RESOLVE: turn)
     this.byTime = true; this.dt = 1 / 60;                                             // on a fast screen as many more pictures are kept: the same span of time
     const half = (n = 1, filter = THREE.LinearFilter) => new THREE.WebGLRenderTarget(4, 4, { count: n, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: filter, magFilter: filter });
     this.low = [half(2, THREE.NearestFilter), half(2, THREE.NearestFilter)]; this.hist = [half(), half()]; this.soft = [half(), half()]; this.softValid = false;
@@ -290,12 +299,12 @@ export class Temporal {
     const key = call + '\u0001' + fogGLSL; if (key === this.key) return this.mComp;
     this.key = key; this.mComp?.dispose(); const u = v => ({ value: v });
     return this.mComp = screenPass(COMPOSITE(fogGLSL, call), { ...this.exposureUniforms, tScene: u(null), tDepth: u(null), tFog: u(null), tFogAux: u(null), tPrevAux: u(null), uSize: u(this.size), uPrev: u(new THREE.Vector4()), uWorldY: u(this.worldY), uWater: u(this.waterInfo), uPace: u(this.pace),
-      uJitter: u(FRAME.jitter), uNearFar: u(new THREE.Vector2()), uToPrev: u(this.toPrev), uProjInv: u(new THREE.Matrix4()), uWaterTop: u(this.waterTop), uRate: u(0.1), uShifted: u(1), uMovers: u(0), uRim: u(1), ...extra }, { vertexShader: this.vert });
+      uJitter: u(FRAME.jitter), uNearFar: u(new THREE.Vector2()), uToPrev: u(this.toPrev), uProjInv: u(new THREE.Matrix4()), uWaterTop: u(this.waterTop), uRate: u(0.1), uShifted: u(1), uMovers: u(0), uRim: u(1), uTurn: u(0), ...extra }, { vertexShader: this.vert });
   }
   resolveMaterial() {
     if (this.mRes && this.mRes.userData.taps === this.taps) return this.mRes;
     this.mRes?.dispose(); const u = v => ({ value: v });
-    this.mRes = screenPass(RESOLVE(this.taps), { ...this.exposureUniforms, tCur: u(null), tAux: u(null), tHist: u(null), tFog: u(null), tFogPrev: u(null), uSize: u(this.size), uOut: u(this.out), uJitter: u(FRAME.jitter), uMode: u(new THREE.Vector4()), uTune: u(this.tune), uKern: u(this.kern), uAround: u(this.aroundInfo), uToPrev: u(this.toPrev) }, { vertexShader: this.vert });
+    this.mRes = screenPass(RESOLVE(this.taps), { ...this.exposureUniforms, tCur: u(null), tAux: u(null), tHist: u(null), tFog: u(null), tFogPrev: u(null), uTurn: u(0), uBrief: u(40), uSize: u(this.size), uOut: u(this.out), uJitter: u(FRAME.jitter), uMode: u(new THREE.Vector4()), uTune: u(this.tune), uKern: u(this.kern), uAround: u(this.aroundInfo), uToPrev: u(this.toPrev) }, { vertexShader: this.vert });
     this.mRes.userData.taps = this.taps; return this.mRes;
   }
 
@@ -303,7 +312,7 @@ export class Temporal {
   composite(draw, { scene, depth, camera, fog, fogAux, material }) {
     const from = this.low[this.flip], to = this.low[this.flip ^= 1], c = material.uniforms, none = this.noFog;
     c.tScene.value = scene; c.tDepth.value = depth; c.tFog.value = fog || none; c.tFogAux.value = fogAux || none; c.tPrevAux.value = from.textures[1];
-    c.uPrev.value.set(from.width, from.height, this.valid && this.auxValid ? 1 : 0, this.steady ? 1 : 0); c.uNearFar.value.set(camera.near, camera.far); c.uProjInv.value.copy(camera.projectionMatrixInverse); c.uWaterTop.value = this.waterTop; c.uMovers.value = FRAME.movers; c.uRim.value = this.rim ? 1 : 0;
+    c.uPrev.value.set(from.width, from.height, this.valid && this.auxValid ? 1 : 0, this.steady ? 1 : 0); c.uNearFar.value.set(camera.near, camera.far); c.uProjInv.value.copy(camera.projectionMatrixInverse); c.uWaterTop.value = this.waterTop; c.uMovers.value = FRAME.movers; c.uRim.value = this.rim ? 1 : 0; c.uTurn.value = this.turning ? 1 : 0;
     const W = this.water, focal = 0.5 * this.h * camera.projectionMatrix.elements[5], timed = W.keep > 0;       // focal length in pixels of the drawn picture
     this.waterInfo.set(camera.matrixWorld.elements[13], timed && W.ripple > 0 ? W.ripple * focal : 1e9, timed ? W.least : 1, Math.max(this.waterFade, 1e-3));
     this.pace.set(timed ? this.dt : 1, timed ? W.keep : 1e-3, timed && W.speed > 0 ? W.blur / (W.speed * focal) : 0, timed ? Math.min(2 - 2 * Math.exp(-this.dt / W.spray), 1) : 1);
@@ -312,7 +321,7 @@ export class Temporal {
   // Composite, then the upscaled picture (linear HDR, canvas size).
   run(draw, o) {
     const to = this.composite(draw, o), { fog } = o, r = this.resolveMaterial().uniforms, none = this.noFog, a = this.hist[0], b = this.hist[1]; this.hist = [b, a];   // hist[0] is always the newest
-    r.tCur.value = to.textures[0]; r.tAux.value = to.textures[1]; r.tHist.value = a.texture; r.tFog.value = r.tFogPrev.value = none;
+    r.tCur.value = to.textures[0]; r.tAux.value = to.textures[1]; r.uBrief.value = Math.min(Math.max(0.12 / this.dt, 1.5), 40); r.uTurn.value = this.turning ? 1 : 0; r.tHist.value = a.texture; r.tFog.value = r.tFogPrev.value = none;
     if (fog) {
       const sw = Math.max(2, Math.ceil(fog.image.width / 4)), sh = Math.max(2, Math.ceil(fog.image.height / 4)), [s0, s1] = this.soft; this.soft = [s1, s0];
       if (s1.width !== sw || s1.height !== sh) s1.setSize(sw, sh);
