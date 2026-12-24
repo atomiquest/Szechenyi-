@@ -221,6 +221,9 @@ void main(){
     vec4 ha = FOG_READ(tHistAux, was); float hz = abs(ha.x), hc = texelFetch(tHistCount, was, 0).x * (1.0 - 0.36 / max(uKeep.x, 4.0));
     if (min(hz, FAR) > 1.05 * z.x + 0.1 && hc >= 1.0){
       vec4 hF = texelFetch(tHist, was, 0), nw = edge ? N : F;
+      // What is kept may have been in shadow while the steam before the nearer surface is lit by now. The near layer is stored as a share of the far one and
+      // cannot be brighter, so the kept one is raised to it: otherwise the outline of a statue you walk past carries dark scraps for seconds.
+      hF = vec4(max(hF.rgb, nw.rgb), min(hF.a, nw.a));
       part = vec4(nw.rgb / max(hF.rgb, vec3(1e-6)), (1.0 - nw.a) / max(1.0 - hF.a, 1e-6)); centre = fogUnpack(ha.y).y;
       D.y = edge ? D.y : D.x; D.x = hz; F = hF; nN = edge ? nN : n; n = hc; calm = false;
     }

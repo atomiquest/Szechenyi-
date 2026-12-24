@@ -1,4 +1,5 @@
 // Steam over the hot pools, lit by the shared light model (lighting.js).
+// [round 12: Leda stays solid when you step out of her shadow: her droplets no longer shine in front of what is near]
 // [round 11, pass 11: the glow about a floodlight has a hot core and a torn outline; the rags before the wing's wall hang lower and are wider]
 // [round 8, pass 10b: no standing body before the wall under the lamp, lumps on the water, wider rags, slower on the left, drift with the wind]
 // [round 8, pass 10: less steam above head height, single slower plumes and rags, bright steam low over the water]
@@ -459,7 +460,7 @@ void main(){
   // The slices end at distances that do not depend on what the ray hits: on both sides of an outline the steam is sampled at the same places.
   // One extra cut lies at the nearest surface of the cell. The sums at that moment are the near layer.
   float T = 1.0, Tl = 1.0, repSum = 0.0, repW = 1e-6, Tn = 1.0, Tln = 1.0, repN = min(tN, 25.0), tPrev = A.x, inked = 0.0;
-  vec3 S = vec3(0.0), Sn = vec3(0.0);
+  vec3 S = vec3(0.0), Sn = vec3(0.0), Sd = vec3(0.0), Sdn = vec3(0.0);      // Sd: the part of S that comes from droplets between the wisps, not from steam
   // Which of the visitor's two silhouettes (0 or 1; -1: none) lies in the first and in the second of his floodlights: as ownShadow() picks them, once per ray.
   ivec2 tile = ivec2(uVisLights.x < 0 ? -1 : uVisLights.x == uVisSpot.x ? 0 : uVisLights.x == uVisSpot.y ? 1 : -1, uVisLights.y < 0 ? -1 : uVisLights.y == uVisSpot.x ? 0 : uVisLights.y == uVisSpot.y ? 1 : -1);
   bool open = edge, film = false; int k = 0, m = 0;                          // open: the nearest surface is still ahead
@@ -467,7 +468,7 @@ void main(){
     inA = inA && tPrev < A.y - 1e-3;
     if (!inA && m == 0 && nB > 0) tPrev = B.x;                               // on to the steam over the other half pool
     bool more = inA || m < nB; film = !more;
-    if (open && (film || tPrev > tN - 1e-3)){ Sn = S; Tn = T; Tln = Tl; if (repW > 2e-6) repN = repSum / repW; open = false; }
+    if (open && (film || tPrev > tN - 1e-3)){ Sn = S; Sdn = Sd; Tn = T; Tln = Tl; if (repW > 2e-6) repN = repSum / repW; open = false; }
     float t = 0.0, dt = 0.0, lap = 0.0; vec3 amb = vec3(0.0);                // lap: how much of this step lies in the sheet of droplets
     if (inA){
       float s = float(k + 1) / float(uSteps), end = min(A.x + 46.0 * s * (0.3 + 0.7 * s), A.y);
@@ -549,7 +550,7 @@ void main(){
     float shade = seen.z / (seen.x + seen.y + 0.12);
     L *= 1.0 - uGain.z * shade;
     float tr = exp(-od), a = Tl * (1.0 - tr);                                // what this slice adds, by its own opacity (Hillaire 2015), albedo 1
-    S += L * a;
+    S += L * a; Sd += L * (a * (1.0 - real));
     if (film && edge){ float tn = exp(-odN); Sn += L * (Tln * (1.0 - tn)); Tn *= tn; }
     float rw = a * (0.02 + dot(L, LUMA));
     repSum += rw * t; repW += rw;
@@ -565,7 +566,14 @@ void main(){
     if (T < 0.012){ T = 0.0; if (Tl < 0.05) break; }
   }
 
-  if (open){ Sn = S; Tn = T; if (repW > 2e-6) repN = repSum / repW; }
+  if (open){ Sn = S; Sdn = Sd; Tn = T; if (repW > 2e-6) repN = repSum / repW; }
+  // The droplets that carry Leda's shadow are there for the air above and behind her. Before something solid and near (herself, her drum, the water) most
+  // of their light is left out: added on top of her it wiped her out as soon as you stepped out of her shadow. By the distance of the surface alone, so
+  // both layers of a cell agree.
+  if (hers > 0.0){
+    float cut = smoothstep(0.0, 0.45, hers) * 0.92;
+    S = max(S - Sd * (cut * (1.0 - smoothstep(26.0, 50.0, dF))), vec3(0.0)); Sn = max(Sn - Sdn * (cut * (1.0 - smoothstep(26.0, 50.0, dN))), vec3(0.0));
+  }
 
   // Between the billows hangs thin vapour, too thin to show before the sky at dusk. At night it glows in the floodlights before a black sky: without it
   // a gap between two lit plumes stands in the picture like a plume of black smoke. Summed up from the five places where the light of the air was
@@ -822,7 +830,8 @@ export class Fog {
     }
     if (hers === 4 && beams[hers].y > 0) {                                                    // the march takes floodlight 4 for hers
       const l = u.uSpotPos.value[hers], d = u.uSpotDir.value[hers], x = eye.x - l.x, y = eye.y - l.y, z = eye.z - l.z, r = Math.hypot(x, z) || 1, n = Math.hypot(x, y, z) || 1;
-      h.set(-x / n, -y / n, -z / n, C(((x * d.x + z * d.z) / r / (Math.hypot(d.x, d.z) || 1) - 0.990) / 0.006, 0, 1) * C((r - 9) / 3, 0, 1) * on(hers));
+      const st = this.layout.statues?.find(q => q.node === 'statue_thermal'), sx = st ? st.x - l.x : d.x, sz = st ? st.z - l.z : d.z, sl = Math.hypot(sx, sz) || 1, aside = Math.abs(x * sz - z * sx) / sl;      // metres from the line lamp to Leda: out of her shadow there is less to show
+      h.set(-x / n, -y / n, -z / n, C(((x * d.x + z * d.z) / r / (Math.hypot(d.x, d.z) || 1) - 0.990) / 0.006, 0, 1) * C((r - 9) / 3, 0, 1) * (1 - 0.0 * THREE.MathUtils.smoothstep(aside, 0.5, 1.2)) * on(hers));
     }
     if (a >= 0 && u.uSpotPos.value[a].y < 5) { const l = u.uSpotPos.value[a], x = eye.x - l.x, y = eye.y - l.y, z = eye.z - l.z, d = Math.hypot(x, y, z) || 1; w.set(x / d, y / d, z / d, C(2.2 - d / 4, 0, 1) * on(a)); }
   }
