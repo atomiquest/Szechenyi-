@@ -4,7 +4,7 @@ A first-person walk through the outdoor pools of Budapest's Széchenyi Bath at b
 through the steam over the hot water. The statue, a lamp post, the bars of a railing and you yourself throw shadows into the
 air, and you can walk right through them.
 
-**[Open the courtyard](https://atomiquest.github.io/Szechenyi-/)**
+**[Open the courtyard](https://atomiquest.github.io/Szechenyi/)**
 
 ![Leda stands on her fountain before a floodlight; her shadow hangs above her as a dark wedge in the glowing steam](docs/shadow-in-the-steam.jpg)
 
