@@ -12,8 +12,9 @@ A job is a JSON object. "type" is one of:
   show     {"site", "w", "h", "query"}                                                       key N from the start to the end, a picture every four seconds
   page     {"site", "query", "size": "1280x800"}                                             the real page: title, enter, walk
   film     {"site", "takes": "day,lamps,leda,you", "w", "h", "tex", "query", "speed"}        pictures of the film, then film.mp4 if ffmpeg is there
+  tidy     {"dry": true}                                                                     moves the single frames of finished film jobs to _to_delete/ (tidy.py); deletes nothing
 Every job may carry "timeout" (seconds, default 1800), "window" (headless | hidden | shown), "fresh": true (a new browser profile:
-all shaders are compiled again) and "overlay": {"js/fog.js": "candidates/fog_x.js", ...} (the job runs on a copy of the page in which these
+all shaders are compiled again), "profile": "name" (a second profile kept between runs, .chrome_name in this folder) and "overlay": {"js/fog.js": "candidates/fog_x.js", ...} (the job runs on a copy of the page in which these
 files are exchanged; the copy is removed afterwards).
 """
 import glob, json, os, shutil, subprocess, sys, time, zipfile
@@ -70,6 +71,7 @@ def command(job, out):
         if q: env['BATH_FILM_QUERY'] = q
         if job.get('fps'): env['BATH_FPS'] = str(int(job['fps']))
         return s('film2.py') + [site, str(job.get('takes', 'preview')), w, h, str(job.get('tex', 2048))], env
+    if k == 'tidy': return s('tidy.py') + [inside(OUT), inside('_to_delete')] + (['dry'] if job.get('dry') else []), env
     raise ValueError('unknown type of job: ' + str(k))
 
 def encode(out, fps=24, crf=15):
@@ -100,6 +102,7 @@ def run(path):
         job = json.load(open(path, encoding='utf8')); res['type'] = job.get('type'); cmd, env = command(job, out)
         e = {**os.environ, **env, 'PYTHONIOENCODING': 'utf8', 'PYTHONUNBUFFERED': '1'}
         if job.get('window') in ('headless', 'hidden', 'shown'): e['BATH_WINDOW'] = job['window']
+        if job.get('profile'): e['BATH_PROFILE'] = inside('.chrome_' + (''.join(c for c in str(job['profile']) if c.isalnum())[:24] or 'x'))      # a second browser profile of that name, kept between runs: .chrome_<name> in this folder
         if job.get('fresh'): e['BATH_PROFILE'] = 'none'             # a new browser profile: every shader is compiled again (to see what the compiler says, and how long it takes)
         say('job', name, '(' + str(job.get('type')) + ')')
         status(running=name)

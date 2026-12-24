@@ -1,5 +1,5 @@
 // Steam over the hot pools, lit by the shared light model (lighting.js).
-// [round 6, compile candidate y: build/fog/round6/COMPILE.md; made by compile_patch.py from fog_pass8_installed_2350.js]
+// [round 6, compile candidate z2: build/fog/round6/COMPILE.md; made by compile_patch.py from fog_pass8g.js]
 //
 // How a picture is made:
 //   1. bake     The shape of the steam lives in a small 3D texture that lies over one half pool (the other half pool shows it
@@ -590,6 +590,9 @@ void main(){
 }
 `;
 
+// Every sampler of the march with its kind (2D, 3D, 2DShadow), read from the shader itself.
+const SAMPLERS = [...MARCH.matchAll(/uniform\s+(?:(?:highp|mediump|lowp)\s+)?sampler(2DShadow|2D|3D)\s+([^;]+);/g)].flatMap(m => m[2].split(',').map(n => [n.trim(), m[1]]));
+
 // ---------------------------------------------------------------- the pass
 const _move = new THREE.Vector3();
 export class Fog {
@@ -698,7 +701,26 @@ export class Fog {
   draw(renderer, material, target, layer) { this.mesh.material = material; renderer.setRenderTarget(target, layer); renderer.render(this.scene, this.cam); }
   // Starts compiling all shaders; returns promises.
   precompile(renderer) {
-    return [[this.density, this.volD], [this.shade, this.volL], [this.march, this.raw], [this.resolve, this.filter.hist[0]]].map(([m, t]) => { this.mesh.material = m; renderer.setRenderTarget(t); return renderer.compileAsync(this.scene, this.cam); });
+    return [[this.density, this.volD], [this.shade, this.volL], [this.march, this.raw], [this.resolve, this.filter.hist[0]]].map(([m, t]) => { this.mesh.material = m; renderer.setRenderTarget(t); const job = renderer.compileAsync(this.scene, this.cam);
+      // Direct3D compiles a program that writes several textures once more at its first draw, and the whole page waits for that. So the march is drawn
+      // once, on one pixel, as soon as it is linked: that compile then runs while the other programs of the page are still being compiled.
+      return m !== this.march ? job : job.then(r => { this.firstDraw(renderer); return r; }); });
+  }
+
+  // One pixel of the march, to make the graphics driver finish the program (see precompile). The browser refuses a draw in which a sampler meets a
+  // texture of another kind (a shadow sampler without a depth texture in compare mode, a plain sampler with one), and at this moment some of the
+  // page's textures do not exist yet. So for this one draw every sampler of the march gets a small texture of its own kind, made and uploaded here;
+  // three.js gives each its own unit as in any draw. Afterwards every uniform holds what it held before.
+  firstDraw(renderer) {
+    const u = this.march.uniforms, t = this.raw, prev = renderer.getRenderTarget(), auto = renderer.autoClear, kept = [];
+    const flat = new THREE.DataTexture(new Uint8Array(4), 1, 1), solid = new THREE.Data3DTexture(new Uint8Array(4), 1, 1, 1), depth = new THREE.DepthTexture(2, 2, THREE.UnsignedIntType);
+    flat.needsUpdate = solid.needsUpdate = true; depth.compareFunction = THREE.LessEqualCompare; depth.minFilter = depth.magFilter = THREE.LinearFilter;
+    const shadow = new THREE.WebGLRenderTarget(2, 2, { depthTexture: depth, depthBuffer: true, generateMipmaps: false, format: THREE.RedFormat });
+    renderer.initTexture(flat); renderer.initTexture(solid); renderer.initRenderTarget(shadow);
+    for (const [name, kind] of SAMPLERS) if (u[name]) { kept.push([u[name], u[name].value]); u[name].value = kind === '2DShadow' ? depth : kind === '3D' ? solid : flat; }
+    renderer.autoClear = false; t.scissorTest = true; t.scissor.set(0, 0, 1, 1); this.draw(renderer, this.march, t); t.scissorTest = false; t.scissor.set(0, 0, t.width, t.height);
+    for (const [o, v] of kept) o.value = v;
+    renderer.setRenderTarget(prev); renderer.autoClear = auto; flat.dispose(); solid.dispose(); shadow.dispose(); this.fresh = true;
   }
 
   // Renews some layers of the steam volume. The set is spread over the height, so neighbours are never far apart in age.

@@ -60,3 +60,5 @@ inbox/
 jobs/
 out/
 .chrome/
+.chrome_*/
+_to_delete/

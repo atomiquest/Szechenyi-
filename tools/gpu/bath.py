@@ -29,8 +29,8 @@ class _Kept:
 
 async def launch(p):
     """the browser for a test: p is the playwright object. BATH_PROFILE: a folder for the browser's profile, kept between runs (default on
-    the graphics card: .chrome in the top folder; BATH_PROFILE=none: a fresh profile every time, every shader compiled again)"""
-    prof = os.environ.get('BATH_PROFILE') or (os.path.join(ROOT, '.chrome') if GPU != 'soft' else 'none')
+    the graphics card: .chrome_2 in the top folder; BATH_PROFILE=none: a fresh profile every time, every shader compiled again)"""
+    prof = os.environ.get('BATH_PROFILE') or (os.path.join(ROOT, '.chrome_2') if GPU != 'soft' else 'none')
     if GPU == 'soft':
         if prof != 'none': return _Kept(await p.chromium.launch_persistent_context(prof, args=SOFT))
         return await p.chromium.launch(args=SOFT)
