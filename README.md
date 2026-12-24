@@ -6,13 +6,15 @@ air, and you can walk right through them.
 
 **[Open the courtyard](https://atomiquest.github.io/Szechenyi-/)**
 
-![A twin lamp stands before a floodlight; its post and arms draw dark lines through the glowing steam](docs/a-lamp-in-the-steam.jpg)
+![Leda stands on her fountain before a floodlight; her shadow hangs above her as a dark wedge in the glowing steam](docs/shadow-in-the-steam.jpg)
 
 | ![The statue of Leda on her fountain, a floodlight glows in the steam behind her](docs/leda-by-floodlight.jpg) | ![Dark stripes hang in the steam where the bars of the railing block the light](docs/shadow-of-the-railing.jpg) | ![Your own shadow stands in the steam above the pool, taller than the houses](docs/your-shadow-in-the-steam.jpg) |
 | :---: | :---: | :---: |
 | Leda by floodlight | The railing's shadow in the steam | Your own shadow |
 
-![Venus and her companions on the cascade of the swimming pool; her shadow falls on the round yellow wall](docs/venus-on-the-wall.jpg)
+| ![A twin lamp stands before a floodlight; its post and arms draw dark lines through the glowing steam](docs/a-lamp-in-the-steam.jpg) | ![Venus and her companions on the cascade of the swimming pool, before the round yellow wall](docs/venus-on-the-wall.jpg) |
+| :---: | :---: |
+| A lamp in the steam | Venus on the cascade |
 
 All pictures were rendered by the page itself.
 
@@ -141,8 +143,8 @@ tools/    local server, screenshots, checks
 docs/     pictures for this page
 ```
 
-`.github/workflows/pages.yml` publishes `site/` with GitHub Pages whenever it changes on `main`. It has to be switched on
-once: Settings > Pages > Source: GitHub Actions.
+`.github/workflows/pages.yml` publishes `site/` with GitHub Pages whenever it changes on `main`. In a copy of this repository it
+has to be switched on once: Settings > Pages > Source: GitHub Actions.
 
 ## Credits and licences
 
