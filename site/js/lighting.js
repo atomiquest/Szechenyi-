@@ -205,7 +205,7 @@ export class Lighting {
     });
     const out = (s, m, y) => { const dx = s.tgt[0] - s.pos[0], dz = s.tgt[2] - s.pos[2], l = Math.hypot(dx, dz) || 1; return [s.pos[0] + m * dx / l, s.pos[1] + y, s.pos[2] + m * dz / l]; };
     const id = n => layout.spots.findIndex(s => s.id === n);
-    this.spill = layout.spots.map((s, i) => s.pos[1] > 8 ? { at: out(s, 1.5, -0.4), reach: 9.2, from: out(s, 7, 0.5), kind: 7.5, of: { [i]: 1 }, strength: s.power > 6000 ? 0.65 : 1, color: s.color } : null).filter(Boolean);      // see SPILL_GLSL; the roof floodlights of the arcade: less
+    this.spill = layout.spots.map((s, i) => s.pos[1] > 8 ? { at: out(s, 1.5, -0.4), reach: 9.2, from: out(s, 7, 0.5), kind: 7.5, of: { [i]: 1 }, strength: s.power > 6000 ? 0.65 : 0.3, color: s.color } : null).filter(Boolean);      // see SPILL_GLSL. The wings 0.3 (round 9; was 1): the wall behind Leda stays darker than she is, 0.7 of her, as on evening clips of the place
     if (layout.walk) for (const x of [37.91, -37.61]) this.spill.push({ at: [x, 11.2, -22], reach: 12, kind: 0, of: Object.fromEntries(layout.spots.map((s, i) => [i, RING[s.id] || 0])), strength: 3.2, color: layout.spots[0].color });
     if (layout.walk) for (const [n, x] of [['wing_r', 36.5], ['wing_l', -36.5]]) if (id(n) >= 0) this.spill.push({ at: [x, 0.6, 4.2], reach: 10, kind: -1, of: { [id(n)]: 1 }, strength: 0.95, color: layout.spots[id(n)].color });      // the lit mist over the water beside Leda's drum, and beside the other statue
     this.spill.length = Math.min(this.spill.length, SPILL_N); this.spillStrength = 6.5;
