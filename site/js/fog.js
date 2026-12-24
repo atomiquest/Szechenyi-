@@ -1,4 +1,5 @@
 // Steam over the hot pools, lit by the shared light model (lighting.js).
+// [round 11, pass 11: the glow about a floodlight has a hot core and a torn outline; the rags before the wing's wall hang lower and are wider]
 // [round 8, pass 10b: no standing body before the wall under the lamp, lumps on the water, wider rags, slower on the left, drift with the wind]
 // [round 8, pass 10: less steam above head height, single slower plumes and rags, bright steam low over the water]
 // [round 6, compile candidate z2: build/fog/round6/COMPILE.md; made by compile_patch.py from fog_pass8g.js]
@@ -141,8 +142,8 @@ void main(){
     // several, rags add up to an even veil. Drawn from the curled threads of the noise and from the wisps, not from its puffs: steam, not cotton.
     float curtain = smoothstep(0.6, 1.8, in_) * (1.0 - smoothstep(3.6, 5.6, in_)) * exp(-(rz.y + 3.0) * (rz.y + 3.0) / 25.0) * smoothstep(-7.0, -3.0, rz.x);
     float ragTop = 6.2 + 1.2 * exp(-rz.y * rz.y / 8.0), bornR = uTime - uH / 0.33;
-    float rag = 1.1 * pick(vec3(fa / 22.0 + 0.37, bornR * 0.03), vec4(0.0, 0.0, 0.0, 1.0)) + 0.35 * n.a + 0.25 * n.r;      // 10b: real rags there are two degrees across: more of the large pattern, less of the wisps
-    high += curtain * 0.3 * smoothstep(0.58, 0.92, rag) * smoothstep(3.4, 4.6, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
+    float rag = 1.1 * pick(vec3(fa / 9.0 + 0.37, bornR * 0.03), vec4(0.0, 0.0, 0.0, 1.0)) + 0.15 * n.a + 0.1 * n.r;      // 10b: real rags there are two degrees across: more of the large pattern, less of the wisps
+    high += curtain * 0.42 * smoothstep(0.9, 1.25, rag) * smoothstep(1.9, 3.0, uH) * (1.0 - smoothstep(ragTop - 1.8, ragTop + 1.0, uH));
     // finding 7 of the critic: over the hot inlet before the statue the water lies hidden under a fog that glows in the floodlight
     vec2 fb = foot - uInlet.xy + vec2(2.3, 0.3); fb = vec2(0.8 * fb.x - 0.6 * fb.y, 0.6 * fb.x + 0.8 * fb.y);      // 9 m long towards the deck by the statue, 6 m across                                                    // beside the statue's drum, towards the fountain, 6 m across
     float fogbank = 0.15 * min(0.90 * exp(-fb.x * fb.x / 14.0 - fb.y * fb.y / 9.0), 0.55) * exp(-uH / 0.7) * (0.6 + 0.4 * smoothstep(-0.8, 1.0, n.r + 0.5 * n.a));
@@ -283,6 +284,7 @@ float lit(vec4 q, vec2 shift, float w){
 }
 // Light that floodlight i scatters towards the eye at p. self: what the steam lets through on the way to p.
 // cut: where inside the step to look for shadows, metres from p along the ray. glass: three points on the lamp's glass.
+float gTear = 1.0;                       // round 11: the outline of the glow about a floodlight, torn by the steam it hangs in: > 1 pulls it in, < 1 lets it reach further
 void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, float glow, float rim, vec2 body, vec4 live, mat3x2 glass, inout vec3 L, inout vec3 seen){
   vec3 d = uSpotPos[i] - p;
   float d2 = dot(d, d), ds = sqrt(d2);
@@ -305,7 +307,7 @@ void beam(int i, bool low, vec3 p, vec3 v, vec3 cut, float self, float broad, fl
     // Big droplets scatter only a few degrees off the beam: the round yellow glow about a lamp seen through steam.
     // Being part of the march it takes the shape of the rags, and whatever stands before the lamp cuts into it.
     float g0 = off * 3000.0, g1 = off * uAureole.x, g2 = off * uFar[i].z, em = max(E.r, max(E.g, E.b)); vec3 X0 = X;
-    X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.80 * exp(-g1 * g1 * g1) + uFar[i].y / (1.0 + g2 * g2)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));
+    X += (em / (em + 0.3) * uGain.w * glow) * (uGlow[i] * (0.6 * exp(-pow(g1 * gTear, 2.5)) + uFar[i].y / (1.0 + g2 * g2)) + mix(uGlow[i], vec3(1.0, 0.80, 0.36), 0.35) * (1.1 * exp(-off * 2200.0)) + vec3(0.80, 0.82, 0.36) / (1.0 + g0 * g0));      // a hot core that falls fast, on a wide soft skirt
     // The steam itself, close to a wing's floodlight and seen within a few degrees of it: a rag that crosses before the lamp lights up as it passes,
     // brightest at the lamp, and fades as it climbs away. So the glow has the outline of the rags, not of a disc. rim: the share of real steam here.
     float lobe = i == 0 || i == 5 ? rim * exp(-off * 400.0) * (1.0 - smoothstep(20.0, 30.0, ds)) * smoothstep(3.3, 4.8, p.y - uWaterY) : 0.0;      // above 4 m only: the steam before the wall under the lamp stays as it is
@@ -410,10 +412,16 @@ void main(){
   // (A ray that meets no steam at all runs through what follows without a single lookup and leaves the values above as they are: main has one way out.)
   // The air between the wisps is clear, except when you look towards a floodlight: then even a few droplets glow, and the
   // shadows of whatever stands before the lamp hang in that glow.
-  float haze = 0.0, ball = 0.0;                                              // ball: how deep inside the round glow of a floodlight this ray runs
+  float haze = 0.0, ball = 0.0, nearLamp = 0.0;                              // ball: how deep inside the round glow of a floodlight this ray runs
+  for (int i = ZERO; i < ${SPOT_N}; i++) nearLamp = max(nearLamp, uToLamp[i].w * smoothstep(0.985, 0.992, dot(v, uToLamp[i].xyz)));
+  if (nearLamp > 0.0){                                                       // steam some 18 m away drifts and rises through the glow: two looks for the whole ray
+    vec3 q = uEye + v * 18.0; q = vec3(q.x - uWind.x * uLook.w, q.y * 0.62 - 0.36 * uLook.w, q.z - uWind.y * uLook.w);
+    float a = textureLod(uDetail, q * 0.085, 0.0).r, b = textureLod(uDetail, q.zyx * 0.21 + 0.21, 0.0).r;
+    gTear = mix(1.0, mix(0.72, 1.45, smoothstep(0.22, 0.78, 0.65 * a + 0.35 * b)), nearLamp);
+  }
   for (int i = ZERO; i < ${SPOT_N}; i++){
     float c = dot(v, uToLamp[i].xyz), g = max(1.0 - c, 0.0) * uAureole.x;
-    haze = max(haze, uToLamp[i].w * smoothstep(uFar[i].x, 0.9988, c)); ball = max(ball, uToLamp[i].w * exp(-g * g * g));
+    haze = max(haze, uToLamp[i].w * smoothstep(uFar[i].x, 0.9988, c)); ball = max(ball, uToLamp[i].w * exp(-pow(g * gTear, 2.5)));
   }
   // The same behind you when you stand before a low lamp: your own shadow needs something to fall on, as high as it reaches.
   // And before you when you stand in line with Leda and her lamp: her shadow comes towards you through the air.
