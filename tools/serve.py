@@ -35,6 +35,7 @@ class H(http.server.SimpleHTTPRequestHandler):
 
 
 class S(http.server.ThreadingHTTPServer):
+    request_queue_size = 256                         # the default of 5 makes Windows refuse connections when the page asks for many files at once
     allow_reuse_address = True
     daemon_threads = True
 

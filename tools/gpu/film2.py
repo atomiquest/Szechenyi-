@@ -5,7 +5,7 @@ A take with clocks is a time-lapse (evening.begin); without, time runs as it is.
 import asyncio,sys,re,os,socket,threading,http.server,time,json,base64
 from playwright.async_api import async_playwright
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import bath
-D=os.path.abspath(sys.argv[1]); MODE=sys.argv[2]; W=int(sys.argv[3]) if len(sys.argv)>3 else 720; H=int(sys.argv[4]) if len(sys.argv)>4 else 1280; TEX=sys.argv[5] if len(sys.argv)>5 else '1024'; FPS=24
+D=os.path.abspath(sys.argv[1]); MODE=sys.argv[2]; W=int(sys.argv[3]) if len(sys.argv)>3 else 720; H=int(sys.argv[4]) if len(sys.argv)>4 else 1280; TEX=sys.argv[5] if len(sys.argv)>5 else '1024'; FPS=int(os.environ.get('BATH_FPS','24'))
 # name: seconds, eye at start, end; point looked at at start, end; field of view; clock at start, end (minutes, None: real time); what happens
 # The first three cameras are the places where the visitor stood with his own camera (solved from his pictures); the others are view points of the page.
 # Since 23 Dec nobody else is in the courtyard: the takes show the lamps, the floodlights and the shadows in the steam, in the order of the clock
@@ -36,9 +36,11 @@ class Hd(http.server.SimpleHTTPRequestHandler):
         try: super().handle_one_request()
         except (ConnectionResetError,BrokenPipeError): s.close_connection=True
     def log_message(s,*a): pass
+class Deep(http.server.ThreadingHTTPServer):
+    request_queue_size=256; daemon_threads=True      # the default queue of 5 made Windows refuse connections while the page loaded its files (24 Dec)
 def serve():
     s=socket.socket(); s.bind(('127.0.0.1',0)); port=s.getsockname()[1]; s.close()
-    srv=http.server.ThreadingHTTPServer(('127.0.0.1',port),Hd); threading.Thread(target=srv.serve_forever,daemon=True).start(); return port
+    srv=Deep(('127.0.0.1',port),Hd); threading.Thread(target=srv.serve_forever,daemon=True).start(); return port
 cdn=bath.cdn
 JS="""
 window.FILM = { heard: [], on: false, t: 0,
@@ -58,8 +60,8 @@ async def main():
         b=await bath.launch(p)
         pg=await b.new_page(viewport={'width':W,'height':H})
         pg.on('console',lambda m:'GPU stall' in m.text or say('[%s]'%m.type,m.text[:300])); pg.on('pageerror',lambda e:say('[pageerror]',str(e)[:600])); pg.on('crash',lambda *_:(say('CRASH'),os._exit(1)))
-        pg.set_default_timeout(1800000); await pg.route('https://cdn.jsdelivr.net/**',cdn)
-        await pg.goto(f"http://127.0.0.1:{port}/index.html{os.environ.get('BATH_FILM_QUERY','?test&q=high&rt=off')}&tex={TEX}"); await pg.wait_for_function('window.READY===true'); say('ready')
+        pg.set_default_timeout(1800000); bath.watch(pg); await pg.route('https://cdn.jsdelivr.net/**',cdn)
+        await pg.goto(f"http://127.0.0.1:{port}/index.html{os.environ.get('BATH_FILM_QUERY','?test&q=high&rt=off')}&tex={TEX}"); await pg.wait_for_function('window.READY===true',timeout=240000); say('ready')
         await pg.evaluate("(async()=>{ while (!window.SHARP || APP.loader.sharp.length) { while (APP.loader.sharpen(APP.renderer)); await new Promise(r=>setTimeout(r,60)); } })()"); say('all there'); await pg.evaluate(JS); await pg.evaluate(f'window.SPEEDK={K}')
         names=list(TAKES) if MODE=='preview' else MODE.split(',')
         for n in names:

@@ -7,6 +7,7 @@
 //
 // The file (about 7 MB) is only fetched when load() is called. Nothing here runs per frame, except updateSky() now and then.
 import * as THREE from 'three';
+import { fetchAgain } from '../frame.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { unpackScene, GRID, RT_MAT, MAT_OF, MAT_N, FIRST_BAKED, FIRST_GROUND } from './unpack.js';
 import { paintBuilding, paintProps, paintWindows } from './skin.js';
@@ -129,7 +130,7 @@ function paint(renderer, target, material, layer = 0) { QUAD.material = material
 const gpuName = r => { const g = r.getContext(), e = g.getExtension('WEBGL_debug_renderer_info'); return String(g.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : g.RENDERER)); };
 const findMaterial = (root, name) => { let m = null; root.traverse(o => { if (!m && o.isMesh && o.material.name === name) m = o.material; }); return m; };
 async function download(url, onProgress) {
-  const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status);
+  const r = await fetchAgain(url); if (!r.ok) throw new Error(url + ' ' + r.status);
   const total = +r.headers.get('content-length') || 7.5e6; if (!r.body || !onProgress) return r.text();
   const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(), parts = []; let n = 0;
   for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; onProgress(Math.min(n / total, 1)); }

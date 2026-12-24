@@ -1,4 +1,5 @@
 // Steam over the hot pools, lit by the shared light model (lighting.js).
+// [round 6, compile candidate y: build/fog/round6/COMPILE.md; made by compile_patch.py from fog_pass8_installed_2350.js]
 //
 // How a picture is made:
 //   1. bake     The shape of the steam lives in a small 3D texture that lies over one half pool (the other half pool shows it
@@ -14,6 +15,7 @@
 // The final composite calls fogUpsample() (FOG_APPLY_GLSL) at full resolution:  colour = colour * fog.a + fog.rgb
 import * as THREE from 'three';
 import { LIGHT_GLSL, SPOT_N } from './lighting.js';
+import { LIVE } from './visitor.js';
 import { FRAME } from './frame.js';
 import { FogResolve, FOG_APPLY_GLSL, FOG_FAR as T_MAX } from './fog_resolve.js';
 
@@ -176,9 +178,12 @@ void main(){
 // ---- 2. The march.
 const MARCH = PREC + LIGHT_GLSL + VOLUME_GLSL + /* glsl */`
 in vec2 vUv;
-layout(location = 0) out vec4 outFog;
-layout(location = 1) out vec4 outNear;     // the same sums up to the nearest surface of the cell, outFog: up to the farthest (see fog_resolve.js)
-layout(location = 2) out vec4 outDist;     // distance of the farthest and the nearest surface; mean distance of the scattered light in both
+// Direct3D compiles a program first for its output at the lowest location alone, when it is linked, and again for all of them at the first draw.
+// For this program each of the two takes many seconds. The first output therefore holds nothing: that first compile finds nothing to do.
+layout(location = 0) out vec4 outNone;
+layout(location = 1) out vec4 outFog;
+layout(location = 2) out vec4 outNear;     // the same sums up to the nearest surface of the cell, outFog: up to the farthest (see fog_resolve.js)
+layout(location = 3) out vec4 outDist;     // distance of the farthest and the nearest surface; mean distance of the scattered light in both
 uniform sampler2D tDepth, uBlue;
 uniform sampler3D uVol, uDetail;
 uniform mat4 uProjInv, uCamWorld;
@@ -186,6 +191,9 @@ uniform vec3 uEye;
 uniform vec2 uSize, uSubpixel;
 uniform vec4 uSeed;                    // random offsets of this picture
 uniform int uSteps;
+// Always 0, but only the graphics card knows: a loop that starts here stays a loop. Where Direct3D's compiler can count the rounds of a loop
+// it writes the body out once per round (or tries to), which is what makes this program slow to compile.
+#define ZERO min(uSteps, 0)
 uniform vec4 uLook;                    // density, sheet, erosion, seconds
 uniform vec2 uWind;
 uniform vec4 uPhase;                   // forward peak: height, width; back lobe, floor
@@ -330,7 +338,7 @@ vec3 ambient(vec3 p, out vec3 thin){             // sky, lamps, windows, glowing
   li *= uGain.y; li = li / (1.0 + 0.30 * li.g) + uSkyAmb + CITY;           // a droplet sends 1 / (4 pi) of all the light around it towards the eye; only close to a lamp a little less, or its surroundings would burn out
   // And what the lit steam around passes on: every floodlight once more, weak, without shadows, wider than its beam and to all sides alike.
   // So steam that no beam reaches, and steam in a shadow, is dim but never black beside steam that glows.
-  for (int i = 0; i < ${SPOT_N}; i++){
+  for (int i = ZERO; i < ${SPOT_N}; i++){
     vec3 d = uSpotPos[i] - p; float d2 = dot(d, d), ds = sqrt(d2);
     float cone = smoothstep(uSpotCone[i].x - 0.3, uSpotCone[i].y, -dot(d, uSpotDir[i]) / ds) * (1.0 - smoothstep(0.8 * uEnd[i], uEnd[i], ds));
     b += uBeam[i] * (cone * (1.0 + 0.07 * min(ds, 22.0) + uReach[i] * d2) / (d2 + 18.0));
@@ -353,7 +361,7 @@ void main(){
   vec2 cell = vec2(full) / uSize;
   ivec2 c0 = ivec2(floor(vec2(px) * cell + 0.002)), c1 = min(ivec2(ceil(vec2(px + 1) * cell - 0.002)) - 1, full - 1);
   float zN = 1.0, zF = 0.0;
-  for (int k = 0; k < 16; k++){
+  for (int k = ZERO; k < 16; k++){
     ivec2 q = c0 + ivec2(k & 3, k >> 2);
     if (q.x > c1.x || q.y > c1.y) continue;
     float z = texelFetch(tDepth, q, 0).x; zN = min(zN, z); zF = max(zF, z);
@@ -364,7 +372,7 @@ void main(){
   bool edge = tN < tS * 0.98;
   vec4 vj = uProjInv * vec4(ndc + uSubpixel * 2.0 / uSize, 1.0, 1.0);        // sub-pixel shift: smooth edges of shafts
   vec3 v = normalize(mat3(uCamWorld) * (vj.xyz / vj.w));
-  outFog = outNear = vec4(0.0, 0.0, 0.0, 1.0); outDist = vec4(dF, dN, min(dF, 25.0), min(dN, 25.0));
+  outNone = vec4(0.0); outFog = outNear = vec4(0.0, 0.0, 0.0, 1.0); outDist = vec4(dF, dN, min(dF, 25.0), min(dN, 25.0));
 
   float side = uEye.x < 0.0 ? -1.0 : 1.0;
   vec2 A = bankRange(v, side, tS), B = bankRange(v, -side, tS);
@@ -393,7 +401,7 @@ void main(){
   // The air between the wisps is clear, except when you look towards a floodlight: then even a few droplets glow, and the
   // shadows of whatever stands before the lamp hang in that glow.
   float haze = 0.0, ball = 0.0;                                              // ball: how deep inside the round glow of a floodlight this ray runs
-  for (int i = 0; i < ${SPOT_N}; i++){
+  for (int i = ZERO; i < ${SPOT_N}; i++){
     float c = dot(v, uToLamp[i].xyz), g = max(1.0 - c, 0.0) * uAureole.x;
     haze = max(haze, uToLamp[i].w * smoothstep(uFar[i].x, 0.9988, c)); ball = max(ball, uToLamp[i].w * exp(-g * g * g));
   }
@@ -414,12 +422,12 @@ void main(){
     if (q1 > 0.0 && q2 > 0.0) sheet = vec2(sqrt(q1), sqrt(q2)) - B;                // the viewer stands inside both (see pickVisitorLights): the ray leaves each of them once
   }
   vec2 reach[${SPOT_N}] = vec2[${SPOT_N}](${Array(SPOT_N).fill('NONE').join(', ')});              // where the ray runs inside each floodlight's cone
-  for (int j = 0; j < ${SPOT_N}; j++){ if (j >= uLoops.x) break; reach[j] = coneRange(j, v, tS); }
+  for (int j = ZERO; j < ${SPOT_N}; j++){ if (j >= uLoops.x) break; reach[j] = coneRange(j, v, tS); }
   // The light of the air, looked up at fixed distances and blended in between: five places over the near half pool (0 to 4), one over the far one (5),
   // one in the sheet of mist (6). thinL: the thin vapour's light at the same places, thinD: how much of it hangs there (only at night).
   vec3 air[${PLACES}] = vec3[${PLACES}](${Array(PLACES).fill('vec3(0.0)').join(', ')}), thinL[${PLACES}] = vec3[${PLACES}](${Array(PLACES).fill('vec3(0.0)').join(', ')});
   float thinD[${PLACES}] = float[${PLACES}](${Array(PLACES).fill('0.0').join(', ')});
-  for (int j = 0; j < ${PLACES}; j++){
+  for (int j = ZERO; j < ${PLACES}; j++){
     if (j >= uLoops.y) break;
     if (j < 5 ? inA : j == 5 ? nB > 0 : odM > 1e-4){
       float at = j == 0 ? A.x : j == 1 ? A.x + 2.5 : j == 2 ? A.x + 8.0 : j == 3 ? A.x + 20.0 : j == 4 ? A.x + 45.0 : j == 5 ? B.x + 0.5 * lenB : tM;
@@ -434,8 +442,10 @@ void main(){
   // One extra cut lies at the nearest surface of the cell. The sums at that moment are the near layer.
   float T = 1.0, Tl = 1.0, repSum = 0.0, repW = 1e-6, Tn = 1.0, Tln = 1.0, repN = min(tN, 25.0), tPrev = A.x, inked = 0.0;
   vec3 S = vec3(0.0), Sn = vec3(0.0);
+  // Which of the visitor's two silhouettes (0 or 1; -1: none) lies in the first and in the second of his floodlights: as ownShadow() picks them, once per ray.
+  ivec2 tile = ivec2(uVisLights.x < 0 ? -1 : uVisLights.x == uVisSpot.x ? 0 : uVisLights.x == uVisSpot.y ? 1 : -1, uVisLights.y < 0 ? -1 : uVisLights.y == uVisSpot.x ? 0 : uVisLights.y == uVisSpot.y ? 1 : -1);
   bool open = edge, film = false; int k = 0, m = 0;                          // open: the nearest surface is still ahead
-  for (int i = 0; i < ${LOOP_MAX}; i++){
+  for (int i = ZERO; i < ${LOOP_MAX}; i++){
     inA = inA && tPrev < A.y - 1e-3;
     if (!inA && m == 0 && nB > 0) tPrev = B.x;                               // on to the steam over the other half pool
     bool more = inA || m < nB; film = !more;
@@ -488,13 +498,25 @@ void main(){
     vec3 cut = film ? vec3(0.0) : max(lap > 0.0 ? lap : dt, 0.0) * ((vec3(0.0, 1.0, 2.0) + fract(rnd.g + float(i) * 0.56984)) / 3.0 - rnd.r);
     vec2 d0 = vec2(cos(turn), sin(turn)), d1 = 0.866 * vec2(-d0.y, d0.x) - 0.5 * d0, d2 = -d0 - d1;       // a third of a turn apart
     mat3x2 glass = mat3x2(sqrt(u) * d0, sqrt(fract(u + 0.3333)) * d1, sqrt(fract(u + 0.6667)) * d2);
-    vec2 body = max(vec2(uVisLights.x < 0 ? 1.0 : ownShadow(uVisLights.x, p), uVisLights.y < 0 ? 1.0 : ownShadow(uVisLights.y, p)), vec2(solid));
-    vec4 live = uLiveN > 0 ? liveAll(p) : vec4(1.0);                         // the guests: looked up once per point, picked per floodlight
+    // The silhouettes of the visitor (two) and of the guests (uLiveN) in one loop: passing() stands in this program once, not eight times
+    // (ownShadow() twice with two each, liveAll() with four). Same lookups, same numbers.
+    vec2 own = vec2(1.0); vec4 live = vec4(1.0), P1 = vec4(p, 1.0);                // live: the guests, looked up once per point, picked per floodlight
+    for (int s = ZERO; s < ${2 + LIVE}; s++){
+      if (s >= 2 + uLiveN) break;
+      int n = s == 0 ? tile.x : s == 1 ? tile.y : s - 2;
+      if (n >= 0){
+        float id = float(n); vec4 info = vec4(0.0), q = vec4(0.0);
+        if (s < 2){ info = uVisInfo[min(n, 1)]; q = uVisMat[min(n, 1)] * P1; } else { id += 2.0; info = uLiveInfo[n]; q = uLiveMat[n] * P1; }
+        float o = passing(id, info, q);
+        if (s == 0) own.x = o; else if (s == 1) own.y = o; else { vec4 pick = vec4(equal(ivec4(n), ivec4(0, 1, 2, 3))); live = live * (1.0 - pick) + o * pick; }
+      }
+    }
+    vec2 body = max(own, vec2(solid));
     float deep = mix(V.g, 0.4 * V.g + 0.6 * sqrt(sqrt(V.g)), lowFog) * (1.0 + 2.2 * lowFog) * (1.0 - 0.50 * blanket * (1.0 - lowFog));                          // what the big floodlight sends into the steam: straight (V.g), and scattered many times on its way, which reaches four times as deep: dense fog on the water glows, it is not grey inside
     vec3 seen = vec3(0.0);                                                   // floodlight that arrives, floodlight that is blocked, and the blocked share of lamps behind or beside the viewer
     // The floodlights in their order: 0 and 5 on the wings (what reaches the steam: deep), 1 and 2 on the roofs of the arcade (half shaded by the steam above),
     // 3 and 4 near the ground (V.b; 4 is the lamp behind Leda, see pickVisitorLights). One loop, so that beam() stands in the shader once and not six times.
-    for (int j = 0; j < ${SPOT_N}; j++){
+    for (int j = ZERO; j < ${SPOT_N}; j++){
       if (j >= uLoops.x) break;
       if (t > reach[j].x && t < reach[j].y){
         bool lowLamp = j == 3 || j == 4;
@@ -544,7 +566,7 @@ void main(){
   }
 
   // Halo of each near lamp globe: closed form of the inverse-square light along the ray, times the steam next to the globe.
-  if (lenA > 0.02) for (int g = 0; g < ${GLOBE_N}; g++){
+  if (lenA > 0.02) for (int g = ZERO; g < ${GLOBE_N}; g++){
     vec3 o = uGlobe[g].xyz - uEye;
     float tc = dot(o, v), h2 = max(dot(o, o) - tc * tc, 0.0);
     if (uGlobe[g].w <= 0.0 || h2 > 9.0 || tc < -2.0) continue;
@@ -621,7 +643,12 @@ export class Fog {
       uSubpixel: { value: v2() }, uSeed: { value: v4() }, uSteps: { value: 32 }, uLook: { value: v4(1, 1, 0.4, 0) }, uPhase: { value: v4() }, uGain: { value: v4() }, uInk: { value: 0 }, uDeep: { value: v4(0.75, 0.03, 0.7, 0) }, uNight: { value: 0 }, uReachFine: { value: 26 }, uSkyAmb: { value: v3() },
       uBeam: { value: Array.from({ length: SPOT_N }, v3) }, uToLamp: { value: Array.from({ length: SPOT_N }, () => v4()) }, uHaze: { value: 0 }, uReach: { value: layout.spots.map(s => s.pos[1] < 5 ? 0.012 : 0) }, uLowReach: { value: layout.spots.map(s => s.id === 'wing_r' ? P_LOW_REACH : 0) }, uVisLights: { value: v2() }, uLoops: { value: v2().set(SPOT_N, PLACES) }, uLens: { value: Array.from({ length: SPOT_N }, v3) }, uWiden: { value: layout.spots.map(() => 0) }, uEnd: { value: layout.spots.map(s => s.far ?? 80) }, uNear: { value: layout.spots.map(() => 0) }, uBehind: { value: v4() }, uFan: { value: v4() }, uHers: { value: v4() }, uGlobe: { value: Array.from({ length: GLOBE_N }, () => v4()) },
     });
-    this.filter = new FogResolve(renderer); this.resolve = this.filter.material; this.raw = this.filter.raw;
+    this.filter = new FogResolve(renderer); this.resolve = this.filter.material;
+    // The march draws into four textures. The first holds nothing (one byte per ray, see outNone in the march); the resolve gets the other three, as before.
+    { const old = this.filter.raw, raw = new THREE.WebGLRenderTarget(4, 4, { count: 4, type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      raw.textures.forEach((t, i) => { const o = old.textures[Math.max(i - 1, 0)]; t.minFilter = o.minFilter; t.magFilter = o.magFilter; t.type = i ? o.type : THREE.UnsignedByteType; t.format = i ? o.format : THREE.RedFormat; });
+      old.dispose(); this.raw = raw;
+      this.filter.raw = { textures: raw.textures.slice(1), setSize: (x, y) => raw.setSize(x, y), dispose: () => raw.dispose(), get width() { return raw.width; }, get height() { return raw.height; } }; }
     this.scene = new THREE.Scene(); this.cam = new THREE.Camera();
     const tri = new THREE.BufferGeometry(); tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     this.mesh = new THREE.Mesh(tri, this.march); this.mesh.frustumCulled = false; this.scene.add(this.mesh);
@@ -663,8 +690,8 @@ export class Fog {
   // Photo mode: full resolution, many steps, no history. Every call draws one independent picture; the caller averages them.
   setPhoto(on, quality) { if (quality) Object.assign(this.photoQuality, quality); if (on === this.photo && !quality) return; this.photo = on; this.setSize(this.w, this.h); this.fresh = true; }
 
-  get texture() { return this.photo ? this.raw.textures[0] : this.filter.texture; }          // for fogUpsample()
-  get auxTexture() { return this.photo ? this.raw.textures[2] : this.filter.auxTexture; }
+  get texture() { return this.photo ? this.raw.textures[1] : this.filter.texture; }          // for fogUpsample()
+  get auxTexture() { return this.photo ? this.raw.textures[3] : this.filter.auxTexture; }
   reset() { this.fresh = true; }                                     // drop the history after a jump
   restore() { this.fresh = this.stale = true; }                      // after a lost graphics context: draw the volume anew
 

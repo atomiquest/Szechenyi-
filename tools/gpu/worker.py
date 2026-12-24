@@ -68,10 +68,11 @@ def command(job, out):
     if k == 'film':
         env['BATH_OUT'] = out; env['SPEED'] = str(job.get('speed', 1))
         if q: env['BATH_FILM_QUERY'] = q
+        if job.get('fps'): env['BATH_FPS'] = str(int(job['fps']))
         return s('film2.py') + [site, str(job.get('takes', 'preview')), w, h, str(job.get('tex', 2048))], env
     raise ValueError('unknown type of job: ' + str(k))
 
-def encode(out):
+def encode(out, fps=24, crf=15):
     """film.mp4 from the pictures of the takes, if the ffmpeg of imageio-ffmpeg is there"""
     try: import imageio_ffmpeg; ff = imageio_ffmpeg.get_ffmpeg_exe()
     except Exception as e: return 'no ffmpeg: ' + str(e)
@@ -79,9 +80,19 @@ def encode(out):
     for d in sorted(glob.glob(os.path.join(out, 'film', '*', ''))):
         if len(glob.glob(os.path.join(d, '*.jpg'))) < 24: continue
         t = os.path.join(out, os.path.basename(os.path.dirname(d)) + '.mp4')
-        r = subprocess.run([ff, '-y', '-loglevel', 'error', '-framerate', '24', '-i', os.path.join(d, '%04d.jpg'), '-c:v', 'libx264', '-crf', '15', '-preset', 'slow', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', t], capture_output=True, text=True)
+        r = subprocess.run([ff, '-y', '-loglevel', 'error', '-framerate', str(int(fps)), '-i', os.path.join(d, '%04d.jpg'), '-c:v', 'libx264', '-crf', str(int(crf)), '-preset', 'slow', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', t], capture_output=True, text=True)
         made.append(os.path.basename(t) if r.returncode == 0 else 'ffmpeg: ' + r.stderr[-300:])
     return made
+
+def status(running=None, add=None):
+    """out/_worker/status.json: the job that runs now and the last 80 that ended (name, exit, seconds, when)"""
+    f = os.path.join(OUT, '_worker', 'status.json'); os.makedirs(os.path.dirname(f), exist_ok=True)
+    try: st = json.load(open(f))
+    except Exception: st = {'done': []}
+    st['running'] = running; st['at'] = time.strftime('%H:%M:%S')
+    if add: st['done'] = (st.get('done', []) + [add])[-80:]
+    st['waiting'] = [os.path.splitext(os.path.basename(j))[0] for j in sorted(glob.glob(os.path.join(JOBS, '*.json'))) if not os.path.exists(os.path.join(OUT, os.path.splitext(os.path.basename(j))[0], 'done.json'))][:40]
+    json.dump(st, open(f, 'w'))
 
 def run(path):
     name = os.path.splitext(os.path.basename(path))[0]; out = inside(os.path.join(OUT, name)); os.makedirs(out, exist_ok=True); t0 = time.time(); res = {'name': name}
@@ -91,34 +102,70 @@ def run(path):
         if job.get('window') in ('headless', 'hidden', 'shown'): e['BATH_WINDOW'] = job['window']
         if job.get('fresh'): e['BATH_PROFILE'] = 'none'             # a new browser profile: every shader is compiled again (to see what the compiler says, and how long it takes)
         say('job', name, '(' + str(job.get('type')) + ')')
+        status(running=name)
         with open(os.path.join(out, 'log.txt'), 'w', encoding='utf8') as log:
-            try: res['exit'] = subprocess.run(cmd, cwd=ROOT, env=e, stdout=log, stderr=subprocess.STDOUT, timeout=float(job.get('timeout', 1800))).returncode
-            except subprocess.TimeoutExpired: res['exit'] = 'timeout'
-        if job.get('type') == 'film' and res['exit'] == 0: res['video'] = encode(out)
+            res['exit'], _, _, late = call(cmd, float(job.get('timeout', 1800)), cwd=ROOT, env=e, stdout=log, stderr=subprocess.STDOUT)
+            if late: res['swept'] = sweep()
+        if job.get('type') == 'film' and res['exit'] == 0: res['video'] = encode(out, job.get('fps', 24), job.get('crf', 15))
         shutil.rmtree(os.path.join(out, '_site'), ignore_errors=True)
     except Exception as e: res['error'] = str(e)[:500]
     res['seconds'] = round(time.time() - t0, 1); res['files'] = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, '/') for d, _, fs in os.walk(out) for f in fs)[:400]
     res['tail'] = open(os.path.join(out, 'log.txt'), encoding='utf8', errors='replace').read()[-1500:] if os.path.exists(os.path.join(out, 'log.txt')) else ''
     json.dump(res, open(os.path.join(out, 'done.json'), 'w'), indent=1); say('   ', 'exit', res.get('exit', res.get('error')), 'after', res['seconds'], 's')
+    status(add=[name, res.get('exit', res.get('error')), res['seconds'], time.strftime('%H:%M:%S')])
+
+def sweep():
+    """Stops browsers that an earlier run of this worker left behind: only chrome.exe / msedge.exe whose command line names this folder's
+    own browser profile (.chrome) or a Playwright test profile. The user's own browser has neither and is never touched."""
+    if os.name != 'nt': return 0
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | Where-Object { $_.CommandLine -like '*" + os.path.join(ROOT, '.chrome').replace("'", "''") +
+          "*' -or $_.CommandLine -like '*playwright_chromiumdev_profile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.ProcessId }")
+    try:
+        r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps], capture_output=True, text=True, timeout=60)
+        return len([x for x in r.stdout.split() if x.strip().isdigit()])
+    except Exception as e:
+        say('sweep failed:', str(e)[:200]); return 0
+
+def call(cmd, timeout, **kw):
+    """subprocess.run with a time limit that also ends what the command started (on Windows a killed parent leaves its browser running)"""
+    p = subprocess.Popen(cmd, **kw); t0 = time.time(); stop = os.path.join(JOBS, '_cancel')
+    try:
+        while True:
+            try: out, err = p.communicate(timeout=2); return p.returncode, out, err, False
+            except subprocess.TimeoutExpired:
+                if os.path.exists(stop):                # the lead asks to end the running job: jobs/_cancel (any content)
+                    try: os.remove(stop)
+                    except OSError: pass
+                    raise
+                if time.time() - t0 > timeout: raise
+    except subprocess.TimeoutExpired:
+        if os.name == 'nt': subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
+        else: p.kill()
+        try: out, err = p.communicate(timeout=20)
+        except Exception: out, err = None, None
+        return 'timeout', out, err, True
 
 def card():
     """once at the start: which way of opening the browser gets the fast card"""
     os.makedirs(inside(os.path.join(OUT, '_worker')), exist_ok=True); best = None; tried = []
-    for window in ('headless', 'hidden'):
+    for window in ('hidden', 'headless'):         # 'hidden' first: on his laptop the headless probe hung for the whole timeout on 23 Dec
         try:
-            r = subprocess.run([PY, os.path.join(HERE, 'info.py'), inside('site'), '?test&q=low&rt=off&tex=256'], cwd=ROOT, env={**os.environ, 'BATH_WINDOW': window, 'PYTHONIOENCODING': 'utf8'}, capture_output=True, text=True, timeout=600)
-            i = json.loads(r.stdout.strip().splitlines()[-1]); i['window'] = window
-        except Exception as e: i = {'window': window, 'error': (str(e) + ' ' + (r.stderr[-400:] if 'r' in dir() else ''))[:600]}
+            code, out, err, late = call([PY, os.path.join(HERE, 'info.py'), inside('site'), '?test&q=low&rt=off&tex=256'], 150, cwd=ROOT, env={**os.environ, 'BATH_WINDOW': window, 'PYTHONIOENCODING': 'utf8'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if late: i = {'window': window, 'error': 'no answer within 150 s', 'steps': (err or '')[-600:], 'swept': sweep()}
+            else: i = json.loads(out.strip().splitlines()[-1]); i['window'] = window
+        except Exception as e: i = {'window': window, 'error': str(e)[:600]}
         tried.append(i); say('   ', window, ':', i.get('card') or i.get('error'))
         good = 'card' in i and not any(x in i['card'] for x in ('SwiftShader', 'Basic Render', 'llvmpipe'))
         if good and (best is None or ('NVIDIA' in i['card'] or 'AMD' in i['card'] or 'Radeon' in i['card']) and 'Intel' in best['card']): best = i
         if best and 'Intel' not in best['card']: break
-    json.dump({'chosen': best, 'tried': tried, 'python': sys.version, 'at': time.strftime('%Y-%m-%d %H:%M:%S')}, open(os.path.join(OUT, '_worker', 'info.json'), 'w'), indent=1)
+    json.dump({'chosen': best, 'tried': tried, 'swept_at_start': globals().get('SWEPT'), 'python': sys.version, 'at': time.strftime('%Y-%m-%d %H:%M:%S')}, open(os.path.join(OUT, '_worker', 'info.json'), 'w'), indent=1)
     return best
 
 def main():
     for d in (INBOX, JOBS, OUT): os.makedirs(d, exist_ok=True)
     say('GPU worker in', ROOT)
+    global SWEPT; SWEPT = n = sweep()
+    if n: say('stopped', n, 'browser processes that an earlier run left behind')
     if unpack(): say('the worker itself was renewed: starting again'); os.execv(PY, [PY, os.path.abspath(__file__)])
     if not os.path.isdir('site'): say('there is no page yet (site/): waiting for it in', INBOX)
     best = None

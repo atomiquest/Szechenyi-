@@ -43,6 +43,14 @@ async def launch(p):
         except Exception as e: err = e
     raise err
 
+def watch(pg, keep=None):
+    """print (and keep) every request of the page that failed, with its address and the reason: to see what a 'Failed to load resource' was"""
+    def failed(r):
+        line = '[failed] %s %s (%s)' % (r.method, r.url.split('?')[0][:160], (r.failure or '')[:80])
+        print(line, flush=True)
+        if keep is not None: keep.append(line)
+    pg.on('requestfailed', failed)
+
 async def cdn(route):
     """three.js from a folder beside the page when there is one (machines without network), else from where the page asks for it"""
     f = re.sub(r'^https://cdn\.jsdelivr\.net/npm/((?:@[^/]+/)?[^/@]+)@[^/]+/', lambda m: os.path.join(MODULES, m.group(1)) + '/', route.request.url.split('?')[0])

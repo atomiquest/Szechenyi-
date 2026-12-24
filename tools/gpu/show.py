@@ -9,8 +9,8 @@ async def main():
         b=await bath.launch(p)
         pg=await b.new_page(viewport={'width':W,'height':H}); pg.set_default_timeout(900000)
         pg.on('console',lambda m:'GPU stall' in m.text or 'KHR_parallel' in m.text or print('%5.0f [%s]'%(time.time()-t0,m.type),m.text[:300],flush=True)); pg.on('pageerror',lambda e:print('[pageerror]',str(e)[:600],flush=True)); pg.on('crash',lambda *_:(print('CRASH',flush=True),os._exit(1)))
-        await pg.route('https://cdn.jsdelivr.net/**',bath.cdn)
-        await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}'); await pg.wait_for_function('window.READY===true')
+        bath.watch(pg); await pg.route('https://cdn.jsdelivr.net/**',bath.cdn)
+        await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}'); await pg.wait_for_function('window.READY===true',timeout=240000)
         await pg.evaluate("(async()=>{ while (!window.SHARP || APP.loader.sharp.length) { while (APP.loader.sharpen(APP.renderer)); await new Promise(r=>setTimeout(r,60)); } })()")
         await pg.evaluate("""async () => { const A = APP; A.ui.hide?.(); A.walker.frozen = true; A.camera.fov = 52; A.camera.updateProjectionMatrix(); A.camera.position.set(29.5, 1.66, 6.0); A.camera.lookAt(37.4, 3.0, -3.0); A.camera.updateMatrixWorld();
           const e = new A.THREE.Euler().setFromQuaternion(A.camera.quaternion, 'YXZ'); A.walker.yaw = e.y; for (let i = 0; i < 12; i++) A.frame(1 / 30); A.crowd?.start?.(0); }""")

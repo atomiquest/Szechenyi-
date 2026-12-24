@@ -14,7 +14,7 @@
 // Uniforms: { ...lighting.uniforms, ...rtScene.uniforms }. Four texture units of its own, eight with the shadow atlas and the light volumes
 // (seven with #define RT_LEAN).
 // Written for Direct3D's compiler: one loop per walk, no derivatives, no texture() inside loops, a stack of plain uints, one return per function.
-import { LIGHT_GLSL, SPOT_N, BODY_N, STICK_N } from '../lighting.js';
+import { LIGHT_GLSL, SPOT_N, BODY_N, STICK_N, SPILL_GLSL, SPILL_N } from '../lighting.js';
 import LAYOUT from '../layout.js';
 import { WINDOW_SCALE } from './skin.js';
 import { GRID, WIDTH_LOG2, RT_MAT, FIRST_BAKED, MAT_N } from './unpack.js';
@@ -198,6 +198,16 @@ vec3 rtFloods(vec3 p, vec3 n){
   }
   return E;
 }
-vec3 rtShade(RtHit h, vec3 p, vec3 rd){ liveNow = uLiveN > 0 ? liveAll(p) : vec4(1.0); return h.emit + h.albedo / RT_PI * (h.irr + rtFloods(p, h.n)); }     // water, lamps and windows have no albedo
+// The wash of the floodlights on their own fronts and the fill from the lit mist (lighting.js), so that a mirror image and bounced light show a wall as the eye sees it.
+${SPILL_GLSL}
+vec3 rtSpill(vec3 p, vec3 n){
+  vec3 E = vec3(0.0);
+  for (int k = 0; k < ${SPILL_N}; k++){
+    vec3 d = uSpillAt[k].xyz - p; float c = dot(n, d) * inversesqrt(max(dot(d, d), 1e-4));
+    E += uSpillCol[k] * (spillAt(p, k) * max(c, 0.0));
+  }
+  return E;
+}
+vec3 rtShade(RtHit h, vec3 p, vec3 rd){ liveNow = uLiveN > 0 ? liveAll(p) : vec4(1.0); return h.emit + h.albedo / RT_PI * (h.irr + rtFloods(p, h.n) + rtSpill(p, h.n)); }     // water, lamps and windows have no albedo
 #endif
 `;

@@ -16,3 +16,14 @@ export const FRAME_UNIFORMS = {          // shared by reference: put these objec
   uFrame: { value: 0 }, uJitter: { value: FRAME.jitter }, uRenderSize: { value: FRAME.size },
   uViewProj: { value: FRAME.viewProj }, uPrevViewProj: { value: FRAME.prevViewProj }, uMipBias: { value: 0 },
 };
+
+// A request that fails for a moment (a busy server, a phone between two cells) is asked again, twice, before the page gives up.
+export async function fetchAgain(url, tries = 3) {
+  let r = null, err = null;
+  for (let i = 0; i < tries; i++) {
+    try { r = await fetch(url); if (r.ok || r.status < 500) return r; } catch (e) { err = e; r = null; }
+    if (i < tries - 1) await new Promise(f => setTimeout(f, 300 << i));
+  }
+  if (r) return r;
+  throw err || new Error(url);
+}

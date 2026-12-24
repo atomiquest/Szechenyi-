@@ -13,7 +13,9 @@ class Hd(http.server.SimpleHTTPRequestHandler):
     def log_message(s,f,*a):
         if len(a)>1 and str(a[1]) not in('200','304'): bad.append(a[:2])
 s=socket.socket(); s.bind(('127.0.0.1',0)); port=s.getsockname()[1]; s.close()
-srv=http.server.ThreadingHTTPServer(('127.0.0.1',port),Hd); threading.Thread(target=srv.serve_forever,daemon=True).start()
+class Deep(http.server.ThreadingHTTPServer):
+    request_queue_size=256; daemon_threads=True
+srv=Deep(('127.0.0.1',port),Hd); threading.Thread(target=srv.serve_forever,daemon=True).start()
 cdn=bath.cdn
 async def main():
     t0=time.time()
@@ -21,7 +23,7 @@ async def main():
         b=await bath.launch(p)
         pg=await b.new_page(viewport=dict(zip(('width','height'),map(int,os.environ.get('PAGE_SIZE','640x360').split('x')))))
         pg.on('console',lambda m:'GPU stall' in m.text or print('%5.0f [%s]'%(time.time()-t0,m.type),m.text[:900],flush=True)); pg.on('pageerror',lambda e:print('[pageerror]',str(e)[:1500],flush=True)); pg.on('crash',lambda *_:(print('CRASH',flush=True),os._exit(3)))
-        await pg.route('https://cdn.jsdelivr.net/**',cdn)
+        bath.watch(pg); await pg.route('https://cdn.jsdelivr.net/**',cdn)
         await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}')
         await pg.wait_for_function('window.READY===true',timeout=400000); print('%5.0f ready'%(time.time()-t0),flush=True)
         os.makedirs(os.path.dirname(os.path.abspath(O)),exist_ok=True); await pg.screenshot(path=O.replace('.png','_title.png'),timeout=120000)

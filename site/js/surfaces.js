@@ -6,6 +6,7 @@
 //   wx_*.jpg (lightmap UV): R = recesses where dirt collects, G = below a ledge that drips, B = kind of piece (stone tint, moulding, wall, frame)
 import * as THREE from 'three';
 import { patchMaterial, SPOT_N } from './lighting.js';
+import { localLights } from './local_lights.js';
 import { FRAME_UNIFORMS } from './frame.js';
 import { POOL_GLSL, POOL_UNIFORMS } from './poolmap.js';
 
@@ -46,6 +47,34 @@ SETS.iron_green.e = [0, 0, 0, 0];
 // Things without a texture: [colour, roughness, metalness, sheen]. The models carry tint and shading in their vertex colours.
 const PLAIN = { bark: [[0.046, 0.037, 0.029], 0.9], wood_white: [[0.66, 0.66, 0.68], 0.42], paint: [[1, 1, 1], 0.42], iron_white: [[0.72, 0.72, 0.70], 0.38], glass_off: [[0.70, 0.68, 0.62], 0.22],
   steel: [[0.62, 0.63, 0.64], 0.32, 0.9], rubber: [[1.67, 2.0, 2.5], 0.6], cloth_terry: [[1, 1, 1], 0.92, 0, 0.5], sign: [[1, 1, 1], 0.5], terracotta: [[1, 1, 1], 0.85] };
+// What a wet floor mirrors while no rays are traced. The mirror image of the pools (water.js) takes the place of the environment map, with the
+// share of light that a mirror ray brings (rt/rays.glsl.js), so that the paving looks the same with rays and without; where there is no mirror
+// image the environment map stays. The lamps are cut out of that image, so each lamp post lays its own streak on the wet stones: one smooth
+// highlight on the flat ground, as wide as the stones' domes scatter it (the flat normal, not the normal map: nothing glitters when the eye moves),
+// broken by the joints and the dry patches. No shadows: a lamp behind a bench still shows.
+const PAVE_LAMPS = 20;
+const FLOOR_PARS = /* glsl */`uniform vec4 uPaveLamp[${PAVE_LAMPS}];      // the lamp posts: place of the globes, their light\n`;
+const FLOOR_MIRROR = /* glsl */`
+#ifndef BATH_RT
+    if (vBathN.y > 0.5 && roughnessFactor < 0.8){
+      float keep = 1.0 - smoothstep(0.55, 0.8, roughnessFactor);
+      if (uReflInfo.w >= 0.5){
+        vec3 share = EnvironmentBRDF(geometryNormal, geometryViewDir, material.specularColor, material.specularF90, material.roughness);
+        vec3 image = mirrorSmear(vBathPos, inverseTransformDirection(normal, viewMatrix), 0.7 * roughnessFactor * roughnessFactor, 11.0, 2.2);      // 2.2: fronts and sky; the lamps are cut out of the image there (MIRROR_TOP in water.js)
+        outgoingLight = max(outgoingLight + (image * share - reflectedLight.indirectSpecular) * keep, 0.0);
+      }
+      vec3 wv = normalize(cameraPosition - vBathPos); float r2 = roughnessFactor * roughnessFactor, nv = max(wv.y, 0.03), streak = 0.0;
+      float a2 = max(r2 * r2 + 0.015 * (1.0 - bathFilm) * (1.0 - sLost), 0.003);                     // the domes that the roughness does not hold yet (see sLost)
+      for (int j = 0; j < ${PAVE_LAMPS}; j++){
+        vec3 l = uPaveLamp[j].xyz - vBathPos; float d2 = dot(l, l);
+        if (d2 < 2500.0 && uPaveLamp[j].w > 0.0 && l.y > 0.0){
+          l *= inversesqrt(d2); vec3 h = normalize(l + wv); float nl = l.y, nh = max(h.y, 0.0), q = nh * nh * (a2 - 1.0) + 1.0, c = 1.0 - max(dot(wv, h), 0.0), c2 = c * c;
+          streak += uPaveLamp[j].w / d2 * nl * a2 / (PI * q * q) * 0.5 / max(nl * sqrt(a2 + (1.0 - a2) * nv * nv) + nv * sqrt(a2 + (1.0 - a2) * nl * nl), 1e-4) * (0.02 + 0.98 * c2 * c2 * c);
+        }
+      }
+      outgoingLight += vec3(1.0, 0.70, 0.40) * (0.4 * streak * uLampGain * keep * mix(smoothstep(0.30, 0.65, sHeight), 1.0, bathFilm));      // 0.4: set by the picture with rays, where benches and railings shade part of it
+    }
+#endif`;
 const TWO_SIDED = new Set(['cloth_terry']), FLOOR = new Set(['cobble', 'granite', 'tile_blue']);      // FLOOR: lies flat; pedestals and pool walls that belong to the ground mesh are shaded like walls
 const METAL = { brass: 1, copper_dark: 0.25, roof_zinc: 0.6 };
 // Places where the render has fallen off the walls of the old bath: x, y, z, half size in metres. Those of the left wing are where they are in his photograph.
@@ -124,7 +153,7 @@ const SURF_PARS = /* glsl */`
   #ifdef BATH_WX
     uniform sampler2D uWx;
   #endif
-  vec3 sNormal = vec3(0.0, 1.0, 0.0); float sRough = 0.8, sAo = 1.0, sHeight = 1.0;
+  vec3 sNormal = vec3(0.0, 1.0, 0.0); float sRough = 0.8, sAo = 1.0, sHeight = 1.0, sLost = 0.0;
   float sMicro(vec3 L){ return 1.0 - uSurfF.y * (1.0 - smoothstep(0.0, 0.5, L.y * 1.5 + (sHeight - 0.45) * 2.2)); }     // floodlights near the ground do not reach into the joints
   float sHash(float n){ return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
   float sHash2(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -219,8 +248,14 @@ const SURF_MAIN = /* glsl */`
     // water fills the pores: darker and more saturated; standing water covers the grain
     float lu = dot(alb, vec3(0.3, 0.6, 0.1)); alb = mix(alb, max(mix(vec3(lu), alb, 1.25), 0.0) * mix(uSurfF.w, 0.42, film), damp);
     alb = mix(alb, vec3(0.46, 0.52, 0.58), ice * film * (0.12 + 0.34 * g1.g)); alb = mix(alb, vec3(0.60, 0.65, 0.70), frost * 0.34);
-    rough = mix(rough, max(rough * 0.50, uSurfF.z), damp); rough = mix(rough, 0.045, film); rough = mix(rough, 0.16 + 0.22 * g1.g, ice * film); rough = mix(rough, 0.85, frost * 0.7);
-    nm *= 1.0 - film * (1.0 - 0.35 * ice) * 0.97; ao = mix(ao, 1.0, film * 0.85);
+    // a skin of water lies on the wettest stones: their tops carry the lamps as long broken streaks and the lit fronts as a dull sheen; damp stone without it stays dull, dry patches matte
+    float skin = smoothstep(0.50, 0.92, damp) * (1.0 - film) * up;
+    rough = mix(rough, max(rough * 0.50, uSurfF.z), damp); rough = mix(rough, uSurfF.z * (0.62 + 0.5 * g1.r), skin); rough = mix(rough, 0.045, film); rough = mix(rough, 0.16 + 0.22 * g1.g, ice * film); rough = mix(rough, 0.85, frost * 0.7);
+    // far from the eye the domes of the stones fall between the pixels and the normal map goes flat: what they did to the image of a lamp goes into the roughness, so its streak stays long instead of shrinking to a spot.
+    // By the angle a stone fills (as seen at 1080 lines: from about 6 m on, all of it at 13 m for a standing visitor), not by the pixel: the ray buffers are smaller than the picture and must get the same roughness.
+    sLost = (1.0 - smoothstep(0.0010, 0.0047, 0.1 * max(cameraPosition.y - P.y, 0.05) / (dist * dist))) * (1.0 - film);
+    rough = sqrt(sqrt(rough * rough * rough * rough + 0.015 * sLost * (1.0 - smoothstep(0.5, 0.8, rough))));      // 0.015: the tops tilt by about 5 degrees
+    nm *= (1.0 - film * (1.0 - 0.35 * ice) * 0.97) * (1.0 - 0.3 * skin); ao = mix(ao, 1.0, film * 0.85);      // the skin evens out the grain, not the shape of the stone
     bathFilm = film; bathDamp = damp; sHeight = max(nh.b, level);
   #else
     // ---------------- walls, trim and props
@@ -535,6 +570,11 @@ export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }
   SKY_UNIFORMS.uClouds.value = clouds;
   // what the shaders need to know about the plan of the courtyard
   const st = layout.statues.find(s => s.node === 'statue_thermal'), low = layout.lamps_low?.[0], [ax, az, ar] = layout.court.apse || [0, -30, 15.5], poly = !!layout.pools.swim.pts;
+  // the lamp posts for the streaks on wet paving (FLOOR_MIRROR): the two globes of a post count as one light
+  const paveLamps = { value: Array.from({ length: PAVE_LAMPS }, () => new THREE.Vector4(0, -100, 0, 0)) };
+  { const posts = []; for (const q of localLights(layout)) { if (q.kind !== 'lamp' || q.pos[1] < 3.5) continue; const o = posts.find(p => Math.hypot(p.x - q.pos[0], p.z - q.pos[2]) < 1.6), w = q.color[0];
+      if (o) { o.x = (o.x * o.w + q.pos[0] * w) / (o.w + w); o.z = (o.z * o.w + q.pos[2] * w) / (o.w + w); o.w += w; } else posts.push({ x: q.pos[0], y: q.pos[1], z: q.pos[2], w }); }
+    posts.sort((a, b) => b.w - a.w).slice(0, PAVE_LAMPS).forEach((o, i) => paveLamps.value[i].set(o.x, o.y, o.z, o.w)); }
   const pool = { ground: poly ? POOL_GLSL + 'float sPool(vec2 p){ return poolMap(p).x; }\n' : 'float sPool(vec2 p){ return poolEdge(p); }\n',
     walls: poly ? POOL_GLSL + 'float sPool(vec2 p){ return poolMap(p).x; }\n' : 'float sPool(vec2 p){ return abs(p.x) < 14.4 && p.y > -9.9 && p.y < -8.3 ? 0.0 : 9.0; }\n' };
   const plan = { uPlan: { value: new THREE.Vector4(layout.pools.thermal.cx, Math.abs(st.x), layout.platform ? layout.platform.lip_r + 0.3 : 2.1, st.pedestal_h) }, uDisc: { value: new THREE.Vector3(...(low ? [Math.abs(low[0]), Math.abs(low[1]), 1.9] : [0, 0, 0])) }, ...(poly ? POOL_UNIFORMS : {}) };
@@ -554,8 +594,8 @@ export async function buildMaterials(ld, lighting, { ground, lightmaps, layout }
       m.color.setRGB(...s.c);
       if (lm) { m.lightMap = lm; m.lightMapIntensity = lightmaps.scale; m.defines = { ...m.defines, BATH_WX: '' }; }
       const floor = kind === 'ground' && FLOOR.has(name), g = floor ? ground(name) : {}; if (floor) m.defines = { ...m.defines, BATH_GROUND: '' };
-      surfaceMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, extraPars: (g.extraPars || '') + pool[floor ? 'ground' : 'walls'], afterLights: g.afterLights,
-        uniforms: { ...g.uniforms, ...shared, ...plan, uWx: { value: kind === 'ground' ? wxGround : wxWalls }, uSurfA: v4(1 / s.t, s.n, s.r, floor ? s.h : 0), uSurfB: v4(...s.d), uSurfC: v4(...s.w), uSurfD: v4(...s.m), uSurfE: v4(...s.e), uSurfF: v4(s.b || 0, floor && s.h ? 0.85 : 0, s.k?.[0] ?? (floor ? 0.24 : 0.35), s.k?.[1] ?? (floor ? 0.56 : 1)), uSurfG: v4(...(s.g || [1, 0, 0, 0])), uSurfM: v4(...(s.av || [0, 0, 0]), s.k?.[2] || 0), uChips: chips, uGild: gild } });
+      surfaceMaterial(m, lighting, { key, lampDiffuse: lm ? 0 : 1, extraPars: (g.extraPars || '') + pool[floor ? 'ground' : 'walls'] + (floor && g.afterLights ? FLOOR_PARS : ''), afterLights: floor && g.afterLights ? FLOOR_MIRROR : g.afterLights,
+        uniforms: { ...g.uniforms, ...shared, ...plan, ...(floor ? { uPaveLamp: paveLamps } : {}), uWx: { value: kind === 'ground' ? wxGround : wxWalls }, uSurfA: v4(1 / s.t, s.n, s.r, floor ? s.h : 0), uSurfB: v4(...s.d), uSurfC: v4(...s.w), uSurfD: v4(...s.m), uSurfE: v4(...s.e), uSurfF: v4(s.b || 0, floor && s.h ? 0.85 : 0, s.k?.[0] ?? (floor ? 0.24 : 0.35), s.k?.[1] ?? (floor ? 0.56 : 1)), uSurfG: v4(...(s.g || [1, 0, 0, 0])), uSurfM: v4(...(s.av || [0, 0, 0]), s.k?.[2] || 0), uChips: chips, uGild: gild } });
     } else if (name === 'glass_window') {
       m = new THREE.MeshStandardMaterial({ color: 0x07090b, roughness: 0.05, metalness: 0, emissive: 0xffffff, envMapIntensity: 1.1 });
       patchMaterial(m, lighting, { key, uniforms: { ...shared, uAtlas: { value: atlas }, uRoom: { value: ROOMS.map(r => new THREE.Vector4(...r)) }, uWinTone: { value: WINDOW_TONE.map(t => new THREE.Vector4(...t)) }, uGlow: WINDOW_GLOW, uRoomDay: GLOW.uRoomDay, uPane: GLOW.uPane, uApse: v4(ax, az, ar + 2.0, layout.court.apse_top ?? 9.5) },

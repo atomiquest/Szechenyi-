@@ -446,6 +446,13 @@ const ringTop = (L, deep) => L.whirl && L.whirl.top !== undefined && L.whirl.top
 // inner radius of the inner wall, its outer radius, inner radius of the outer wall
 const WHIRL = L => L.whirl && L.whirl.inner_ring && ringTop(L, 1) === 0 ? [L.whirl.inner_ring.r_in, L.whirl.inner_ring.r_out, L.whirl.outer_wall.r_in] : [1.95, 2.0, 4.7];
 const ring = (W, k, top) => W && [k === 0 ? W.inner_ring : W.outer_wall].map(r => `vec4(${[r.r_in, r.r_out, ...r.gap_deg.map(a => a * Math.PI / 180)].map(f)}), ${f(top)}`)[0];
+// The fan of a fountain as the water under it sees it (fountains.js, launch()): the space between its lowest and its highest skin, and the lit mist where it comes down.
+// x: metres from the slot outwards. Height of a skin: h + x * t - x * x * k.
+const FAN_SEEN = L => {
+  const q = fans(L)[0], h = q.y - L.water_y, sp = k => FAN.v0 + (FAN.v1 - FAN.v0) * k, par = (v, e) => [Math.tan(e), G / (2 * v * v * Math.cos(e) ** 2)], [t0, k0] = par(sp(0.2), FAN.e0), [t1, k1] = par(sp(0.75), FAN.e1);
+  const land = (t, k) => (t + Math.sqrt(t * t + 4 * k * h)) / (2 * k), x0 = land(t0, k0), x1 = land(t1, k1);
+  return { cx: Math.abs(q.x), r: q.r, h, t0, k0, t1, k1, top: h + t1 * t1 / (4 * k1) + 0.08, x1, reach: q.r + x1 + 1.6, ring: (x0 + x1) / 2 + 0.45, wide: 0.5 * (x1 - x0) + 0.55 };
+};
 const ROOF = L => ['roof_r', 'roof_l'].map((id, i) => `vec3(${(L.spots.find(s => s.id === id)?.pos || [i ? -13.2 : 13.2, 12.4, 21.2]).map(f)})`);
 const WATER_FRAG = L => /* glsl */`
 varying vec3 vW;
@@ -479,6 +486,50 @@ float fresnel(float c){              // unpolarised, air to water (n = 1.33)
   return min(0.5 * a * a * (1.0 + b * b), 1.0);
 }
 
+#ifdef POOL_HALF
+// The fountain's fan of falling water and the lit mist along the ring where it comes down, as the reflected ray dir meets them from the surface point p. Neither the pools' mirror
+// image nor the traced pools know them (they fly), so the water works them out itself, for both in the same way: eight steps through the space between the lowest and the highest skin.
+// rgb: their light on its way down to the water; a: share of what lies behind them that still gets through. Lit as fountains.js lights them, with the shadows of the place that
+// the ray meets: the reflection is dark where the skirt stands in the shadow of the statue. hl: length of dir.xz, rough: rms slope of the waves inside the pixel.
+vec4 fanSeen(vec3 p, vec3 dir, float hl, float rough){
+  vec4 res = vec4(0.0, 0.0, 0.0, 1.0);
+  vec2 q0 = vec2(p.x * uRound.w - ${f(FAN_SEEN(L).cx)}, p.z), h = vec2(dir.x * uRound.w, dir.z) / hl;
+  float k = max(dir.y / hl, 1.0e-3), b = dot(q0, h), disc = b * b - dot(q0, q0) + ${f(FAN_SEEN(L).reach ** 2)};
+  if (disc > 0.0){
+    float sq = sqrt(disc), sa = max(-b - sq, 0.0), sb = min(-b + sq, ${f(FAN_SEEN(L).top)} / k);
+    if (sb > sa){
+      float ds = (sb - sa) / 8.0, T = 1.0, mist = 0.0, ws = 0.0, wy = 0.0, wsum = 0.0;
+      for (int i = 0; i < 8; i++){
+        float s = sa + (float(i) + 0.5) * ds; vec2 q = q0 + h * s; float d = max(length(q), 0.05), x = max(d - ${f(FAN_SEEN(L).r)}, 0.0), si = q.y / d;
+        float win = smoothstep(${f(Math.cos(FAN.half * 1.07))}, ${f(Math.cos(FAN.half * 0.92))}, q.x / d) * step(${f(FAN_SEEN(L).r * 0.8)}, d);
+        float y1 = ${f(FAN_SEEN(L).h)} + x * (${f(FAN_SEEN(L).t1)} - ${f(FAN.tilt)} * si) - x * x * ${f(FAN_SEEN(L).k1)}, y0 = ${f(FAN_SEEN(L).h)} + x * (${f(FAN_SEEN(L).t0)} - ${f(FAN.tilt)} * si) - x * x * ${f(FAN_SEEN(L).k0)};
+        float blur = 2.0 * rough * s + 0.03, top = y1 + blur, bot = max(y0, 0.0) - blur, ya = k * (s - 0.5 * ds), yb = k * (s + 0.5 * ds), ym = 0.5 * (ya + yb);
+        float over = max(min(yb, top) - max(ya, bot), 0.0), a = 1.0 - exp(-mix(2.2, 0.9, clamp(x / ${f(FAN_SEEN(L).x1)}, 0.0, 1.0)) / max(top - bot, 0.05) * min(over / k, ds) * win), w = T * a;
+        float ring = (x - ${f(FAN_SEEN(L).ring)}) / ${f(FAN_SEEN(L).wide)}, m = T * exp(-ring * ring - ym / 0.45) * win * ds;       // the mist: light only
+        mist += m; wsum += w + 0.3 * m; ws += (w + 0.3 * m) * s; wy += w * clamp(ym, max(bot, 0.0), max(top, 0.0)) + 0.3 * m * ym; T *= 1.0 - a;
+      }
+      if (wsum > 0.003){
+        float sm = ws / wsum; vec2 qm = q0 + h * sm; vec3 X = vec3(p.x + dir.x / hl * sm, WY + wy / wsum, p.z + dir.z / hl * sm), body = vec3(0.0), haze = vec3(0.0);
+        for (int i = 0; i < ${SPOT_N}; i++){
+          vec3 Ld = vec3(0.0); float dist = 0.0, at = spotAtten(i, X, Ld, dist);
+          if (at > 1e-5){
+            float sh = spotShadow(i, X, 0.00004), c = -dot(Ld, dir), g = 1.4225 + 1.3 * c, on = 0.0460 / (g * sqrt(g)), mm = 1.5625 + 1.5 * c;       // the lobes of fountains.js: skins and strings, mist
+            vec3 E = uSpotCol[i] * at; E = mix(E, vec3(dot(E, vec3(0.3, 0.6, 0.1))), 0.3);
+            body += E * (sh * (0.117 + 1.9 * on) + (1.0 - sh) * (0.014 + 0.95 * min(on, 0.45)));
+            haze += E * (sh * min(0.0348 / (mm * sqrt(mm)), 0.5));
+          }
+        }
+        // The skirt is strings of water with gaps between them, flying outwards. Waves smear a mirror image up and down and hardly sideways, so the strings that come towards the
+        // eye stay columns of light in the water, and between them shows what lies behind the skirt.
+        float az = atan(qm.y, max(qm.x, 1.0e-3)), rr = length(qm), s1 = wNoise(vec2(az * 26.0, rr * 0.6 - uTime * 2.5)), s2 = wNoise(vec2(az * 64.0 + 7.0, rr * 1.7 - uTime * 4.5));
+        float strings = smoothstep(0.42, 0.74, 0.62 * s1 + 0.38 * s2), cov = (1.0 - T) * (0.22 + 0.78 * strings);
+        res = vec4((body * (0.55 + 1.25 * strings) + (uSky * uDay + uDayIn * dot(uSkyIn, vec3(0.3333))) * 0.10) * cov + haze * (0.9 * (1.0 - exp(-0.8 * mist))), 1.0 - cov);      // a long way through thin mist is no brighter than the veil itself
+      }
+    }
+  }
+  return res;
+}
+#endif
 // Light that reaches the surface point p from the unit direction dir (upwards). n: wave normal, rough: rms slope per axis of the
 // waves inside the pixel. This is the only place where the water looks at its surroundings; lamps are added by lampGlitter().
 vec3 waterReflection(vec3 p, vec3 dir, vec3 n, float rough){
@@ -486,6 +537,9 @@ vec3 waterReflection(vec3 p, vec3 dir, vec3 n, float rough){
   float hl = max(length(dir.xz), 1e-3), a = max(-here.x, 0.0) + 0.05; vec2 h = dir.xz / hl;
   float d1 = max(-poolMap(p.xz + h * a).x, 0.0), b = a + d1 + 0.05, d2 = max(-poolMap(p.xz + h * b).x, 0.0), te = b + d2 * (b - a) / max(d1 - d2, 0.25 * (b - a)), lift = te * dir.y / hl;
   vec3 c = mirrorSmear(p, n, rough, min(te, 14.0) + 0.1 + 9.0 * smoothstep(0.12, 0.7, lift), ${f(MIRROR_TOP)});
+#ifdef POOL_HALF
+  { vec4 fan = fanSeen(p, dir, hl, rough); c = c * fan.a + fan.rgb; }      // the falling water of the fountain and its mist stand before everything else that is mirrored
+#endif
   // Steam is laid over the finished picture, so the mirror image has none. What one sees at the same height above the horizon serves instead.
   if (uSteamOn > 0.5){
     vec4 q = uSteamMat * vec4(p + dir * 20.0, 1.0); vec2 uv = q.xy / max(q.w, 0.1) * 0.5 + 0.5, o = abs(uv - 0.5) * 2.0;

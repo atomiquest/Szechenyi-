@@ -147,8 +147,8 @@ async def main():
                 except Exception: pass
             pg=S['pg']=await S['b'].new_page(viewport={'width':W,'height':H}); pg.set_default_timeout(1800000); dead[0]=False
             pg.on('console',lambda m:'GPU stall' in m.text or 'KHR_parallel' in m.text or 'does not belong to this context' in m.text or (('Context Lost' in m.text or 'CONTEXT_LOST' in m.text) and lost.__setitem__(0,True)) or ('Shader Error' in m.text and (print('A SHADER DOES NOT COMPILE, giving up:\n'+m.text[:1500],flush=True),os._exit(3))) or print('%5.0f [%s]'%(time.time()-t0,m.type),m.text[:300],flush=True)); pg.on('pageerror',lambda e:print('[pageerror]',str(e)[:600],flush=True)); pg.on('crash',lambda *_:(print('%5.0f the page crashed (out of memory?)'%(time.time()-t0),flush=True),dead.__setitem__(0,True)))
-            await pg.route('https://cdn.jsdelivr.net/**',bath.cdn)
-            await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}'); await pg.wait_for_function('window.READY===true')
+            bath.watch(pg); await pg.route('https://cdn.jsdelivr.net/**',bath.cdn)
+            await pg.goto(f'http://127.0.0.1:{port}/index.html{Q}'); await pg.wait_for_function('window.READY===true',timeout=240000)
             await pg.evaluate("(async()=>{ while (!window.SHARP || APP.loader.sharp.length) { while (APP.loader.sharpen(APP.renderer)); await new Promise(r=>setTimeout(r,60)); } })()"); print('%5.0f all there'%(time.time()-t0),flush=True)
             try: await pg.evaluate(SWITCH)
             except Exception as e: print('switches:',str(e)[:300],flush=True)

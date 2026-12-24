@@ -5,6 +5,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { patchMaterial, SHADOW_LAYER } from './lighting.js';
 import { buildMaterials, describeWindows, marbleScan, lensGlare, DOORWAYS } from './surfaces.js';
 import { insideOf, polyEdge } from './poolmap.js';
+import { fetchAgain } from './frame.js';
 export { buildSky } from './surfaces.js';
 
 export const PROP_LAYER = 0;
@@ -19,7 +20,7 @@ export class Loader {
     this.m = manifest = phone || manifest; this.total = Object.values(manifest).reduce((a, b) => a + b, 0); this.got = 0; this.cb = onProgress; this.cache = new Map(); this.rest = []; this.sharp = [];
   }
   async bytes(path) {
-    const r = await fetch(path);
+    const r = await fetchAgain(path);
     if (!r.ok) throw new Error(path + ' ' + r.status);
     if (!r.body) { const b = await r.arrayBuffer(); this.add(b.byteLength); return b; }
     const rd = r.body.getReader(), parts = []; let n = 0;

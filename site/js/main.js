@@ -9,7 +9,7 @@ import { Water, LaneRopes, PlanarReflection, wetGround } from './water.js';
 import { Fountains } from './fountains.js';
 import { setSurfaceQuality } from './surfaces.js';
 import { Post } from './post.js';
-import { FRAME } from './frame.js';
+import { FRAME, fetchAgain } from './frame.js';
 import { drawPoolMap } from './poolmap.js';
 import { Walker } from './controls.js';
 import { Sound } from './audio.js';
@@ -166,7 +166,7 @@ async function boot() {
   const [n3, nh, blue, wn, wn2, ca, pa, pn, po, ta, colliders] = await Promise.all([
     ld.volume('tex/noise3d.json', 64, 4), ld.volume('tex/noise3d_hi.json', 32, 1), ld.tex('tex/bluenoise.png', { mip: false, aniso: 1 }),
     T('water_n.jpg'), T('water_n2.jpg'), T('caustics.jpg'), ld.phone ? null : ld.tex('tex/pool_tile_a.jpg', { srgb: true }), T('pool_tile_n.jpg'), T('pool_tile_orm.jpg'),
-    ld.phone ? null : ld.tex('tex/tile_blue_a.jpg', { srgb: true }), fetch(layout.files?.colliders || 'assets/colliders.json').then(r => r.json()).catch(() => null), lighting.loadVolume(ld, layout.files?.volume)]);
+    ld.phone ? null : ld.tex('tex/tile_blue_a.jpg', { srgb: true }), fetchAgain(layout.files?.colliders || 'assets/colliders.json').then(r => r.json()).catch(() => null), lighting.loadVolume(ld, layout.files?.volume)]);
   blue.minFilter = blue.magFilter = THREE.NearestFilter; blueNoise = blue; mark('textures');
   poolMap();
   world = await buildWorld(ld, lighting, layout, { ground: name => wetGround({ reflection, mask: name === 'cobble' ? 'b' : name === 'tile_blue' ? 0.8 : 0.5 }), lightmaps: LIGHTMAPS, scans: SCANS, bathers: BATHERS, extra: EXTRA });

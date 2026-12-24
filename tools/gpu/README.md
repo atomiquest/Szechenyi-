@@ -15,6 +15,20 @@ folder) and starts `worker.py`. The worker
 
 `out/_worker/info.json` says which card the browser drew on at the start. Close the window to stop it.
 
+`out/_worker/status.json` holds the job that runs now, those that wait and the last 80 that ended. A file `jobs/_cancel` (any content) ends
+the running job. A job that runs past its `timeout` is ended together with the browser it started. At its start, and after such an end,
+the worker stops browsers that an earlier run of its own left behind: only `chrome.exe` / `msedge.exe` whose command line names this
+folder's own profile (`.chrome`) or a Playwright test profile. Your own browser has neither and is never touched.
+
+Options of a job besides its kind: `timeout` (seconds), `window` (`hidden`, `headless`, `shown`), `fresh` (a new browser profile: every
+shader is compiled again), `overlay` (`{"js/fog.js": "candidates/x.js"}`: the page with some files exchanged, to try a candidate beside the
+page as it is), and for a film `fps` and `crf`.
+
+Two switches in the query of `stills.py`: `&tprobe` times every picture, prints whether the PC is on mains power and samples the card's own
+totals once a second into `load.csv` (nvidia-smi: load, memory, temperature, power; no list of programs). `&handover` hands control back
+to the browser every 8 pictures, as the tool did until 24 Dec 2026: with the window hidden that could block for 10 to 30 s at a time while
+the card sat idle, so by default the pictures of a view are now drawn in one go.
+
 ## By hand
 
     .venv\Scripts\python tools\gpu\info.py site
